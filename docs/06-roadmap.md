@@ -159,19 +159,18 @@ images. Open:
      document's stores are kept apart), and Android and the web
      (`rux run --device` takes no `--sandbox`; a page has no sockets). Image
      paths in a fetched document still resolve from the working directory.
-   - **A `<remote src="https://...">` element: not designed.** The call above
-     opens a window, and a phone has none (`window.canOpen` is false there), so
-     this is the form that gives a phone app screens it did not ship with: a
-     promotion or onboarding card the server changes without an update, a
-     server-driven tab, a partner's confirmation card, a customer's own form.
-     It is a design of its own, since a sandboxed document sits inside a
-     trusted layout: its box and its sizing (a remote file cannot claim the
-     page), a loading and a failed state, isolation (props in as checked,
-     size-limited values; which events come out), taps, focus and a scroll
-     inside a scroll, a cap on how many are alive (each is an interpreter with
-     its own budget), and on Android the fetch itself (permission, the network
-     path), on the web the browser's `fetch`. Needs an Opus plan; reuses the
-     fetch limits, the grants and the error wording of the call.
+   - **`<view r-remote src="https://...">`: built 2026-11-29** (a directive on
+     `<view>`, not a new element; "Remote views" in `07-script`). The form that
+     gives a phone app screens it did not ship with. One child `Document` per
+     view, its tree copied into the view's box with every handler and instance
+     tagged so a missed route cannot run its code as the page's; calls are
+     routed to it; at most 4 alive. Not built: container `@media` (the child
+     sees the window), drag and drop across the edge, audio and video,
+     scroll reads inside it, props that change after load, multi-file bundles,
+     caching, per-document stores (so `settings` and `secrets` can be granted).
+     Driven on the desktop only so far (load and failure); taps, fields, emits
+     and scrolling are tested without a window; Android and the web are
+     compiled, not driven.
    - **Grants narrower than a module: done 2026-11-28** (a function:
      `links.open`, `native::shop.search`; a host for `links.open` and
      `images`: `links.open@example.com`); `rux check --sandbox` reports a

@@ -97,6 +97,9 @@ const ELEMENT_ATTRIBUTES: &[(&str, &[&str])] = &[
     ("route", &["path", "view", "fallback", "guard", "name"]),
     ("router", &["restore-scroll", "guard"]),
     ("text", &["for"]),
+    // `r-remote` makes the view show a document fetched from `src`; `sandbox`
+    // and `props` are what it is given. `rux check` reads them together.
+    ("view", &["r-remote", "src", "sandbox", "props"]),
 ];
 
 /// The attributes with a bound `:name` form, and where. Everything else is read
@@ -111,6 +114,7 @@ const BOUND_ELEMENT: &[(&str, &[&str])] = &[
     ("button", &["disabled"]),
     ("audio", &["src", "controls", "autoplay", "loop", "muted"]),
     ("video", &["src", "poster", "controls", "autoplay", "loop", "muted"]),
+    ("view", &["src", "sandbox", "props"]),
 ];
 
 /// Whether `<tag name>` means something to Rux, `name` written as it appears

@@ -32,6 +32,9 @@ pub mod disk_cache;
 mod source;
 pub mod tailwind;
 pub mod window_open;
+mod remote_graft;
+mod remote_view;
+pub use remote_view::{RemoteFetch, MAX_LIVE as MAX_REMOTE_VIEWS};
 pub use source::{reset_source, set_source, FsSource, MemorySource, Source};
 
 use std::collections::{HashMap, HashSet};
@@ -379,6 +382,19 @@ pub struct Document {
     /// Everything else in the shell goes through its one `set_focus_range`
     /// funnel, and so must this.
     pending_focus: Option<Option<Focus>>,
+    /// The documents the tree's remote views show, by key. See `remote_view`.
+    remotes: HashMap<String, remote_view::RemoteView>,
+    /// How many times a remote view has been asked for, so an answer to an
+    /// older asking is told from the current one.
+    remote_gen: u64,
+    /// Views that could not even be asked for (a grant, an address), failed
+    /// the next time the shell asks what to fetch.
+    remote_failures: Vec<(String, &'static str, String)>,
+    /// Fetches the shell has not taken yet.
+    remote_queue: Vec<remote_view::RemoteFetch>,
+    /// What this document emits at its top level, when it is shown in a
+    /// remote view: the view's page listens for it. `None` for any other.
+    emitted_out: Option<Vec<(String, Option<Value>)>>,
     /// The tree as it stands. Read it as a `Node`; write it through
     /// [`Root::get_mut`], which is what tells the layout it changed.
     pub root: Root,
@@ -602,7 +618,7 @@ const SCREEN_EVENT_NAMES: &[&str] = &["close"];
 ///
 /// Writing `r-else=""` is not the same mistake as writing `r-else`: it reads as
 /// though a condition were being supplied, and there is nowhere for one to go.
-const VALUELESS_ATTRS: &[&str] = &["r-else", "fallback"];
+const VALUELESS_ATTRS: &[&str] = &["r-else", "fallback", "r-remote"];
 
 /// Report attributes that are shaped wrong, as opposed to ones whose expression
 /// is wrong.
@@ -641,6 +657,9 @@ fn check_attribute_shapes(el: &rux_parser::Element, component_tags: &TagProps) {
             });
         }
     }
+    for (line, message) in window_open::remote_view_findings(el) {
+        rux_script::located(Some(line), || rux_script::error_script(message));
+    }
     let is_component = props_of(component_tags, &el.tag).is_some();
     for attr in &el.attrs {
         if let Some(event) = attr.name.strip_prefix('@') {
@@ -652,7 +671,11 @@ fn check_attribute_shapes(el: &rux_parser::Element, component_tags: &TagProps) {
             let file = field && el.attr("type") == Some("file");
             let media = matches!(el.tag.as_str(), "audio" | "video");
             let image = el.tag == "image";
+            // A remote view hears whatever the document it shows emits, as a
+            // component's tag does, and `@error` for a document that did not come.
+            let remote = el.tag == "view" && el.attr("r-remote").is_some();
             if is_component
+                || remote
                 || (image && IMAGE_EVENT_NAMES.contains(&event))
                 || EVENT_NAMES.contains(&event)
                 || KEY_EVENT_NAMES.contains(&event)
@@ -1323,6 +1346,9 @@ fn event_type(el: &rux_parser::Element, name: &str, tags: &TagProps) -> rux_scri
         // The picture's own size, as `naturalWidth` and `naturalHeight`.
         "load" if el.tag == "image" => "{ width: int, height: int }".to_string(),
         "error" if el.tag == "image" => "{ message: string }".to_string(),
+        // A remote view whose document did not come: `kind` as the boundary's
+        // `error` has it.
+        "error" if el.tag == "view" => "{ message: string, kind: string }".to_string(),
         // Every failure, by field; one that passed is not there at all.
         "submit" | "invalid" => {
             let mut fields = vec![rux_script::types::Field {
@@ -1399,7 +1425,10 @@ fn bound_type(tag: &str, name: &str) -> Option<rux_script::types::Type> {
         (_, "to") => "string",
         // Progress, 0 to 1, or nothing while no swap is being driven.
         (_, "r-transition") => "float?",
-        ("image" | "audio" | "video", "src") | ("video", "poster") | ("path", "d") => "string",
+        ("image" | "audio" | "video" | "view", "src") | ("video", "poster") | ("path", "d") => "string",
+        // What a remote view is granted, and the values it is handed.
+        ("view", "sandbox") => "string[]",
+        ("view", "props") => "{ [string]: any }",
         ("audio" | "video", "controls" | "autoplay" | "loop" | "muted") => "bool",
         // Text, or `{ value, label, disabled }` for a value that is not what it shows.
         ("input", "options") => "any[]",
@@ -3542,8 +3571,14 @@ impl Document {
             pending_inserts: Vec::new(),
             selections: HashMap::new(),
             pending_focus: None,
+            remotes: HashMap::new(),
+            remote_gen: 0,
+            remote_failures: Vec::new(),
+            remote_queue: Vec::new(),
+            emitted_out: None,
             root: Root::new(root),
         };
+        doc.sync_remotes();
         doc.init_reactive();
         if rux_style::take_counts_stale() {
             doc.rebuild();
@@ -3563,7 +3598,7 @@ impl Document {
     /// somewhere" is not much of an editor.
     pub fn from_source_checked(src: &str) -> Result<Self, LoadError> {
         enter_trust(default_sandbox());
-        Self::from_source_inside(src)
+        Self::from_source_inside(src, None)
     }
 
     /// [`Document::from_source_checked`] for a document that is not the app's
@@ -3571,10 +3606,17 @@ impl Document {
     /// `sandbox`: its limits, and the native modules it was granted.
     pub fn from_source_sandboxed(src: &str, sandbox: Sandbox) -> Result<Self, LoadError> {
         enter_trust(Some(sandbox));
-        Self::from_source_inside(src)
+        Self::from_source_inside(src, None)
     }
 
-    fn from_source_inside(src: &str) -> Result<Self, LoadError> {
+    /// [`Document::from_source_sandboxed`] with values for the `prop`s the
+    /// document declares: what a remote view hands its document.
+    pub fn from_source_sandboxed_with(src: &str, sandbox: Sandbox, props: &[(String, Value)]) -> Result<Self, LoadError> {
+        enter_trust(Some(sandbox));
+        Self::from_source_inside(src, Some(props))
+    }
+
+    fn from_source_inside(src: &str, props: Option<&[(String, Value)]>) -> Result<Self, LoadError> {
         if let Some(why) = refuse_markup(src) {
             return Err(LoadError::plain(why));
         }
@@ -3617,7 +3659,10 @@ impl Document {
             native_aliases.push(rux_script::link::Alias { local, target, line: at });
         }
         let mut sfc = sfc;
-        let main_script = own_props(&mut sfc, &main_script, None);
+        let main_script = match props {
+            None => own_props(&mut sfc, &main_script, None),
+            Some(given) => window_own_props(&mut sfc, &main_script, Path::new("the document"), given)?,
+        };
         let (main_script, computeds, effects, hooks) = extract_reactives(&main_script);
         let main_script = defer_computeds(&sfc, main_script, &computeds);
         // Same rule as the file loader above, and the same answer: whoever
@@ -3728,8 +3773,14 @@ impl Document {
             pending_inserts: Vec::new(),
             selections: HashMap::new(),
             pending_focus: None,
+            remotes: HashMap::new(),
+            remote_gen: 0,
+            remote_failures: Vec::new(),
+            remote_queue: Vec::new(),
+            emitted_out: None,
             root: Root::new(root),
         };
+        doc.sync_remotes();
         doc.init_reactive();
         if rux_style::take_counts_stale() {
             doc.rebuild();
@@ -3801,6 +3852,7 @@ impl Document {
     }
 
     pub fn set_focus(&mut self, focus: Option<Focus>) {
+        self.forward_focus(focus.as_ref());
         let same = match (&self.focus, &focus) {
             (Some(a), Some(b)) => b.is(&a.model, a.row.as_deref(), a.instance.as_deref()),
             _ => false,
@@ -3841,6 +3893,7 @@ impl Document {
     /// the text, as it owns a composition; the document only paints it. It
     /// ends when focus leaves the field.
     pub fn set_draft(&mut self, draft: Option<String>) {
+        self.forward_draft(&draft);
         if self.draft == draft {
             return;
         }
@@ -3878,6 +3931,11 @@ impl Document {
     /// or selection anywhere else survives by node identity, the same reconcile
     /// discipline signal changes use.
     pub fn set_interaction(&mut self, next: InteractionState) -> bool {
+        let theirs = self.forward_interaction(&next);
+        self.set_own_interaction(next) | theirs
+    }
+
+    fn set_own_interaction(&mut self, next: InteractionState) -> bool {
         if next == self.state {
             return false;
         }
@@ -4006,6 +4064,7 @@ impl Document {
             }
         }
         self.registry = fresh_reg;
+        self.sync_remotes();
         // A restyle is a whole build, so it raises whatever this document has
         // wrong, and it creates and prunes instances like any other even though
         // only some subtrees are spliced in.
@@ -4025,6 +4084,20 @@ impl Document {
     /// follows: it makes this testable without a window, and correct on the web
     /// where `Instant` is not the event loop's clock.
     pub fn advance_swaps(&mut self, now_ms: f64) -> Option<f64> {
+        let mut wake = self.advance_own_swaps(now_ms);
+        let mut keys: Vec<String> = self.remotes.keys().cloned().collect();
+        keys.sort();
+        for key in keys {
+            let due = self.in_remote_with(&key, |child| child.advance_swaps(now_ms)).and_then(|(due, _)| due);
+            wake = match (wake, due) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        wake
+    }
+
+    fn advance_own_swaps(&mut self, now_ms: f64) -> Option<f64> {
         if self.swaps.is_empty() {
             return None;
         }
@@ -4062,6 +4135,11 @@ impl Document {
     /// So the caller paints first, then calls this, then asks for one more
     /// frame. Returns whether anything changed.
     pub fn settle_swaps(&mut self) -> bool {
+        let own = self.settle_own_swaps();
+        self.each_remote(|child| child.settle_swaps()) | own
+    }
+
+    fn settle_own_swaps(&mut self) -> bool {
         if !self.swaps.needs_settling() {
             return false;
         }
@@ -4095,6 +4173,7 @@ impl Document {
             apply_focus(&mut root, self.focus.as_ref(), real.as_ref());
             self.registry = registry;
             self.root.set(root);
+            self.sync_remotes();
             // A boundary failed in this build after its siblings were counted
             // from the end: build again, with the failure known, so what counts
             // from the end counts the fallback it shows.
@@ -4147,6 +4226,9 @@ impl Document {
     fn patch_values(&mut self, changed: &HashSet<String>) {
         // What failed, by the boundary it sits in: given to them at the end.
         let mut caught: Vec<(String, rux_reactive::Value)> = Vec::new();
+        // A box that shows a remote document holds its tree, not the page's own
+        // children, so a binding written in those has nothing to write to.
+        let shown = self.shown_remote_boxes();
         for binding in &mut self.registry.text {
             if binding.deps.is_disjoint(changed) {
                 continue;
@@ -4157,7 +4239,7 @@ impl Document {
             let (text, deps) = rux_style::eval_text_binding_tracked(binding, &mut self.engine);
             caught.extend(frame_end(frame, binding.boundary.as_deref()));
             binding.deps = deps;
-            if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path) {
+            if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
                 if let Some(content) = node.text.as_mut() {
                     content.text = text;
                 }
@@ -4173,7 +4255,7 @@ impl Document {
             let frame = self.engine.boundary_open(binding.boundary.as_deref());
             let (mut text, color) = rux_style::eval_value_binding(binding, &mut self.engine);
             caught.extend(frame_end(frame, binding.boundary.as_deref()));
-            if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path) {
+            if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
                 // A select shows its chosen option's label, not the value it holds.
                 if let (Some(meta), Some(options)) = (&node.option_meta, &node.options) {
                     if let Some(label) = meta.label_for(options, &text) {
@@ -4215,7 +4297,7 @@ impl Document {
             let frame = self.engine.boundary_open(binding.boundary.as_deref());
             let visible = self.engine.eval_bool(&binding.cond, &binding.locals);
             caught.extend(frame_end(frame, binding.boundary.as_deref()));
-            if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path) {
+            if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
                 node.hidden = !visible;
             }
         }
@@ -4228,7 +4310,7 @@ impl Document {
             let frame = self.engine.boundary_open(binding.boundary.as_deref());
             let raw = rux_style::eval_src_binding(binding, &mut self.engine);
             caught.extend(frame_end(frame, binding.boundary.as_deref()));
-            if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path) {
+            if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
                 if node.path.is_some() {
                     node.path = Some(rux_layout::PathContent::parse(&raw));
                     continue;
@@ -4255,7 +4337,7 @@ impl Document {
                 .iter()
                 .find(|b| b.path == binding.path)
                 .map(|b| rux_style::eval_value_binding(b, &mut self.engine).0);
-            if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path) {
+            if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
                 node.options = Some(opts);
                 node.option_meta = meta;
                 if let (Some(held), Some(meta), Some(options)) = (held, &node.option_meta, &node.options) {
@@ -4415,6 +4497,7 @@ impl Document {
         // sat in the sink until something else forced a full rebuild. The
         // overlay is supposed to list what the document has wrong *now*.
         self.diagnostics.warnings = self.fresh_warnings();
+        self.sync_remotes();
         // The reconcile path is where an `r-if` actually opens and closes, so it
         // is where most mounts and unmounts are found.
         self.settle_lifecycle(0);
@@ -4501,6 +4584,7 @@ impl Document {
             self.prove_lists(before, roots);
         }
         self.lists_alone += 1;
+        self.sync_remotes();
         self.settle_lifecycle(0);
         true
     }
@@ -4591,6 +4675,11 @@ impl Document {
         instance: Option<&str>,
         value: &rux_reactive::Value,
     ) {
+        if let Some((key, inner_instance)) = Self::remote_instance(instance) {
+            let key = key.to_string();
+            self.in_remote_with(&key, |child| child.apply_value_in(model, row, inner_instance, value));
+            return;
+        }
         if self.instance_gone(instance) {
             return;
         }
@@ -4651,6 +4740,10 @@ impl Document {
     }
 
     pub fn value_in(&mut self, model: &str, row: Option<&str>, instance: Option<&str>) -> String {
+        if let Some((key, inner_instance)) = Self::remote_instance(instance) {
+            let key = key.to_string();
+            return self.in_remote_with(&key, |child| child.value_in(model, row, inner_instance)).map(|(v, _)| v).unwrap_or_default();
+        }
         if self.instance_gone(instance) {
             return String::new();
         }
@@ -4666,6 +4759,10 @@ impl Document {
         row: Option<&str>,
         instance: Option<&str>,
     ) -> Option<rux_reactive::Value> {
+        if let Some((key, inner_instance)) = Self::remote_instance(instance) {
+            let key = key.to_string();
+            return self.in_remote_with(&key, |child| child.typed_value_in(model, row, inner_instance)).and_then(|(v, _)| v);
+        }
         if self.instance_gone(instance) {
             return None;
         }
@@ -4808,6 +4905,11 @@ impl Document {
         instance: Option<&str>,
         event: Option<&rux_reactive::Value>,
     ) -> bool {
+        // A handler a remote view's document wrote runs in that document.
+        if let Some((key, inner, inner_instance)) = Self::remote_route(src, instance) {
+            let (key, inner) = (key.to_string(), inner.to_string());
+            return self.in_remote(&key, |child| child.apply_handler_event_in(&inner, inner_instance, event));
+        }
         // Anything emitted before this handler was not emitted *by* it: a build
         // evaluates every binding, and a stray `emit` in one of those would
         // otherwise be delivered to the first tap that happened afterwards. The
@@ -5536,6 +5638,7 @@ impl Document {
     /// the handles still carry what they are, but their geometry is absent,
     /// which is exactly the state `rux check` runs in.
     pub fn set_metrics(&mut self, metrics: Vec<rux_layout::NodeMetrics>) {
+        self.forward_metrics(&metrics);
         self.metrics = metrics;
     }
 
@@ -5567,7 +5670,9 @@ impl Document {
     /// The shell's, because the scroll offsets are the shell's. Focus and blur
     /// are applied by the document itself, since focus lives here.
     pub fn take_reveals(&mut self) -> Vec<Vec<usize>> {
-        std::mem::take(&mut self.pending_reveals)
+        let mut out = std::mem::take(&mut self.pending_reveals);
+        out.extend(self.remote_paths(|child| child.take_reveals()));
+        out
     }
 
     /// Take the `scrollBy` requests the last handler made: the element's path
@@ -5583,12 +5688,16 @@ impl Document {
     /// dropdown is open. See [`Document::pending_focus`] for what happens when
     /// half of such a fact is set from here instead.
     pub fn take_taps(&mut self) -> Vec<Vec<usize>> {
-        std::mem::take(&mut self.pending_taps)
+        let mut out = std::mem::take(&mut self.pending_taps);
+        out.extend(self.remote_paths(|child| child.take_taps()));
+        out
     }
 
     /// Take the forms submit buttons asked to submit, by tree path.
     pub fn take_submits(&mut self) -> Vec<Vec<usize>> {
-        std::mem::take(&mut self.pending_submits)
+        let mut out = std::mem::take(&mut self.pending_submits);
+        out.extend(self.remote_paths(|child| child.take_submits()));
+        out
     }
 
     /// Take what was asked of `<audio>` elements' sounds (`play()`, `pause()`,
@@ -5654,7 +5763,9 @@ impl Document {
     /// in order: each field, with the selection an insert replaces, and the
     /// text, or `None` for `clearHistory` (Tracer's AW-050).
     pub fn take_inserts(&mut self) -> Vec<(Focus, Option<String>)> {
-        std::mem::take(&mut self.pending_inserts)
+        let mut out = std::mem::take(&mut self.pending_inserts);
+        out.extend(self.remote_inserts());
+        out
     }
 
     /// The text field at `path`, focused with its selection as it was last,
@@ -5680,7 +5791,7 @@ impl Document {
     /// The shell applies it through its own focus funnel, so keystrokes, the
     /// IME and the caret blink all follow. See [`Document::pending_focus`].
     pub fn take_focus_request(&mut self) -> Option<Option<Focus>> {
-        self.pending_focus.take()
+        self.pending_focus.take().or_else(|| self.remote_focus_request())
     }
 
     /// Apply whatever `focus()`, `blur()` and `scrollIntoView()` the last run
@@ -5945,7 +6056,13 @@ impl Document {
             // An `emit` outside a component has nobody to tell: the document is
             // the top of the tree. Say so rather than dropping it, since the
             // author plainly expected something to happen.
-            for (event, _) in rux_script::take_emissions() {
+            for (event, payload) in rux_script::take_emissions() {
+                // A document shown in a remote view has one: the page that
+                // holds the view, which listens with `@{event}`.
+                if let Some(out) = self.emitted_out.as_mut() {
+                    out.push((event, payload));
+                    continue;
+                }
                 rux_script::warn_script(format!(
                     "`emit(\"{event}\")` outside a component has no caller to receive it"
                 ));
@@ -6540,6 +6657,20 @@ impl Document {
     /// same contract the animator's `apply` returns on and the property that
     /// keeps an idle Rux app at zero frames.
     pub fn timer_deadline(&mut self, now_ms: f64) -> Option<f64> {
+        let mut soonest = self.own_timer_deadline(now_ms);
+        let mut keys: Vec<String> = self.remotes.keys().cloned().collect();
+        keys.sort();
+        for key in keys {
+            let due = self.in_remote_with(&key, |child| child.timer_deadline(now_ms)).and_then(|(due, _)| due);
+            soonest = match (soonest, due) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        soonest
+    }
+
+    fn own_timer_deadline(&mut self, now_ms: f64) -> Option<f64> {
         let mut soonest: Option<f64> = None;
         for timer in &mut self.timers {
             // First sighting: a timer starts counting from when the clock was
@@ -6557,6 +6688,11 @@ impl Document {
     /// would be, in its own instance's scope, so it can move that instance's
     /// state and the document's alike.
     pub fn fire_timers(&mut self, now_ms: f64) -> bool {
+        let own = self.fire_own_timers(now_ms);
+        self.each_remote(|child| child.fire_timers(now_ms)) | own
+    }
+
+    fn fire_own_timers(&mut self, now_ms: f64) -> bool {
         // A timer whose clock has never been read starts counting from here, so
         // firing without having asked for the deadline first cannot silently
         // never run. It is still not due until a full period has passed.
@@ -6600,6 +6736,14 @@ impl Document {
         if !remote::take_arrived() {
             return false;
         }
+        self.read_arrived_images();
+        true
+    }
+
+    /// [`Document::take_arrived_images`] once the answer is known to be
+    /// there: the pictures of this document's tree, then of every document
+    /// shown in it, whose own trees are what the page copies.
+    fn read_arrived_images(&mut self) {
         fn walk(node: &mut LayoutNode) {
             let asked = |i: &&mut rux_layout::ImageContent| remote::peek(&i.src).is_some();
             if let Some(img) = node.image.as_mut().filter(|i| remote::is_remote(&i.src) && i.intrinsic == (0.0, 0.0)).filter(asked) {
@@ -6612,13 +6756,21 @@ impl Document {
             }
         }
         walk(self.root.get_mut());
-        true
+        self.each_remote(|child| {
+            child.read_arrived_images();
+            true
+        });
     }
 
     /// Go on with every waiting `async fn` whose answer has come, each in the
     /// scope of whoever started it, as a tap there would run. Says whether
     /// anything ran. The shell calls this when a host answer wakes it.
     pub fn settle_tasks(&mut self) -> bool {
+        let own = self.settle_own_tasks();
+        self.each_remote(|child| child.settle_tasks()) | own
+    }
+
+    fn settle_own_tasks(&mut self) -> bool {
         let ready = self.engine.collect_answers();
         let mut ran = false;
         for id in ready {
@@ -6960,6 +7112,12 @@ impl Document {
     /// own handling. Everything else it does is a tap's: writes applied,
     /// emits delivered, navigations and `close()` taken.
     pub fn dispatch_key(&mut self, body: &str, instance: Option<&str>, event: &Value) -> bool {
+        if let Some((key, inner, inner_instance)) = Self::remote_route(body, instance) {
+            let (key, inner) = (key.to_string(), inner.to_string());
+            return self
+                .in_remote_with(&key, |child| child.dispatch_key(&inner, inner_instance, event))
+                .is_some_and(|(answered_false, _)| answered_false);
+        }
         let _ = rux_script::take_answered_false();
         let wrapped = format!("{}({{ {body} }})", rux_script::ANSWER_FN);
         let _ = self.apply_handler_event_in(&wrapped, instance, Some(event));
@@ -6969,7 +7127,9 @@ impl Document {
     /// Whether Rust has set a signal since [`Document::refresh_native_signals`]
     /// last looked: a load and a compare, for deciding whether a frame is due.
     pub fn native_signals_moved(&self) -> bool {
-        rux_native::signal_epoch() != self.native_epoch || self.engine.stores_moved()
+        rux_native::signal_epoch() != self.native_epoch
+            || self.engine.stores_moved()
+            || self.remotes.values().any(|v| matches!(&v.state, remote_view::State::Shown(child, _) if child.native_signals_moved()))
     }
 
     /// Native code set a [`rux_native::Signal`]: give the document what each
@@ -6978,6 +7138,21 @@ impl Document {
     /// nothing did: the signals are only read when one was set since the last
     /// look.
     pub fn refresh_native_signals(&mut self) -> bool {
+        let own = self.refresh_own_native_signals();
+        let moved: Vec<String> = self
+            .remotes
+            .iter()
+            .filter(|(_, v)| matches!(&v.state, remote_view::State::Shown(child, _) if child.native_signals_moved()))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut ran = false;
+        for key in moved {
+            ran |= self.in_remote(&key, |child| child.refresh_native_signals());
+        }
+        ran | own
+    }
+
+    fn refresh_own_native_signals(&mut self) -> bool {
         let epoch = rux_native::signal_epoch();
         let native_moved = epoch != self.native_epoch;
         if !native_moved && !self.engine.stores_moved() {
@@ -7027,6 +7202,7 @@ impl Document {
     /// one is stopped at its first `await`, as it is for any instance that has
     /// gone: a save that has to wait belongs in `@close`, before `close()`.
     pub fn shut_down(&mut self) {
+        self.close_remotes();
         let mut keys: Vec<String> = self.mounted_instances.drain().collect();
         // A key is a template path, a step per level, so more steps is deeper.
         keys.sort_by(|a, b| b.matches('.').count().cmp(&a.matches('.').count()).then_with(|| a.cmp(b)));
@@ -7205,6 +7381,11 @@ fn frame_end(open: bool, boundary: Option<&str>) -> Option<(String, rux_reactive
 }
 
 /// Follow a child-index path from the root to a node.
+/// Whether `path` is under one of the boxes that show a remote document.
+fn behind_remote(shown: &[Vec<usize>], path: &[usize]) -> bool {
+    shown.iter().any(|b| path.len() > b.len() && path.starts_with(b))
+}
+
 fn node_at<'a>(root: &'a LayoutNode, path: &[usize]) -> Option<&'a LayoutNode> {
     let mut node = root;
     for &i in path {

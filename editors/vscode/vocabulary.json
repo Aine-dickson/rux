@@ -99,6 +99,13 @@
       { "name": "@error", "detail": "it could not be loaded", "doc": "`event.kind` (`io`, `unsupported`, `decode`) and `event.message`. A format the machine has no decoder for, or any video off Windows and the web for now, is `unsupported`." },
       { "name": "@loadedmetadata", "detail": "it is loaded and its size known", "doc": "Once per `src`. `event.videoWidth`, `event.videoHeight` and `event.duration`." }
     ],
+    "view": [
+      { "name": "r-remote", "detail": "show a document fetched from `src`", "doc": "On a `<view>`: the view's box shows a .rux document from the address in `src`, run under a sandbox. The view's own children show until it arrives; if it does not, the nearest `<boundary>` shows its `<fallback>`, or `@error` runs. The box and its style are the page's: the document cannot leave it." },
+      { "name": "src", "detail": "the address of the document, https", "doc": "With `r-remote`: an `https://` address of one self-contained .rux file (1 MiB at most, 10 seconds). `:src` binds an expression, and a new value is a new document." },
+      { "name": "sandbox", "detail": "what the document may use", "doc": "With `r-remote`, bound: `:sandbox='[\"links.open@example.com\"]'`. A module, a function of one, or `links.open@host`; a sandboxed page hands out no more than it holds, and `settings` and `secrets` are never granted." },
+      { "name": "props", "detail": "values handed to the document", "doc": "With `r-remote`, bound: `:props=\"{ city: city }\"`. Copied, size-limited and checked against the `prop` lines the document declares." },
+      { "name": "@error", "detail": "the document did not come", "doc": "With `r-remote` and no `<boundary>` around it: `event.message` and `event.kind` say why. The view's children stay." }
+    ],
     "icon": [
       { "name": "name", "detail": "which icon", "doc": "A Tabler icon name, like `heart` or `circle-check`. `:name` binds an expression, at the cost of tree-shaking: a build that cannot know the name embeds every icon." },
       { "name": "variant", "detail": "`outline` (default) or `filled`", "doc": "Solid and outline are different artwork rather than a render mode, and roughly four icons in five exist in outline only. Asking for `filled` where there is none draws nothing rather than quietly falling back." },

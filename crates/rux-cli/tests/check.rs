@@ -1000,3 +1000,37 @@ fn run_sandbox_needs_a_known_grant_name_list() {
     assert!(said.contains("links@example.com") && said.contains("links.open@example.com"), "{said}");
     assert_eq!(check(&["--sandbox=clipboard.writeText,links.open@example.com", file.to_str().unwrap()]).status.code(), Some(0));
 }
+
+/// `r-remote` on a view: written well it checks clean, and each way of writing
+/// it that nothing could read is an error at its line.
+#[test]
+fn a_remote_view_is_checked_where_it_is_written() {
+    let page = |body: &str| format!("<template><screen><view>\n{body}\n</view></screen></template>\n");
+    let run = |name: &str, body: &str| {
+        let dir = fixture(name, &[("app.rux", &page(body))]);
+        let out = check(&[dir.join("app.rux").to_str().unwrap()]);
+        (out.status.code(), stdout(&out))
+    };
+    let good = r#"<view r-remote src="https://example.com/card.rux" :sandbox='["links.open@example.com"]' :props='{ city: "Lagos" }' @done="x" @error="y"><text>Loading</text></view>"#;
+    let (code, text) = run("remote_view_good", good);
+    assert_eq!(code, Some(0), "{text}");
+    let (code, text) = run("remote_view_no_src", r#"<view r-remote><text>x</text></view>"#);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("needs the address"), "{text}");
+    let (code, text) = run("remote_view_http", r#"<view r-remote src="http://example.com/card.rux"></view>"#);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("https"), "{text}");
+    let (code, text) = run("remote_view_bound_http", r#"<view r-remote :src='"ftp://example.com/c.rux"'></view>"#);
+    assert_eq!(code, Some(1), "{text}");
+    let (code, text) = run("remote_view_secrets", r#"<view r-remote src="https://example.com/c.rux" :sandbox='["secrets"]'></view>"#);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("cannot be granted"), "{text}");
+    let (code, text) = run("remote_view_no_directive", r#"<view src="https://example.com/c.rux"></view>"#);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("does nothing without `r-remote`"), "{text}");
+    let (code, text) = run("remote_view_value", r#"<view r-remote="yes" src="https://example.com/c.rux"></view>"#);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("takes no value"), "{text}");
+    let (code, text) = run("remote_view_on_text", r#"<text r-remote src="https://example.com/c.rux">x</text>"#);
+    assert_eq!(code, Some(1), "{text}");
+}

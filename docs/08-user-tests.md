@@ -4020,3 +4020,17 @@ to prove.
   unlocked the machine, including one of a known-good example. Run the control
   before concluding a feature is broken, and if the control is black too, it is
   the screen and not the code.
+
+## `<view r-remote>`, 2026-11-29
+
+Desktop window, debug `rux` built from this tree, a Python server on `127.0.0.1:8766` (`C:/Users/USER/Mobile/rux-harness/remote-view/server.py`: `/card.rux` with two tap boxes, one `emit("done", 7)`, a field and a signal named `greeting`; anything else 404). `app.rux` has a boundary around a view of `/card.rux` with `@done="got = event"`, and one around a view of `/nope.rux`; `drive.ps1 -clicks ... -type ...` raises the window to 0,0, clicks and types.
+
+| Case | Result |
+|---|---|
+| Load | the card is drawn in its view's box, 300 px wide and clipped; "page says page, done=0" above it is the page's own `greeting`, not the card's |
+| Tap "tap me" | the card's text becomes "card says tapped"; the page's line is unchanged |
+| Tap "emit done" | the page's line becomes "done=7": the listener ran in the page |
+| Click the field, type `abc` | the field shows `abc` with the focus ring and "name: abc" under it (the card's signal); the page's own `greeting` is untouched |
+| `/nope.rux` | its boundary shows "failed: fetch"; the panel says "answered 404" |
+
+Not driven: a scroll inside a remote view, a form submit, hover styles, an `https` server, a slow or oversized document, five views at once, Android and the web (both compile only).

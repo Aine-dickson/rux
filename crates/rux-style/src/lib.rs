@@ -392,6 +392,35 @@ pub struct AttrBinding {
     pub boundary: Option<String>,
 }
 
+/// What a `<view r-remote>` asked for, worked out in the build: the document's
+/// address, the grants and props it is handed, the handlers written on the view
+/// (`@name`, as baked as a `@tap`'s), and where the view sits.
+#[derive(Clone, Debug)]
+pub struct RemoteSpec {
+    /// The view's key, the same one its [`rux_layout::RemoteMark`] carries.
+    pub key: String,
+    pub src: String,
+    pub sandbox: Vec<String>,
+    pub props: Vec<(String, Value)>,
+    pub listeners: Vec<(String, String)>,
+    /// The component instance the view is written in, `None` for the page.
+    pub instance: Option<String>,
+    /// The `<boundary>` it was built inside: where a failure to fetch goes.
+    pub boundary: Option<String>,
+}
+
+thread_local! {
+    /// The specs of the remote views built since they were last taken, by key.
+    static REMOTE_SPECS: std::cell::RefCell<HashMap<String, RemoteSpec>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// Hand over what the builds since the last call recorded for their remote
+/// views. A document takes them straight after it builds, so a spec is always
+/// the one the tree it came with holds.
+pub fn take_remote_specs() -> HashMap<String, RemoteSpec> {
+    REMOTE_SPECS.with(|r| std::mem::take(&mut *r.borrow_mut()))
+}
+
 /// The innermost `<boundary>` being built, if any.
 fn open_boundary() -> Option<String> {
     OPEN_BOUNDARIES.with(|b| b.borrow().last().cloned())
@@ -9162,6 +9191,51 @@ fn build_node_inner(
         });
         !v
     });
+
+    // A `<view r-remote>`: the box a fetched document is shown in. The terms
+    // it asks for are worked out here, where the row's locals are in scope,
+    // and ride beside the build under the view's key for the runtime to take;
+    // the box is marked so the runtime can find it.
+    if el.tag == "view" && el.attr("r-remote").is_some() {
+        let key = boundary_key(instance, tpl_path, row);
+        let mut deps = HashSet::new();
+        let mut read = |expr: &str| {
+            let (v, d) = engine.eval_value_tracked(expr, locals);
+            deps.extend(d);
+            v
+        };
+        let src = match el.attr(":src") {
+            Some(e) => match read(e) {
+                Some(Value::Text(t)) => t,
+                _ => String::new(),
+            },
+            None => el.attr("src").unwrap_or_default().to_string(),
+        };
+        let sandbox = match el.attr(":sandbox").and_then(|e| read(e)) {
+            Some(Value::List(items)) => items
+                .iter()
+                .filter_map(|v| if let Value::Text(t) = v { Some(t.clone()) } else { None })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let props = match el.attr(":props").and_then(|e| read(e)) {
+            Some(Value::Map(entries)) => entries,
+            _ => Vec::new(),
+        };
+        reg.structural.extend(deps);
+        let listeners = el
+            .attrs
+            .iter()
+            .filter_map(|a| a.name.strip_prefix('@').map(|n| (n.to_string(), bind_locals(&a.value, baked))))
+            .collect();
+        REMOTE_SPECS.with(|r| {
+            r.borrow_mut().insert(
+                key.clone(),
+                RemoteSpec { key: key.clone(), src, sandbox, props, listeners, instance: instance.map(str::to_string), boundary: open_boundary() },
+            )
+        });
+        style.rare_mut().remote = Some(Box::new(rux_layout::RemoteMark { key }));
+    }
 
     // Resolve inheritable text properties (own value, else inherited).
     let color = props

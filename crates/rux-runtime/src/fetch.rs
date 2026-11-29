@@ -8,14 +8,13 @@
 //! host it started on. One file: what it imports from other files has nowhere
 //! to come from, and is said at the line.
 //!
-//! Native only: a page has no sockets (the browser's `fetch` is the web's
-//! business, and the playground is handed its source). [`check_url`] is
+//! Fetching is native only: a page has no sockets (the browser's `fetch` is
+//! the web shell's business). Opening the text that came works everywhere. [`check_url`] is
 //! text alone and is there everywhere, for `rux check`.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::{Document, LoadError, Sandbox};
 
 /// How long a fetch may take, all of it.
@@ -136,8 +135,18 @@ pub fn fetch_document(url: &str, sandbox: Sandbox) -> Result<Document, LoadError
 /// Open text that was fetched as a document under `sandbox`: the second half
 /// of [`fetch_document`], for a caller that fetched the text on another
 /// thread (a `Document` is not `Send`). One file, as there.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn document_from_fetched(text: &str, sandbox: Sandbox) -> Result<Document, LoadError> {
+    document_from_fetched_with(text, sandbox, &[])
+}
+
+/// [`document_from_fetched`] for a document handed values for the `prop`s it
+/// declares, as a window `window.open` opened is: one it declares without a
+/// default must be given, and a name it does not declare is an error.
+pub fn document_from_fetched_with(
+    text: &str,
+    sandbox: Sandbox,
+    props: &[(String, rux_reactive::Value)],
+) -> Result<Document, LoadError> {
     if let Ok(sfc) = rux_parser::parse_sfc(text) {
         let (_, imports) = crate::extract_imports(&sfc.script);
         for import in &imports {
@@ -151,5 +160,5 @@ pub fn document_from_fetched(text: &str, sandbox: Sandbox) -> Result<Document, L
             }
         }
     }
-    Document::from_source_sandboxed(text, sandbox)
+    Document::from_source_sandboxed_with(text, sandbox, props)
 }

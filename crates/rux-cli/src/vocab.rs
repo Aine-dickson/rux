@@ -253,6 +253,16 @@ const ELEMENT_ATTRIBUTES: &[(&str, &[Entry])] = &[
         ],
     ),
     (
+        "view",
+        &[
+            Entry { name: "r-remote", detail: "show a document fetched from `src`", doc: "On a `<view>`: the view's box shows a .rux document from the address in `src`, run under a sandbox. The view's own children show until it arrives; if it does not, the nearest `<boundary>` shows its `<fallback>`, or `@error` runs. The box and its style are the page's: the document cannot leave it." },
+            Entry { name: "src", detail: "the address of the document, https", doc: "With `r-remote`: an `https://` address of one self-contained .rux file (1 MiB at most, 10 seconds). `:src` binds an expression, and a new value is a new document." },
+            Entry { name: "sandbox", detail: "what the document may use", doc: "With `r-remote`, bound: `:sandbox='[\"links.open@example.com\"]'`. A module, a function of one, or `links.open@host`; a sandboxed page hands out no more than it holds, and `settings` and `secrets` are never granted." },
+            Entry { name: "props", detail: "values handed to the document", doc: "With `r-remote`, bound: `:props=\"{ city: city }\"`. Copied, size-limited and checked against the `prop` lines the document declares." },
+            Entry { name: "@error", detail: "the document did not come", doc: "With `r-remote` and no `<boundary>` around it: `event.message` and `event.kind` say why. The view's children stay." },
+        ],
+    ),
+    (
         "icon",
         &[
             Entry { name: "name", detail: "which icon", doc: "A Tabler icon name, like `heart` or `circle-check`. `:name` binds an expression, at the cost of tree-shaking: a build that cannot know the name embeds every icon." },

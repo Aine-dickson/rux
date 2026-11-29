@@ -2064,6 +2064,44 @@ in is a trust question of its own.
   written out has to be one. An address that is not written out is a warning.
   `window.open` given an address is an error that names `window.openRemote`.
 
+## Remote views
+
+A phone has no second window, so a document from an address is shown inside
+the page: `r-remote` on a `<view>`, the address in `src` (or a bound `:src`).
+The view's own children show while it loads. The document is fetched as
+`window.openRemote` fetches one (one file, https, 1 MiB, 10 s), runs sandboxed
+with only the grants in `:sandbox`, and is drawn in the view's box, which clips
+it. Taps, fields, keys, focus, hover and timers work as in any document, and
+its state is its own: it cannot read or write the page's names. At most four
+are shown at once; a fifth fails with kind `limit`. The web fetches with the
+browser's `fetch`, so the server must allow the page with CORS headers.
+**Not yet:** audio, video and drag and drop in the document (removed), scroll
+reads (`el.scrollTop`) inside it, props that change after it loads, and an
+image that is not an `https` picture its grants allow (removed).
+
+```xml
+<view class="promo" r-remote src="https://example.com/promo.rux"
+      :sandbox='["links.open@example.com"]' :props="{ city: city }">
+  <text>Loading…</text>
+</view>
+```
+
+- **`r-remote` is on a `<view>` and takes no value.** It needs `src`; `src`,
+  `:sandbox` and `:props` on a view without it are an error, since nothing
+  would read them.
+- **`rux check`** reads a `src` written out as `window.openRemote` reads its
+  address, and a `:sandbox` written out as its grants (`settings` and
+  `secrets` are never granted). `:sandbox` is a `string[]` and `:props` a map.
+- **`@error`** hears `event.message` and `event.kind`; any other `@name` is
+  what the document emits at its top level with `emit("name", payload)`, run
+  in the page with `event` as the payload (a copy, up to 64 KiB). An event the
+  page does not list is dropped, with a line on the panel.
+- **A failure while loading** (`address`, `grant`, `fetch`, `limit`, `props`,
+  `load`) fails the nearest `<boundary>`; with none, `@error` runs and the
+  children stay. A failure after it is shown stays in the document: its own
+  boundaries catch it, and its warnings join the panel prefixed with the
+  address.
+
 ## Keys
 
 **`@key`** runs when a key is pressed while focus is on the element or inside

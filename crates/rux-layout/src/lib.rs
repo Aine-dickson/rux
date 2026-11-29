@@ -1353,6 +1353,19 @@ pub struct Rare {
     /// On the root alone: its used `color-scheme` is dark, so what Rux
     /// draws itself (a dropdown, the selection toolbar) is drawn dark too.
     pub dark: bool,
+    /// A `<view r-remote>`: the box a document from an address is shown in.
+    /// Layout ignores it; the runtime finds the box by it. See [`RemoteMark`].
+    pub remote: Option<Box<RemoteMark>>,
+}
+
+/// What marks a box as a remote view. The terms it was asked for (address,
+/// grants, props) are the runtime's and ride beside the build, by this key,
+/// since they are values and not layout.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RemoteMark {
+    /// The view's identity: the instance it is written in, where, and which
+    /// `r-for` row, as a `<boundary>`'s is.
+    pub key: String,
 }
 
 /// A multi-column box, as CSS has it: `column-count`, `column-width` or

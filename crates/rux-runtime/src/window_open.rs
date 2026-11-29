@@ -296,6 +296,85 @@ fn remote_findings(args: &[Expr]) -> Vec<(String, bool)> {
     out
 }
 
+/// The text of `src` when it is one string written out, `"..."` or `'...'`.
+fn written_string(src: &str) -> Option<String> {
+    let t = src.trim();
+    let quote = t.chars().next().filter(|c| *c == '"')?;
+    let inner = t.strip_prefix(quote)?.strip_suffix(quote)?;
+    (!inner.contains([quote, '\\'])).then(|| inner.to_string())
+}
+
+/// The strings of `src` when it is a list of strings written out.
+fn written_strings(src: &str) -> Option<Vec<String>> {
+    let inner = src.trim().strip_prefix('[')?.strip_suffix(']')?;
+    if inner.trim().is_empty() {
+        return Some(Vec::new());
+    }
+    inner.split(',').map(written_string).collect()
+}
+
+/// What is wrong with a `<view r-remote>`, by the line it is on: written
+/// without its address, or with the attributes it passes to the document on a
+/// view that shows none, an address or a grant that is refused as far as it is
+/// written out. Errors all.
+pub(super) fn remote_view_findings(el: &rux_parser::Element) -> Vec<(usize, String)> {
+    if el.tag != "view" {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let remote = el.attr("r-remote").is_some();
+    let attr = |plain: &str| {
+        let bound = format!(":{plain}");
+        el.attrs.iter().find(|a| a.name == plain || a.name == bound)
+    };
+    if !remote {
+        for name in ["src", "sandbox", "props"] {
+            if let Some(a) = attr(name) {
+                out.push((
+                    a.line,
+                    format!(
+                        "`{}` on <view> does nothing without `r-remote`, which is what makes the view show a document from an address. Add `r-remote` to it, or drop `{}`",
+                        a.name, a.name
+                    ),
+                ));
+            }
+        }
+        return out;
+    }
+    match attr("src") {
+        None => out.push((
+            el.line,
+            "`r-remote` needs the address of a .rux file: add `src=\"https://example.com/card.rux\"`, or `:src` for one a script works out".to_string(),
+        )),
+        Some(a) => {
+            let literal = if a.name.starts_with(':') { written_string(&a.value) } else { Some(a.value.clone()) };
+            if let Some(Err(why)) = literal.map(|url| crate::fetch::check_url(&url)) {
+                out.push((a.line, format!("`r-remote` cannot fetch from here: {why}")));
+            }
+        }
+    }
+    if let Some(a) = attr("sandbox") {
+        let grants = if a.name.starts_with(':') { written_strings(&a.value) } else { None };
+        for grant in grants.into_iter().flatten() {
+            if let Err(why) = crate::Sandbox::check(&grant) {
+                out.push((a.line, format!("`r-remote` cannot grant `{grant}`: {why}")));
+            } else if let Some(why) = refused_for_remote(&grant) {
+                out.push((a.line, why));
+            }
+        }
+        if !a.name.starts_with(':') {
+            out.push((
+                a.line,
+                "`sandbox` is a list of grants, so it is bound: write `:sandbox='[\"links.open\"]'`".to_string(),
+            ));
+        }
+    }
+    if let Some(a) = attr("props").filter(|a| !a.name.starts_with(':')) {
+        out.push((a.line, "`props` is a map of values, so it is bound: write `:props=\"{ city: city }\"`".to_string()));
+    }
+    out
+}
+
 /// An expression written as a plain value, or `None` when it is anything that
 /// has to be run to know.
 fn literal(e: &Expr) -> Option<Value> {

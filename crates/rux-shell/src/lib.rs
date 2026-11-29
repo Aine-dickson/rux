@@ -127,6 +127,10 @@ enum RuxEvent {
     /// text, or why not. Fetched on a worker thread, opened on this one.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     Fetched { handle: u64, result: Result<String, String> },
+    /// A document a `<view r-remote>` asked for has come, or could not: the
+    /// window whose page holds the view, the view, which asking this answers,
+    /// and the text or why not.
+    RemoteFetched { window: WindowId, key: String, generation: u64, result: Result<String, String> },
     /// The GPU surface finished initialising. Web only: `create_surface` is
     /// async and `resumed` is not, so setup runs as a task and wakes the loop
     /// here. The payload is parked in `App::pending` rather than carried in the
@@ -2528,6 +2532,16 @@ impl App {
     /// Build the app around a document already loaded: what a window the app
     /// opens is, since it is loaded with its props rather than from the path
     /// alone.
+    /// The way a worker wakes this window's loop with what it fetched.
+    fn remote_proxy(&self) -> Option<winit::event_loop::EventLoopProxy<RuxEvent>> {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        return Some(self.proxy.clone());
+        #[cfg(target_arch = "wasm32")]
+        return WEB_PROXY.with(|p| p.borrow().clone());
+        #[cfg(target_os = "android")]
+        return PROXY.lock().ok().and_then(|p| p.clone());
+    }
+
     fn with_document(
         #[cfg(not(target_arch = "wasm32"))] path: PathBuf,
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))] proxy: winit::event_loop::EventLoopProxy<RuxEvent>,
@@ -9253,6 +9267,8 @@ impl ApplicationHandler<RuxEvent> for App {
             // The shell, which owns the windows, opens it.
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             RuxEvent::Fetched { .. } => {}
+            // The shell, which owns the windows, hands it to its page.
+            RuxEvent::RemoteFetched { .. } => {}
 
             // The device that owns the surface lives in the context the task
             // built, so that context replaces the placeholder one here.
@@ -10736,6 +10752,59 @@ impl Shell {
                 app.request_redraw();
             }
         });
+        self.start_remote_fetches();
+    }
+
+    /// Fetch what the pages' remote views asked for, each on a worker thread
+    /// (a fetch may take its whole time limit, and the window must keep
+    /// drawing). The answer comes back as [`RuxEvent::RemoteFetched`] and the
+    /// document is built on this thread.
+    fn start_remote_fetches(&mut self) {
+        for app in self.apps() {
+            let Some(window) = app.state.as_ref().map(|s| s.window.id()) else { continue };
+            app.document.make_current();
+            let asked = app.document.take_remote_fetches();
+            if asked.is_empty() {
+                continue;
+            }
+            // A failure that took the page's boundary is drawn.
+            app.request_redraw();
+            for ask in asked {
+                let Some(proxy) = app.remote_proxy() else { continue };
+                #[cfg(not(target_arch = "wasm32"))]
+                std::thread::spawn(move || {
+                    let result = rux_runtime::fetch::fetch_text(&ask.url, ask.max_bytes, rux_runtime::fetch::TIMEOUT);
+                    let _ = proxy.send_event(RuxEvent::RemoteFetched {
+                        window,
+                        key: ask.key,
+                        generation: ask.generation,
+                        result,
+                    });
+                });
+                // A page has no sockets: the browser fetches, and the server
+                // has to allow this page (CORS).
+                #[cfg(target_arch = "wasm32")]
+                wasm_bindgen_futures::spawn_local(async move {
+                    let result = fetch_document_text(&ask.url, ask.max_bytes).await;
+                    let _ = proxy.send_event(RuxEvent::RemoteFetched {
+                        window,
+                        key: ask.key,
+                        generation: ask.generation,
+                        result,
+                    });
+                });
+            }
+        }
+    }
+
+    /// A remote view's document came, or did not.
+    fn finish_remote_view(&mut self, window: WindowId, key: String, generation: u64, result: Result<String, String>) {
+        let Some(app) = self.windows.get_mut(&window) else { return };
+        window_module::as_window(Some(window), || {
+            app.document.make_current();
+            app.document.remote_fetched(&key, generation, result);
+        });
+        app.request_redraw();
     }
 }
 
@@ -10764,6 +10833,9 @@ impl ApplicationHandler<RuxEvent> for Shell {
             RuxEvent::VideoFrame => self.each(|app| app.user_event(event_loop, RuxEvent::VideoFrame)),
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             RuxEvent::Fetched { handle, result } => self.finish_remote(event_loop, handle, result),
+            RuxEvent::RemoteFetched { window, key, generation, result } => {
+                self.finish_remote_view(window, key, generation, result)
+            }
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             RuxEvent::Reload => {
                 // The stores start again, once for every window: each one
@@ -13164,6 +13236,35 @@ async fn fetch_image(url: String) {
         web_sys::console::warn_1(&format!("rux: cannot load image {url}: {why}").into());
     }
     rux_runtime::remote::deliver(&url, result);
+}
+
+/// Fetch the text of a document with the browser's `fetch`.
+#[cfg(target_arch = "wasm32")]
+async fn fetch_document_text(url: &str, max_bytes: usize) -> Result<String, String> {
+    use wasm_bindgen::JsCast;
+    let blocked = || {
+        format!(
+            "the browser could not fetch {url}: the server has to allow this page with an `Access-Control-Allow-Origin` header, and the address has to be reachable"
+        )
+    };
+    let window = web_sys::window().ok_or("no window")?;
+    let response: web_sys::Response = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url))
+        .await
+        .map_err(|_| blocked())?
+        .dyn_into()
+        .map_err(|_| blocked())?;
+    if !response.ok() {
+        return Err(format!("{url} answered {}", response.status()));
+    }
+    let text = wasm_bindgen_futures::JsFuture::from(response.text().map_err(|_| blocked())?)
+        .await
+        .map_err(|_| blocked())?
+        .as_string()
+        .ok_or_else(|| format!("{url} is not text: a document is UTF-8"))?;
+    if text.len() > max_bytes {
+        return Err(format!("{url} is over {max_bytes} bytes, the most a document may be"));
+    }
+    Ok(text)
 }
 
 /// Wake `event_loop` whenever a host function an `async fn` awaits
