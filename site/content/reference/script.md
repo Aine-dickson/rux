@@ -2082,8 +2082,11 @@ it. Taps, fields, keys, focus, hover and timers work as in any document, and
 its state is its own: it cannot read or write the page's names. At most four
 are shown at once; a fifth fails with kind `limit`. The web fetches with the
 browser's `fetch`, so the server must allow the page with CORS headers.
-**Not yet:** audio, video and drag and drop in the document (removed), scroll
-reads (`el.scrollTop`) inside it, props that change after it loads, and an
+`:props` that change after it loads reach the document as new values (its
+props are signals), under the checks the first ones had; a value that fails
+them is reported and the document keeps what it had. A scroller in the
+document reads and scrolls as in any document (`el.scrollTop`, `scrollTo`).
+**Not yet:** audio, video and drag and drop in the document (removed), and an
 image that is not an `https` picture its grants allow (removed).
 
 ```xml

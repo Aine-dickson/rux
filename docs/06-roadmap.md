@@ -164,9 +164,9 @@ images. Open:
      gives a phone app screens it did not ship with. One child `Document` per
      view, its tree copied into the view's box with every handler and instance
      tagged so a missed route cannot run its code as the page's; calls are
-     routed to it; at most 4 alive. Not built: container `@media` (the child
-     sees the window), drag and drop across the edge, audio and video,
-     scroll reads inside it, props that change after load, multi-file bundles,
+     routed to it; at most 4 alive; props update live. Not built: container
+     `@media` (the child sees the window), drag and drop across the edge,
+     audio and video, multi-file bundles,
      caching, per-document stores (so `settings` and `secrets` can be granted).
      Driven on the desktop only so far (load and failure); taps, fields, emits
      and scrolling are tested without a window; Android and the web are

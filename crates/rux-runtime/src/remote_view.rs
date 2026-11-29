@@ -149,7 +149,12 @@ impl Document {
             let Some(spec) = specs.remove(key) else { continue };
             match self.remotes.get_mut(key) {
                 Some(view) if view.spec.src == spec.src && view.spec.sandbox == spec.sandbox => {
+                    let props_moved = view.spec.props != spec.props;
+                    let props = spec.props.clone();
                     view.spec = spec;
+                    if props_moved {
+                        self.update_remote_props(key, props);
+                    }
                 }
                 _ => {
                     self.close_remote(key);
@@ -162,6 +167,18 @@ impl Document {
             self.close_remote(&key);
         }
         self.graft_remotes();
+    }
+
+    /// The page changed the props it hands a shown document: it takes the new
+    /// values, under the checks its first ones had. One that fails them is
+    /// reported and the document keeps what it had. A document still on its
+    /// way gets them when it loads.
+    fn update_remote_props(&mut self, key: &str, props: Vec<(String, Value)>) {
+        let src = self.remotes.get(key).map(|v| v.spec.src.clone()).unwrap_or_default();
+        let done = self.in_remote_with(key, |child| child.set_props(&props));
+        if let Some((Err(why), _)) = done {
+            rux_script::warn_script(format!("<view r-remote src=\"{src}\">: {why}"));
+        }
     }
 
     /// Ask for a view's document: the terms it may run under and its address
@@ -293,6 +310,34 @@ impl Document {
                 }
             }
         }
+    }
+
+    /// Give a document new values for the props it declares: each one is
+    /// checked as the first were (declared, the type it declares, the size the
+    /// document may hold), and all or none are taken.
+    pub(crate) fn set_props(&mut self, given: &[(String, Value)]) -> Result<(), String> {
+        let held = self.terms.as_ref().map_or(usize::MAX, |t| t.limits.state_bytes);
+        if given.iter().map(|(k, v)| k.len() + estimate(v)).sum::<usize>() > held {
+            return Err(format!("`r-remote` was handed more than the {held} bytes of props the document may hold"));
+        }
+        for (name, value) in given {
+            let Some(prop) = self.sfc.props.iter().find(|p| p.name == *name) else {
+                return Err(format!("`r-remote` passed the prop `{name}`, and the document does not declare it"));
+            };
+            if let Some(Ok(ty)) = prop.ty.as_deref().map(rux_script::types::parse_type) {
+                if !crate::value_fits(&ty, value) {
+                    return Err(format!("`r-remote` passed the prop `{name}` {}, and the document declares it `{ty}`", crate::value_kind(value)));
+                }
+            }
+        }
+        let mut changed = std::collections::HashSet::new();
+        for (name, value) in given {
+            changed.extend(self.engine.assign_value(name, value, &[]));
+        }
+        if !changed.is_empty() {
+            self.apply_change(&changed);
+        }
+        Ok(())
     }
 
     /// Whether a view is waiting for its document, showing it, or failed.

@@ -2896,7 +2896,7 @@ impl Document {
         }
         let main_script = match window_props {
             None => own_props(&mut sfc, &main_script, Some(path)),
-            Some(given) => window_own_props(&mut sfc, &main_script, path, given)?,
+            Some(given) => window_own_props(&mut sfc, &main_script, path, given, false)?,
         };
         let (main_script, computeds, effects, hooks) = extract_reactives(&main_script);
         let main_script = defer_computeds(&sfc, main_script, &computeds);
@@ -3661,7 +3661,7 @@ impl Document {
         let mut sfc = sfc;
         let main_script = match props {
             None => own_props(&mut sfc, &main_script, None),
-            Some(given) => window_own_props(&mut sfc, &main_script, Path::new("the document"), given)?,
+            Some(given) => window_own_props(&mut sfc, &main_script, Path::new("the document"), given, true)?,
         };
         let (main_script, computeds, effects, hooks) = extract_reactives(&main_script);
         let main_script = defer_computeds(&sfc, main_script, &computeds);
@@ -7764,6 +7764,7 @@ fn window_own_props(
     script: &str,
     file: &Path,
     given: &[(String, Value)],
+    live: bool,
 ) -> Result<String, LoadError> {
     let (script, props, problems) = extract_props(script, false);
     if let Some((at, message)) = problems.first() {
@@ -7816,6 +7817,9 @@ fn window_own_props(
                 }
             },
         };
+        // A document shown in a remote view takes new values as its page
+        // changes them, so its props are signals; a window's are fixed.
+        let value = if live { format!("signal({value})") } else { value };
         match &prop.ty {
             Some(ty) => lets.push_str(&format!("let {}: {ty} = {value}; ", prop.name)),
             None => lets.push_str(&format!("let {} = {value}; ", prop.name)),

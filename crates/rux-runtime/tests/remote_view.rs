@@ -448,3 +448,85 @@ fn measure_what_a_shown_document_holds() {
     println!("100 documents: {} KiB each", (after.saturating_sub(before)) / 100 / 1024);
     drop(held);
 }
+
+fn taps(node: &rux_layout::Node, out: &mut Vec<(String, Option<String>)>) {
+    if let Some(h) = &node.on_tap {
+        out.push((h.clone(), node.instance.clone()));
+    }
+    for c in &node.children {
+        taps(c, out);
+    }
+}
+
+fn measure_text(tc: &rux_layout::TextContent, max: Option<f32>) -> (f32, f32) {
+    let w = tc.text.chars().count() as f32 * 7.0;
+    let cap = max.unwrap_or(f32::INFINITY);
+    (w.min(cap), (w / cap).ceil().max(1.0) * 18.0)
+}
+
+#[test]
+fn a_scroller_in_the_document_is_read_and_moved_in_the_pages_terms() {
+    let card = r#"<template><view>
+  <view class="r" @tap="read()"><text>read</text></view>
+  <view class="g" @tap="go()"><text>go</text></view>
+  <view class="list"><view class="row"><text>one</text></view><view class="row"><text>two</text></view><view class="row"><text>three</text></view><view class="row"><text>four</text></view></view>
+  <text>{{ report }}</text>
+</view></template>
+<style>.list { max-height: 50px; overflow-y: auto; } .row { height: 30px; }</style>
+<script>
+let report = signal("none");
+fn read() {
+  let list = query(".list")[0];
+  report = "top " + list.scrollTop + " of " + list.scrollHeight + " in " + list.clientHeight;
+}
+fn go() { query(".list")[0].scrollTo(0, 40); }
+</script>"#;
+    let (mut doc, _) = with_card(card, "");
+    let mut m = measure_text;
+    let layout = rux_layout::layout(&doc.root, 400.0, 600.0, &mut m);
+    assert_eq!(layout.scrolls.len(), 1, "the page's layout finds the document's scroller");
+    let r = &layout.scrolls[0];
+    doc.set_metrics(layout.metrics.clone());
+    doc.set_scroll_regions(vec![rux_runtime::ScrollSnapshot {
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+        left: 0.0,
+        top: 30.0,
+        content_width: r.content_width,
+        content_height: r.content_height,
+    }]);
+    let mut all = Vec::new();
+    taps(&doc.root, &mut all);
+    assert!(doc.apply_handler_in(&all[0].0, all[0].1.as_deref()));
+    assert!(shown(&doc).contains("top 30 of 120 in 50"), "{}", shown(&doc));
+    assert!(doc.apply_handler_in(&all[1].0, all[1].1.as_deref()));
+    let asked = doc.take_scrolls();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    // The request names the scroller in the page's tree, where the shell finds it.
+    let scroller = layout.scrolls[0].path.clone();
+    assert_eq!(asked[0].path, scroller.to_vec(), "{:?} vs {:?}", asked[0].path, scroller);
+    assert_eq!((asked[0].x, asked[0].y), (0.0, 40.0));
+}
+
+#[test]
+fn props_the_page_changes_reach_the_document_under_the_same_checks() {
+    let card = r#"<template><view><text>{{ city }}</text></view></template>
+<script>
+prop city: string;
+</script>"#;
+    let mut doc = page(
+        r#"<view r-remote src="https://example.com/card.rux" :props="{ city: place }"><text>Loading</text></view>"#,
+        "let place = signal(\"Lagos\");",
+    );
+    let ask = doc.take_remote_fetches().remove(0);
+    doc.remote_fetched(&ask.key, ask.generation, Ok(card.to_string()));
+    assert!(shown(&doc).contains("Lagos"), "{}", shown(&doc));
+    doc.apply_handler_in("place = \"Accra\"", None);
+    assert!(shown(&doc).contains("Accra") && !shown(&doc).contains("Lagos"), "{}", shown(&doc));
+    assert!(doc.take_remote_fetches().is_empty(), "a new value is not a new fetch");
+    // A value of the wrong type is refused and the document keeps what it had.
+    doc.apply_handler_in("place = 7", None);
+    assert!(shown(&doc).contains("Accra"), "{}", shown(&doc));
+}
