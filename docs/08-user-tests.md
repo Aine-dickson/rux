@@ -4033,4 +4033,8 @@ Desktop window, debug `rux` built from this tree, a Python server on `127.0.0.1:
 | Click the field, type `abc` | the field shows `abc` with the focus ring and "name: abc" under it (the card's signal); the page's own `greeting` is untouched |
 | `/nope.rux` | its boundary shows "failed: fetch"; the panel says "answered 404" |
 
-Not driven: a scroll inside a remote view, a form submit, hover styles, an `https` server, a slow or oversized document, five views at once, Android and the web (both compile only).
+**Android** (the `rux_test` emulator, x86_64, dev build, probe `C:/Users/USER/Mobile/rux-harness/remote-view-and`, the server reached through `adb reverse tcp:8766 tcp:8766`): the same page loads the card, "tap me" gives "card says tapped", "emit done" gives "done=7", a tap on the field raises the keyboard and `adb shell input text abc` shows `abc` and "name: abc"; the 404 view falls back with the panel line. **Web** (the playground built from this tree, Brave over CDP, probe `rux-harness/eb7-web/drive.py`, the server sending `Access-Control-Allow-Origin: *`): the same card loads, a tap gives "card says tapped", an emit gives "done=7". With no CORS header the view fails with kind `fetch` and "the server has to allow this page with an `Access-Control-Allow-Origin` header". **Trap while driving:** a probe's own log inside the app folder is watched by `rux run --device` and reloads the app on every line, so the fetch never finishes; keep logs outside the folder.
+
+One shown document, measured (`measure_what_a_shown_document_holds`, release): about 69 KiB each for a small card, 100 held at once. Memory is not what limits the count, so `MAX_REMOTE_VIEWS` stays 4, which bounds interpreters' CPU budgets.
+
+Not driven: a scroll inside a remote view, a form submit, hover styles, an `https` server, a slow or oversized document, five views at once, a physical phone.

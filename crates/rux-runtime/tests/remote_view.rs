@@ -426,3 +426,25 @@ fn an_event_the_page_does_not_listen_for_is_dropped() {
     doc.apply_handler_in(&handler, instance.as_deref());
     assert!(shown(&doc).contains("[0]"), "{}", shown(&doc));
 }
+
+/// What one shown document costs, to settle `MAX_REMOTE_VIEWS`. Run with
+/// `cargo test -p rux-runtime --test remote_view --release -- --ignored --nocapture`
+/// on Windows; it prints the working set before and after holding 100 of them.
+#[test]
+#[ignore]
+fn measure_what_a_shown_document_holds() {
+    fn working_set() -> u64 {
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &format!("(Get-Process -Id {}).WorkingSet64", std::process::id())])
+            .output()
+            .expect("powershell");
+        String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0)
+    }
+    let before = working_set();
+    let held: Vec<Document> = (0..100)
+        .map(|_| Document::from_source_sandboxed(TAPPER, rux_runtime::Sandbox::new()).expect("loads"))
+        .collect();
+    let after = working_set();
+    println!("100 documents: {} KiB each", (after.saturating_sub(before)) / 100 / 1024);
+    drop(held);
+}

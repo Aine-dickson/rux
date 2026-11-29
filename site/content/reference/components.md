@@ -232,6 +232,32 @@ document that has no file. `rux check` reads the call in `window_open::check`
 (`remote_findings`). `fetch.rs` compiles everywhere now, `check_url` being text
 alone; the fetching half is native only.
 
+**Remote views** (`<view r-remote>`; `rux-runtime/src/remote_view.rs` and
+`remote_graft.rs`). The build marks the view's box (`rux_layout::RemoteMark` in
+`Rare`) and records a `rux_style::RemoteSpec` (address, grants, props, listeners,
+boundary); `Document::sync_remotes` keeps one child `Document` per marked box
+(`remotes`: waiting, shown, failed; at most `MAX_LIVE` shown, held by a `Live`
+guard). The shell calls `take_remote_fetches` after each event
+(`Shell::start_remote_fetches`: a worker thread on desktop and Android, the
+browser's `fetch` on the web) and hands the text back with `remote_fetched`
+(`RuxEvent::RemoteFetched`). A load failure fails the recorded boundary or runs
+`@error`. **One tree, one script per view:** after every build, restyle, arrival
+and routed call, `graft_remotes` copies the child's `root` into the box as its
+only child, rewritten by `rewrite`: each handler is the document's text behind a
+tag (`\u{1}r<key>\u{1}`, not valid script) and each instance carries the same
+tag (the page has no such instance, so `instance_gone` turns an unrouted field
+read or write into a no-op), paths are the page's, and drag and drop, media,
+non-remote or ungranted images and nested remote marks are removed. Calls the
+shell makes for a grafted node (`apply_handler_*`, `dispatch_key`,
+`apply_value_in`, `value_in`, `typed_value_in`) find the child by the tag
+(`remote_route`, `in_remote`) and run it with its own terms current. Focus,
+draft, interaction state and metrics are forwarded in the child's own paths;
+timers, tasks, native signals, transitions and image arrival are stepped with
+the page's; the `take_*` queues come back in the page's paths. A top-level
+`emit` goes to `emitted_out` and `after_remote` runs the page's `@name`
+listener. `patch_values` skips a binding written in the loading children of a
+shown view (`behind_remote`).
+
 **The sandbox.** A document that is not the app's own is opened under a
 `rux_script::Sandbox` (`sandbox.rs`): `Limits` and the set of granted module
 names. `Builder::sandbox` takes it; with none a document is trusted. At build
