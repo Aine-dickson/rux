@@ -25,6 +25,15 @@ pub const TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_REDIRECTS: usize = 3;
 
+/// The name of the store a document from `url` keeps its settings and secrets
+/// in: its origin (host and port), made safe for a file name. Documents from
+/// one site share it; none shares the app's.
+pub fn store_scope(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    authority.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
+}
+
 /// The host of `url`, when it is an address a document may be fetched from:
 /// `https://host/...`, or `http://` for this machine (`localhost`,
 /// `127.0.0.1`, `[::1]`). `Err` says what is wrong, before anything connects.
@@ -77,6 +86,30 @@ pub fn check_url(url: &str) -> Result<String, String> {
 /// within `timeout`, following up to three redirects that stay on the host.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_text(url: &str, max_bytes: usize, timeout: Duration) -> Result<String, String> {
+    match get(url, max_bytes, timeout, None)? {
+        Got::Text(text, _) => Ok(text),
+        Got::NotModified => Err(format!("{url} answered 304 to a plain request")),
+    }
+}
+
+/// What a request for a document came back with.
+#[cfg(not(target_arch = "wasm32"))]
+pub enum Got {
+    /// The text, and what the server said about keeping it.
+    Text(String, crate::doc_cache::Meta),
+    /// 304: what the caller holds is still current.
+    NotModified,
+}
+
+/// [`fetch_text`], sending the validators of a copy the caller holds, and
+/// saying what the server said about keeping the answer.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn get(
+    url: &str,
+    max_bytes: usize,
+    timeout: Duration,
+    held: Option<&crate::doc_cache::Meta>,
+) -> Result<Got, String> {
     let first = check_url(url)?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
@@ -87,8 +120,26 @@ pub fn fetch_text(url: &str, max_bytes: usize, timeout: Duration) -> Result<Stri
         .into();
     let mut at = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
-        let mut response = agent.get(&at).call().map_err(|e| format!("could not fetch {at}: {e}"))?;
+        let mut request = agent.get(&at);
+        if let Some(held) = held {
+            if let Some(etag) = &held.etag {
+                request = request.header("If-None-Match", etag);
+            }
+            if let Some(modified) = &held.last_modified {
+                request = request.header("If-Modified-Since", modified);
+            }
+        }
+        let mut response = request.call().map_err(|e| format!("could not fetch {at}: {e}"))?;
         let code = response.status().as_u16();
+        if code == 304 && held.is_some() {
+            return Ok(Got::NotModified);
+        }
+        let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let meta = crate::doc_cache::Meta {
+            etag: header("etag"),
+            last_modified: header("last-modified"),
+            cache_control: header("cache-control"),
+        };
         if (300..400).contains(&code) {
             let Some(location) = response.headers().get("location").and_then(|v| v.to_str().ok()).map(str::to_string)
             else {
@@ -118,18 +169,65 @@ pub fn fetch_text(url: &str, max_bytes: usize, timeout: Duration) -> Result<Stri
                 format!("could not read {at}: {e}")
             }
         })?;
-        return String::from_utf8(bytes).map_err(|_| format!("{at} is not text: a document is UTF-8"));
+        return String::from_utf8(bytes)
+            .map(|text| Got::Text(text, meta))
+            .map_err(|_| format!("{at} is not text: a document is UTF-8"));
     }
     Err(format!("{url} redirects more than {MAX_REDIRECTS} times"))
 }
 
-/// Fetch the document at `url` and open it under `sandbox`. It is one file:
-/// a `use` of another `.rux` file is refused at its line, since nothing beside
-/// a fetched document can be read.
+/// The document at `url` and the files beside it that it names, all of it
+/// within `timeout`: at most [`bundle::MAX_FILES`] files, each as long as
+/// `max_bytes`, from the entry's own folder on its own host. A copy kept from
+/// an earlier fetch is used as the server's word allows (see
+/// [`doc_cache`](crate::doc_cache)).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fetch_bundle(url: &str, max_bytes: usize, timeout: Duration) -> Result<crate::bundle::Bundle, String> {
+    let started = std::time::Instant::now();
+    let cache = crate::doc_cache::DocCache::global();
+    crate::doc_cache::fetch_cached(
+        url,
+        max_bytes,
+        cache.as_ref(),
+        crate::doc_cache::now(),
+        |at, held| {
+            let left = timeout
+                .checked_sub(started.elapsed())
+                .filter(|d| !d.is_zero())
+                .ok_or_else(|| format!("{url} and the files beside it took longer than {} seconds", timeout.as_secs()))?;
+            get(at, max_bytes, left, held)
+        },
+    )
+}
+
+/// Fetch the document at `url`, and the files beside it that it names, and
+/// open it under `sandbox`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_document(url: &str, sandbox: Sandbox) -> Result<Document, LoadError> {
-    let text = fetch_text(url, sandbox.limits.max_source_bytes, TIMEOUT).map_err(LoadError::plain)?;
-    document_from_fetched(&text, sandbox)
+    let bundle = fetch_bundle(url, sandbox.limits.max_source_bytes, TIMEOUT).map_err(LoadError::plain)?;
+    document_from_bundle(&bundle, sandbox, &[])
+}
+
+/// Open a fetched bundle under `sandbox`, with values for the `prop`s the
+/// document declares (signals its opener may change). A bundle of one file
+/// loads as a source does; one of several loads from its own files.
+pub fn document_from_bundle(
+    bundle: &crate::bundle::Bundle,
+    sandbox: Sandbox,
+    props: &[(String, rux_reactive::Value)],
+) -> Result<Document, LoadError> {
+    Document::from_bundle(bundle, sandbox, props, "")
+}
+
+/// [`document_from_bundle`] for a document shown inside a view: its sounds are
+/// keyed with `media_prefix`, so none of them is the page's.
+pub fn document_from_bundle_in_view(
+    bundle: &crate::bundle::Bundle,
+    sandbox: Sandbox,
+    props: &[(String, rux_reactive::Value)],
+    media_prefix: &str,
+) -> Result<Document, LoadError> {
+    Document::from_bundle(bundle, sandbox, props, media_prefix)
 }
 
 /// Open text that was fetched as a document under `sandbox`: the second half

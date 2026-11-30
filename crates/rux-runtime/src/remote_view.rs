@@ -93,6 +93,13 @@ pub(crate) fn tag(key: &str) -> String {
     format!("\u{1}r{key}\u{1}")
 }
 
+/// What the sounds of the document shown in view `key` are keyed with. Plain
+/// letters and digits, since a key is written into a line of script, and a
+/// start no page key has (those are hex).
+pub(crate) fn media_prefix(key: &str) -> String {
+    format!("remote-{}-", key.chars().filter(char::is_ascii_alphanumeric).collect::<String>())
+}
+
 /// The view a tagged string is for, and the string without its tag.
 pub(crate) fn untag(s: &str) -> Option<(&str, &str)> {
     let rest = s.strip_prefix("\u{1}r")?;
@@ -193,7 +200,7 @@ impl Document {
             key.clone(),
             RemoteView { spec, generation, state: State::Waiting, base: Vec::new(), grafted: None, mirrored: 0 },
         );
-        if let Err(why) = crate::window_open::remote_terms(self.terms.as_ref(), &sandbox) {
+        if let Err(why) = crate::window_open::remote_terms(self.terms.as_ref(), &sandbox, &url) {
             self.remote_failures.push((key, "grant", why.replace("window.openRemote", "`r-remote`")));
             return;
         }
@@ -243,12 +250,23 @@ impl Document {
     /// why it did not. An answer to a view that has gone, or to an older asking,
     /// is ignored.
     pub fn remote_fetched(&mut self, key: &str, generation: u64, result: Result<String, String>) {
+        let url = self.remotes.get(key).map(|v| v.spec.src.clone()).unwrap_or_default();
+        self.remote_fetched_bundle(key, generation, result.map(|text| crate::bundle::Bundle::single(&url, text)));
+    }
+
+    /// [`Document::remote_fetched`] for a document that may be several files.
+    pub fn remote_fetched_bundle(&mut self, key: &str, generation: u64, result: Result<crate::bundle::Bundle, String>) {
         let current = self.remotes.get(key).is_some_and(|v| v.generation == generation && matches!(v.state, State::Waiting));
         if !current {
             return;
         }
         let loaded = match result {
-            Ok(text) => self.load_remote(key, &text),
+            Ok(bundle) => {
+                if let Some(warning) = &bundle.warning {
+                    rux_script::warn_script(format!("`r-remote`: {warning}"));
+                }
+                self.load_remote(key, &bundle)
+            }
             Err(why) => Err(("fetch", why)),
         };
         match loaded {
@@ -268,9 +286,9 @@ impl Document {
 
     /// Build a view's document from the text that came, under the grants it
     /// asked for, with the props it was handed. `Err` names the kind and says why.
-    fn load_remote(&mut self, key: &str, text: &str) -> Result<(Document, Live), (&'static str, String)> {
+    fn load_remote(&mut self, key: &str, bundle: &crate::bundle::Bundle) -> Result<(Document, Live), (&'static str, String)> {
         let spec = self.remotes.get(key).map(|v| v.spec.clone()).ok_or(("fetch", String::new()))?;
-        let terms = crate::window_open::remote_terms(self.terms.as_ref(), &spec.sandbox)
+        let terms = crate::window_open::remote_terms(self.terms.as_ref(), &spec.sandbox, &spec.src)
             .map_err(|why| ("grant", why.replace("window.openRemote", "`r-remote`")))?;
         let held = terms.limits.state_bytes;
         if spec.props.iter().map(|(k, v)| k.len() + estimate(v)).sum::<usize>() > held {
@@ -280,7 +298,7 @@ impl Document {
             "limit",
             format!("`r-remote` cannot show another document: {MAX_LIVE} are already shown, which is all there is room for"),
         ))?;
-        let loaded = crate::fetch::document_from_fetched_with(text, terms, &spec.props);
+        let loaded = crate::fetch::document_from_bundle_in_view(bundle, terms, &spec.props, &crate::remote_view::media_prefix(key));
         // The load made the child's terms the thread's; the page's are back.
         self.make_current();
         match loaded {

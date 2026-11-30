@@ -152,7 +152,7 @@ fn a_remote_call_names_an_option_it_does_not_take() {
 }
 
 #[test]
-fn a_remote_grant_is_checked_and_the_apps_own_stores_are_refused() {
+fn a_remote_grant_is_checked_and_a_store_of_its_own_is_granted() {
     let dir = project(
         "remote-grants",
         "window.openRemote(\"https://example.com/p.rux\", { sandbox: [\"clipboard\", \"nonsense\", \"settings\", \"secrets.get\"] });",
@@ -160,8 +160,7 @@ fn a_remote_grant_is_checked_and_the_apps_own_stores_are_refused() {
     );
     let found = said(&dir);
     assert!(found.iter().any(|(e, m)| *e && m.contains("`nonsense`")), "{found:?}");
-    assert!(found.iter().any(|(e, m)| *e && m.contains("`settings`") && m.contains("the app's own")), "{found:?}");
-    assert!(found.iter().any(|(e, m)| *e && m.contains("`secrets.get`") && m.contains("the app's own")), "{found:?}");
+    assert!(!found.iter().any(|(_, m)| m.contains("`settings`") || m.contains("`secrets.get`")), "{found:?}");
     assert!(!found.iter().any(|(_, m)| m.contains("`clipboard`")), "{found:?}");
 }
 

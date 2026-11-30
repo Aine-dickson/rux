@@ -42,6 +42,7 @@ pub(crate) fn rewrite(
     at: &mut Vec<usize>,
     base: &[usize],
     terms: Option<&rux_script::Sandbox>,
+    from: Option<&str>,
 ) {
     let own = |h: &mut Option<String>| {
         if let Some(h) = h {
@@ -66,9 +67,23 @@ pub(crate) fn rewrite(
         if let Some(file) = field.file.as_mut() {
             own(&mut file.on_cancel);
         }
-        // A sound or a video is fetched under the page's terms, not the
-        // document's: none are shown from a remote document yet.
-        field.media = None;
+        // A sound or a video plays only from an address the document was
+        // granted `media` for, and its handlers are its own. Its key already
+        // starts with the view's (`rux_style::set_media_prefix`), so it is
+        // never the page's sound.
+        if let Some(media) = field.media.as_mut() {
+            for h in &mut media.on {
+                own(h);
+            }
+            if let (Some(from), false) = (from, media.src.is_empty() || media.src.contains(':')) {
+                if let Ok(address) = crate::bundle::join_url(from, &media.src) {
+                    media.src = address;
+                }
+            }
+            if !(rux_layout::is_remote(&media.src) && terms.is_some_and(|t| t.allows_media(&media.src))) {
+                field.media = None;
+            }
+        }
         field.form = field.form.take().map(|p| base.iter().copied().chain(p).collect());
     }
     if let Some(image) = node.image.as_mut() {
@@ -80,13 +95,45 @@ pub(crate) fn rewrite(
     }
     // The painter fetches an image under the page's terms, so one the
     // document's own do not allow is not left in the tree.
-    if node.image.as_ref().is_some_and(|i| !rux_layout::is_remote(&i.src) || terms.is_some_and(|t| !t.allows_image(&i.src))) {
+    // A picture written beside the document is at its address on the host
+    // it came from, never in the app's folder.
+    if let (Some(image), Some(from)) = (node.image.as_mut(), from) {
+        if !image.src.is_empty() && !image.src.contains(':') {
+            if let Ok(address) = crate::bundle::join_url(from, &image.src) {
+                image.src = address;
+            }
+        }
+    }
+    // The host a document came from may serve it its pictures with no grant:
+    // it already sent the code.
+    let same_host = |src: &str| from.is_some_and(|f| crate::fetch::store_scope(f) == crate::fetch::store_scope(src));
+    if node.image.as_ref().is_some_and(|i| {
+        !rux_layout::is_remote(&i.src) || terms.is_some_and(|t| !t.allows_image(&i.src) && !same_host(&i.src))
+    }) {
         node.image = None;
     }
     if let Some(rare) = node.style.rare.as_mut() {
-        // Dragging across the edge is not delivered, and a box in the
-        // document is not a remote view of the page's.
-        rare.dnd = None;
+        // Dragging works inside the document and nowhere else. Its handlers
+        // and its data are its own text behind the tag (the page evaluating
+        // either is an error, never the document's code run as the page's),
+        // and its groups carry the tag, so the page's sources never drop on
+        // its targets and its sources never drop on the page's.
+        if let Some(dnd) = rare.dnd.as_mut() {
+            let (source, target) = (dnd.is_source(), dnd.is_target());
+            for (_, h) in &mut dnd.handlers {
+                *h = format!("{tag}{h}");
+            }
+            if let Some(data) = dnd.data.as_mut() {
+                *data = format!("{tag}{data}");
+            }
+            if source {
+                dnd.group = Some(format!("{tag}{}", dnd.group.as_deref().unwrap_or("")));
+            }
+            if target {
+                dnd.accepts = Some(format!("{tag}{}", dnd.accepts.as_deref().unwrap_or("")));
+            }
+        }
+        // A box in the document is not a remote view of the page's.
         rare.remote = None;
         if let Some(events) = rare.scroll_events.as_mut() {
             own(&mut events.scroll);
@@ -106,8 +153,26 @@ pub(crate) fn rewrite(
     node.instance = Some(format!("{tag}{}", node.instance.as_deref().unwrap_or("")));
     for (i, child) in node.children.iter_mut().enumerate() {
         at.push(i);
-        rewrite(child, tag, at, base, terms);
+        rewrite(child, tag, at, base, terms, from);
         at.pop();
+    }
+}
+
+/// How many sounds and videos one shown document may have at once.
+const MAX_MEDIA: usize = 4;
+
+fn limit_media(node: &mut Node, left: &mut usize) {
+    if let Some(field) = node.field.as_mut() {
+        if field.media.is_some() {
+            if *left == 0 {
+                field.media = None;
+            } else {
+                *left -= 1;
+            }
+        }
+    }
+    for child in &mut node.children {
+        limit_media(child, left);
     }
 }
 
@@ -135,8 +200,10 @@ impl Document {
                 continue;
             }
             let mut copy: Node = (*child.root).clone();
-            rewrite(&mut copy, &tag(&key), &mut base.clone(), &base, child.terms());
+            rewrite(&mut copy, &tag(&key), &mut base.clone(), &base, child.terms(), child.base_url());
             view.base = base;
+            // At most this many sounds and videos at once from one document.
+            limit_media(&mut copy, &mut MAX_MEDIA.clone());
             work.push((path, copy));
         }
         if !work.is_empty() {
@@ -181,6 +248,7 @@ impl Document {
         let State::Shown(mut child, live) = std::mem::replace(&mut view.state, State::Failed(String::new())) else {
             return None;
         };
+        let page_source = crate::source::current();
         child.make_current();
         let scrolls_before = crate::PENDING_SCROLLS.with(|p| p.borrow().len());
         let out = f(&mut child);
@@ -192,6 +260,7 @@ impl Document {
             }
         });
         self.make_current();
+        crate::source::set_source(page_source);
         if let Some(view) = self.remotes.get_mut(key) {
             view.state = State::Shown(child, live);
         }
@@ -307,8 +376,13 @@ fn state_for(next: &rux_style::InteractionState, key: &str, base: &[usize]) -> r
             .filter_map(|(m, r, i)| mine(i).map(|inner| (m.clone(), r.clone(), inner)))
             .collect(),
         attempted: next.attempted.iter().filter_map(rel).collect(),
-        dragging: None,
-        drag_over: None,
+        dragging: next
+            .dragging
+            .as_deref()
+            .and_then(untag)
+            .filter(|(k, _)| *k == key)
+            .map(|(_, literal)| literal.to_string()),
+        drag_over: next.drag_over.as_ref().and_then(rel),
     }
 }
 
@@ -327,7 +401,7 @@ fn tagged(mut focus: crate::Focus, key: &str) -> crate::Focus {
 
 impl Document {
     /// The shown documents, with where each one's root sits in the page.
-    fn shown_remotes(&self) -> Vec<(String, Vec<usize>)> {
+    pub(crate) fn shown_remotes(&self) -> Vec<(String, Vec<usize>)> {
         let mut out: Vec<(String, Vec<usize>)> = self
             .remotes
             .iter()
@@ -375,6 +449,17 @@ impl Document {
     /// Hand each shown document the geometry of its own boxes.
     pub(crate) fn forward_metrics(&mut self, metrics: &[rux_layout::NodeMetrics]) {
         for (key, base) in self.shown_remotes() {
+            // A document in a view is in its own viewport, as one in an
+            // `<iframe>` is: its `@media` and viewport units answer the
+            // view's box, the rest of the environment is the page's.
+            let room = metrics.iter().find(|m| m.path[..] == base[..base.len() - 1]);
+            if let Some(room) = room.filter(|m| m.width > 0.0 && m.height > 0.0) {
+                let environment = rux_style::Environment {
+                    viewport: rux_style::Viewport { width: room.width, height: room.height },
+                    ..self.environment
+                };
+                self.in_remote_with(&key, |child| child.set_environment(environment));
+            }
             let theirs: Vec<rux_layout::NodeMetrics> = metrics
                 .iter()
                 .filter(|m| m.path.starts_with(&base))

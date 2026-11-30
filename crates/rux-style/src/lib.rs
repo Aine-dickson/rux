@@ -2353,7 +2353,24 @@ fn media_key(instance: Option<&str>, tpl_path: &[usize], row: Option<&str>) -> S
         eat(&[1]);
         eat(r.as_bytes());
     }
-    format!("{h:016x}")
+    MEDIA_PREFIX.with(|p| format!("{}{h:016x}", p.borrow()))
+}
+
+thread_local! {
+    /// What a sound's key starts with: nothing for the page's own, and a name
+    /// for a document shown inside a view, so its sounds are never the page's.
+    static MEDIA_PREFIX: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Name the sounds the next builds make: the document being built is shown in
+/// a view, and its keys start with `prefix`.
+pub fn set_media_prefix(prefix: &str) {
+    MEDIA_PREFIX.with(|p| {
+        let mut p = p.borrow_mut();
+        if *p != prefix {
+            *p = prefix.to_string();
+        }
+    });
 }
 
 /// Seconds as a player shows them: `1:05`, or `1:02:05` past an hour.

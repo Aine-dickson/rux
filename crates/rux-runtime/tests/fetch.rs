@@ -122,12 +122,31 @@ fn a_body_that_is_not_text_is_refused() {
 }
 
 #[test]
-fn a_fetched_document_is_one_file() {
-    let src = "<template><screen><card /></screen></template>\n<script>\nuse components::card;\n</script>";
-    let port = serve(move |_| ok(src.as_bytes()));
-    let err = fetch_document(&url(port, "/a.rux"), Sandbox::new()).err().expect("refused");
-    let said = err.to_string();
-    assert!(said.contains("one file") && said.contains("components::card"), "{said}");
+fn a_fetched_document_brings_the_files_it_names_from_beside_it() {
+    let main = "<template><screen><card /></screen></template>
+<script>
+use components::card;
+</script>";
+    let card = "<template><view><text>from the card</text></view></template>";
+    let port = serve(move |path| match path {
+        "/apps/a.rux" => ok(main.as_bytes()),
+        "/apps/components/card.rux" => ok(card.as_bytes()),
+        _ => status(404, ""),
+    });
+    let doc = fetch_document(&url(port, "/apps/a.rux"), Sandbox::new()).expect("loads");
+    let mut texts = Vec::new();
+    fn walk(n: &rux_layout::Node, out: &mut Vec<String>) {
+        if let Some(t) = &n.text {
+            out.push(t.text.clone());
+        }
+        n.children.iter().for_each(|c| walk(c, out));
+    }
+    walk(&doc.root, &mut texts);
+    assert!(texts.iter().any(|t| t == "from the card"), "{texts:?}");
+    // A file the server does not have is said at the load.
+    let port = serve(move |path| if path == "/apps/a.rux" { ok(main.as_bytes()) } else { status(404, "") });
+    let said = fetch_document(&url(port, "/apps/a.rux"), Sandbox::new()).err().expect("refused").to_string();
+    assert!(said.contains("card"), "{said}");
 }
 
 #[test]

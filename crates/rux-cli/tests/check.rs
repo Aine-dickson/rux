@@ -1023,8 +1023,10 @@ fn a_remote_view_is_checked_where_it_is_written() {
     let (code, text) = run("remote_view_bound_http", r#"<view r-remote :src='"ftp://example.com/c.rux"'></view>"#);
     assert_eq!(code, Some(1), "{text}");
     let (code, text) = run("remote_view_secrets", r#"<view r-remote src="https://example.com/c.rux" :sandbox='["secrets"]'></view>"#);
+    assert_eq!(code, Some(0), "a document keeps secrets of its own: {text}");
+    let (code, text) = run("remote_view_nonsense", r#"<view r-remote src="https://example.com/c.rux" :sandbox='["nonsense"]'></view>"#);
     assert_eq!(code, Some(1), "{text}");
-    assert!(text.contains("cannot be granted"), "{text}");
+    assert!(text.contains("cannot grant"), "{text}");
     let (code, text) = run("remote_view_no_directive", r#"<view src="https://example.com/c.rux"></view>"#);
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("does nothing without `r-remote`"), "{text}");

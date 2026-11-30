@@ -94,6 +94,10 @@ impl Entry {
     }
 }
 
+/// What the key of a sound from a document shown in a view starts with
+/// (`remote_view::media_prefix`).
+const REMOTE_KEYS: &str = "remote-";
+
 static SOUNDS: Mutex<Option<HashMap<String, Entry>>> = Mutex::new(None);
 /// The key of the `<video>` filling the window, if one does.
 static FULLSCREEN: Mutex<Option<String>> = Mutex::new(None);
@@ -207,7 +211,8 @@ pub(crate) fn ask(key: &str, what: MediaAsk) {
     let mut guard = sounds();
     let Some(e) = guard.as_mut().and_then(|m| m.get_mut(key)) else { return };
     if what == MediaAsk::Fullscreen {
-        if e.video {
+        // A document shown inside a page does not take the window.
+        if e.video && !key.starts_with(REMOTE_KEYS) {
             let on = fullscreen().as_deref() != Some(key);
             drop(guard);
             set_fullscreen(on.then_some(key));
@@ -406,7 +411,9 @@ pub(crate) fn sync(root: &LayoutNode) -> Vec<(String, Option<String>, Value)> {
             } else if !e.autoplayed {
                 e.autoplayed = true;
                 if m.autoplay {
-                    if m.muted || ACTIVATED.load(Ordering::Relaxed) {
+                    // A sound from a document in a view starts by itself only
+                    // when it is muted: a press elsewhere is not its say-so.
+                    if m.muted || (ACTIVATED.load(Ordering::Relaxed) && !m.key.starts_with(REMOTE_KEYS)) {
                         act(&h, "play", Vec::new());
                     } else {
                         rux_runtime::warn_script(format!(

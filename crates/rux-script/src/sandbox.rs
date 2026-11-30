@@ -54,13 +54,17 @@ impl Default for Limits {
 pub struct Sandbox {
     pub grants: BTreeSet<String>,
     pub limits: Limits,
+    /// Which store `settings` and `secrets` read and write: `None` is the
+    /// app's own; a remote document keeps its own, named by its origin (host
+    /// and port), so it cannot reach the app's.
+    pub store: Option<String>,
 }
 
 /// Every grant that names something Rux gives every script: the built-in modules,
 /// the file dialogs and sounds, and `images`, which lets an `<image>` come from the network.
 pub const BUILTIN_GRANTS: &[&str] = &[
     "clipboard", "settings", "window", "permissions", "app", "notifications", "background",
-    "location", "links", "secrets", "network", "files", "images",
+    "location", "links", "secrets", "network", "files", "images", "media",
 ];
 
 impl Sandbox {
@@ -165,6 +169,15 @@ impl Sandbox {
             .any(|g| g.host.as_deref().is_none_or(|h| url_on(url, h)))
     }
 
+    /// Whether an `<audio>` or `<video>` may play from `url`.
+    pub fn allows_media(&self, url: &str) -> bool {
+        self.grants
+            .iter()
+            .filter_map(|g| Grant::parse(g))
+            .filter(|g| g.module == "media")
+            .any(|g| g.host.as_deref().is_none_or(|h| url_on(url, h)))
+    }
+
     /// The first reason `text`, one file of a document, may not be loaded under
     /// these limits: the offset it goes wrong at, and what to tell the author.
     /// Checked before the text is lexed, so nothing hostile reaches a parser.
@@ -239,8 +252,8 @@ pub fn check_grant(text: &str) -> Result<(), String> {
     }
     if let Some(host) = &g.host {
         let target = (g.module.as_str(), g.member.as_deref());
-        if !matches!(target, ("links", Some("open")) | ("images", None)) {
-            return Err(format!("`{text}`: only `links.open` and `images` take a host; a grant is {forms}"));
+        if !matches!(target, ("links", Some("open")) | ("images", None) | ("media", None)) {
+            return Err(format!("`{text}`: only `links.open`, `images` and `media` take a host; a grant is {forms}"));
         }
         let valid = !host.is_empty()
             && !host.starts_with(['.', '-'])

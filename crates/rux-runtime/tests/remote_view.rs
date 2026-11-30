@@ -119,7 +119,7 @@ fn a_document_that_does_not_load_is_a_failure_of_kind_load() {
 
 #[test]
 fn a_grant_that_may_not_be_made_fails_before_anything_is_fetched() {
-    let mut doc = watched(r#":sandbox='["secrets"]'"#);
+    let mut doc = watched(r#":sandbox='["nonsense"]'"#);
     assert!(doc.take_remote_fetches().is_empty());
     assert!(shown(&doc).contains("[grant:"), "{}", shown(&doc));
 }
@@ -508,6 +508,171 @@ fn go() { query(".list")[0].scrollTo(0, 40); }
     let scroller = layout.scrolls[0].path.clone();
     assert_eq!(asked[0].path, scroller.to_vec(), "{:?} vs {:?}", asked[0].path, scroller);
     assert_eq!((asked[0].x, asked[0].y), (0.0, 40.0));
+}
+
+fn width_around(node: &rux_layout::Node, word: &str) -> Option<String> {
+    if node.children.iter().any(|c| c.text.as_ref().is_some_and(|t| t.text == word)) {
+        return Some(format!("{:?}", node.style.width));
+    }
+    node.children.iter().find_map(|c| width_around(c, word))
+}
+
+#[test]
+fn a_document_in_a_view_answers_its_media_queries_at_the_size_of_the_view() {
+    let card = r#"<template><view class="box"><text>card</text></view></template>
+<style>.box { width: 10px; } @media (max-width: 400px) { .box { width: 20px; } }</style>"#;
+    // The window is wide; the view is narrow.
+    let (mut doc, _) = with_card(card, r#"style="width: 300px; height: 100px""#);
+    doc.set_viewport(rux_style::Viewport { width: 1000.0, height: 800.0 });
+    let before = width_around(&doc.root, "card").expect("the card is drawn");
+    let mut m = measure_text;
+    let layout = rux_layout::layout(&doc.root, 1000.0, 800.0, &mut m);
+    doc.set_metrics(layout.metrics.clone());
+    let after = width_around(&doc.root, "card").expect("the card is still drawn");
+    assert_ne!(before, after, "the document saw the view's 300px, not the window's 1000px");
+    assert!(after.contains("20"), "{after}");
+}
+
+fn dnd_of(node: &rux_layout::Node, found: &mut Vec<rux_layout::Dnd>) {
+    if let Some(d) = node.style.rare.as_ref().and_then(|r| r.dnd.as_ref()) {
+        found.push((**d).clone());
+    }
+    for c in &node.children {
+        dnd_of(c, found);
+    }
+}
+
+const DRAGGY: &str = r#"<template><view>
+  <view class="src" drag-data="7" drag-group="photos" @dragstart='seen = "start " + event.group + " " + event.data' ><text>drag me</text></view>
+  <view class="dst" drop-group="photos" @drop='seen = "drop"' ><text>{{ seen }}</text></view>
+</view></template>
+<script>
+let seen = signal("none");
+fn steal() { stolen = "yes"; }
+</script>"#;
+
+#[test]
+fn a_drag_inside_the_document_runs_its_handlers_with_its_data_and_its_own_group() {
+    let (mut doc, _) = with_card(DRAGGY, "");
+    let mut found = Vec::new();
+    dnd_of(&doc.root, &mut found);
+    let source = found.iter().find(|d| d.data.is_some()).expect("the source is kept");
+    // Its data, evaluated where it came from.
+    let data = doc.eval_literal(source.data.as_deref().unwrap()).expect("the document's own value");
+    assert!(format!("{data:?}").contains('7'), "{data:?}");
+    // The handler runs in the document, and the group it hears is its own.
+    let start = source.handler(rux_layout::DragEvent::Start).expect("start").to_string();
+    let event = rux_reactive::Value::Map(vec![
+        ("group".to_string(), rux_reactive::Value::Text(source.group.clone().unwrap())),
+        ("data".to_string(), data),
+    ].into_iter().collect());
+    let all: Vec<_> = {
+        let mut taps = Vec::new();
+        fn walk(n: &rux_layout::Node, out: &mut Vec<(String, Option<String>)>) {
+            if n.style.rare.as_ref().is_some_and(|r| r.dnd.as_ref().is_some_and(|d| d.data.is_some())) {
+                out.push((String::new(), n.instance.clone()));
+            }
+            n.children.iter().for_each(|c| walk(c, out));
+        }
+        walk(&doc.root, &mut taps);
+        taps
+    };
+    doc.apply_handler_with_event(&start, all[0].1.as_deref(), &event);
+    assert!(shown(&doc).contains("start photos 7"), "{}", shown(&doc));
+}
+
+#[test]
+fn a_pages_source_never_drops_on_a_documents_target_and_the_other_way_round() {
+    let (doc, _) = with_card(DRAGGY, "");
+    let mut found = Vec::new();
+    dnd_of(&doc.root, &mut found);
+    let source = found.iter().find(|d| d.data.is_some()).unwrap();
+    let target = found.iter().find(|d| d.data.is_none()).unwrap();
+    // The page's own group is written "photos"; the document's is not.
+    assert_ne!(source.group.as_deref(), Some("photos"));
+    assert_ne!(target.accepts.as_deref(), Some("photos"));
+    assert_eq!(source.group, target.accepts, "inside the document they still match");
+}
+
+#[test]
+fn a_documents_drag_data_never_runs_in_the_page() {
+    let card = r#"<template><view><view :drag-data="steal()" @dragstart="x = 1"><text>go</text></view></view></template>
+<script>
+let x = 0;
+fn steal() { return 1; }
+</script>"#;
+    let src = format!(
+        "<template><screen>{VIEW}<text>{{{{ stolen }}}}</text></screen></template>
+<script>
+let stolen = 0;
+fn steal() {{ stolen = 1; return 2; }}
+</script>"
+    );
+    let mut doc = Document::from_source(&src).expect("loads");
+    let ask = doc.take_remote_fetches().remove(0);
+    doc.remote_fetched(&ask.key, ask.generation, Ok(card.to_string()));
+    let mut found = Vec::new();
+    dnd_of(&doc.root, &mut found);
+    let literal = found[0].data.clone().expect("data");
+    let value = doc.eval_literal(&literal);
+    assert_eq!(format!("{value:?}"), "Some(Number(1.0))", "the document's own steal ran");
+    assert!(shown(&doc).contains('0') && !shown(&doc).contains('1'), "the page's was not: {}", shown(&doc));
+}
+
+fn media_of(node: &rux_layout::Node, out: &mut Vec<rux_layout::Media>) {
+    if let Some(m) = node.field.as_ref().and_then(|f| f.media.as_ref()) {
+        out.push((**m).clone());
+    }
+    for c in &node.children {
+        media_of(c, out);
+    }
+}
+
+#[test]
+fn a_sound_stays_only_where_its_address_was_granted_and_is_never_the_pages() {
+    let card = r#"<template><view><audio controls src="https://cdn.example.com/a.mp3" /><audio src="assets/local.mp3" /><audio src="https://other.example.org/b.mp3" /></view></template>"#;
+    let (doc, _) = with_card(card, "");
+    let mut found = Vec::new();
+    media_of(&doc.root, &mut found);
+    assert!(found.is_empty(), "no `media` grant, no sound: {found:?}");
+    let (doc, _) = with_card(card, r#":sandbox='["media@cdn.example.com"]'"#);
+    let mut found = Vec::new();
+    media_of(&doc.root, &mut found);
+    assert_eq!(found.len(), 1, "only the granted host: {found:?}");
+    assert_eq!(found[0].src, "https://cdn.example.com/a.mp3");
+    assert!(found[0].key.starts_with("remote-"), "keyed apart from the page's: {}", found[0].key);
+    // A relative one is on the document's own host, which then has to be granted.
+    let rel = r#"<template><view><audio src="sounds/a.mp3" /></view></template>"#;
+    let (doc, _) = with_card(rel, r#":sandbox='["media@example.com"]'"#);
+    let mut found = Vec::new();
+    media_of(&doc.root, &mut found);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].src, "https://example.com/sounds/a.mp3");
+}
+
+#[test]
+fn a_play_from_the_documents_script_reaches_its_own_sound() {
+    let card = r#"<template><view><audio src="https://example.com/a.mp3" /><view @tap="go()"><text>play</text></view></view></template>
+<script>
+fn go() { query("audio")[0].play(); }
+</script>"#;
+    let (mut doc, _) = with_card(card, r#":sandbox='["media"]'"#);
+    let mut found = Vec::new();
+    media_of(&doc.root, &mut found);
+    let key = found[0].key.clone();
+    let mut all = Vec::new();
+    taps(&doc.root, &mut all);
+    assert!(doc.apply_handler_in(&all[0].0, all[0].1.as_deref()));
+    assert_eq!(doc.take_media_requests(), [(key, rux_script::MediaAsk::Play)]);
+}
+
+#[test]
+fn a_document_has_room_for_four_sounds() {
+    let card = r#"<template><view><audio src="https://example.com/1.mp3" /><audio src="https://example.com/2.mp3" /><audio src="https://example.com/3.mp3" /><audio src="https://example.com/4.mp3" /><audio src="https://example.com/5.mp3" /></view></template>"#;
+    let (doc, _) = with_card(card, r#":sandbox='["media"]'"#);
+    let mut found = Vec::new();
+    media_of(&doc.root, &mut found);
+    assert_eq!(found.len(), 4);
 }
 
 #[test]

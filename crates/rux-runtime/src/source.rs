@@ -179,6 +179,11 @@ pub fn set_source(source: Rc<dyn Source>) -> Rc<dyn Source> {
     SOURCE.with(|s| std::mem::replace(&mut *s.borrow_mut(), source))
 }
 
+/// The provider this thread loads through now.
+pub fn current() -> Rc<dyn Source> {
+    SOURCE.with(|s| Rc::clone(&*s.borrow()))
+}
+
 /// Go back to reading the filesystem.
 pub fn reset_source() {
     set_source(Rc::new(FsSource));

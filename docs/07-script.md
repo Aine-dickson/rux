@@ -2044,14 +2044,16 @@ in is a trust question of its own.
   only for `localhost`, `127.0.0.1` and `[::1]`) throws kind `address`; so does
   anything else `rux run <url>` refuses. The fetch runs on another thread, so
   the window that asked keeps drawing, and the window appears when the
-  document has come and loaded. Same limits as `rux run <url>`: one file, 1 MiB,
-  10 seconds, a redirect stays on its host.
+  document has come and loaded. Same limits as `rux run <url>`: the files beside it (below), 1 MiB
+  a file, 10 seconds, a redirect stays on its host.
 - **`sandbox` names what the document may use**, such as `["clipboard"]` or
   `["links.open@example.com"]` (the forms are in "Security"). None by default.
-  It throws kind `grant` for a name that is not a grant, **and for `settings`
-  and `secrets`**: those stores are the app's own, and a document from
-  elsewhere would read and write them. (Lifted when a document's stores are
-  kept apart.)
+  It throws kind `grant` for a name that is not a grant. `settings` and
+  `secrets` may be granted: a document from an address keeps them in a store
+  of its own, named by its origin (host and port), so it never reads or writes
+  the app's. Two documents from one site share it; the same site in two apps
+  does not. A store holds at most 256 KiB of settings and 8 KiB for each
+  secret (kind `limit`).
 - **A sandboxed opener hands out no more than it holds.** Each name has to be
   one the opener was granted, or its module granted whole; the document's limits
   are the opener's.
@@ -2069,7 +2071,7 @@ in is a trust question of its own.
 A phone has no second window, so a document from an address is shown inside
 the page: `r-remote` on a `<view>`, the address in `src` (or a bound `:src`).
 The view's own children show while it loads. The document is fetched as
-`window.openRemote` fetches one (one file, https, 1 MiB, 10 s), runs sandboxed
+`window.openRemote` fetches one (https, 1 MiB a file, 10 s in all), runs sandboxed
 with only the grants in `:sandbox`, and is drawn in the view's box, which clips
 it. Taps, fields, keys, focus, hover and timers work as in any document, and
 its state is its own: it cannot read or write the page's names. At most four
@@ -2079,8 +2081,40 @@ browser's `fetch`, so the server must allow the page with CORS headers.
 props are signals), under the checks the first ones had; a value that fails
 them is reported and the document keeps what it had. A scroller in the
 document reads and scrolls as in any document (`el.scrollTop`, `scrollTo`).
-**Not yet:** audio, video and drag and drop in the document (removed), and an
-image that is not an `https` picture its grants allow (removed).
+**Kept copies (desktop and Android).** The files are kept on disk as the
+server's `Cache-Control` says: `max-age=N` is believed for N seconds and
+nothing is asked meanwhile, `no-store` keeps nothing, and an answer that says
+nothing is asked about each time it is shown, with its `ETag` and
+`Last-Modified`, so an unchanged file is not fetched again (a 304). A view that
+is already showing a document is not fetched again. When the server cannot be
+reached, a copy up to 7 days old is shown and a line on the panel says how
+old. A file that fails its checksum on disk is fetched again. The web has no
+copy of its own; the browser's cache applies.
+
+**More than one file.** What the document names with `use` and `<style src>`
+is fetched from beside it, on the same host and under the folder it came from
+(`use components::card;` in `https://example.com/app/card.rux` is
+`https://example.com/app/components/card.rux`, and from a file in a folder, the
+folder of the entry is tried second, as a load does). At most 32 files and
+4 MiB in all; a file that is not there is said at the line that names it. A
+relative `<image src>` is at its address on the same host, and needs no `images`
+grant there; another host needs `images@host`.
+
+Its viewport is the view's box: its `@media` and viewport units answer the
+box's size, not the window's.
+
+**Drag and drop works inside the document and stops at its edge:** a source in
+it drops on its targets and never on the page's, and the page's never on its
+(each side's groups are kept apart); nothing is carried across, so a document
+that wants the page to know uses `emit` from its `@drop`.
+**Sounds and videos** play from the addresses the document was granted
+`media` for (`media` for any, `media@cdn.example.com` for one host; a relative
+`src` is on the document's own host, which then has to be granted). A `src`
+that is not an `https` address, or is not granted, is removed. At most 4 a
+document; a video does not take the window (no fullscreen), and `autoplay`
+starts only when it is `muted`. Its sounds are the document's own: the page's
+`query` and keys never reach them. **Not yet:** an image that is not an
+`https` picture its grants allow (removed).
 
 ```xml
 <view class="promo" r-remote src="https://example.com/promo.rux"
@@ -2094,7 +2128,7 @@ image that is not an `https` picture its grants allow (removed).
   would read them.
 - **`rux check`** reads a `src` written out as `window.openRemote` reads its
   address, and a `:sandbox` written out as its grants (`settings` and
-  `secrets` are never granted). `:sandbox` is a `string[]` and `:props` a map.
+  `secrets` are the document's own stores). `:sandbox` is a `string[]` and `:props` a map.
 - **`@error`** hears `event.message` and `event.kind`; any other `@name` is
   what the document emits at its top level with `emit("name", payload)`, run
   in the page with `event` as the payload (a copy, up to 64 KiB). An event the
@@ -3203,8 +3237,8 @@ An error raised on purpose is `throw`, and one handled is `try`/`catch`; see
   or Rust calling `Document::from_source_sandboxed`,
   `Document::load_sandboxed`, `rux_runtime::fetch::fetch_document` or
   `rux_runtime::set_default_sandbox`. **A fetched document** is always
-  sandboxed, with no grants unless `--sandbox=a,b` names some: it is one file
-  (a `use` of another `.rux` file is refused at its line), over `https` (plain
+  sandboxed, with no grants unless `--sandbox=a,b` names some: the files it names with `use` and `<style src>` are fetched from beside it
+  (see "Remote views"), over `https` (plain
   `http` only for `localhost`, `127.0.0.1` and `[::1]`), at most the
   sandbox's `max_source_bytes` (1 MiB), within 10 seconds, and a redirect has
   to stay on the host it started on. It is shown as it came, with no hot
@@ -3232,9 +3266,10 @@ An error raised on purpose is `throw`, and one handled is `try`/`catch`; see
   uses: `clipboard`, `settings`, `window`, `permissions`, `app`,
   `notifications`, `background`, `location`, `links`, `secrets`, `network`,
   `files` (the file dialogs and sounds), `images` (an `<image>` from the
-  network), and `native::shop` for an app's own module. A grant can be
+  network), `media` (an `<audio>` or `<video>` from the network, in a document
+  shown inside a page), and `native::shop` for an app's own module. A grant can be
   narrower than a module: one function (`links.open`, `native::shop.search`),
-  and for `links.open` and `images` one host (`links.open@example.com`,
+  and for `links.open`, `images` and `media` one host (`links.open@example.com`,
   `images@cdn.example.com`: that host or a subdomain, for an `http(s)` address;
   repeat the grant for more hosts). A call a grant leaves out fails when it
   runs, naming what was granted; `rux check --sandbox=...` reports a function,

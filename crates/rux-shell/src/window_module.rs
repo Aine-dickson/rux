@@ -397,7 +397,7 @@ fn open_remote(args: Vec<Any>) -> Result<Any, Error> {
     }
     // What this document runs on is what it may hand out: a sandboxed opener
     // gives no more than it holds.
-    let terms = rux_runtime::window_open::remote_terms(rux_runtime::current_sandbox().as_ref(), &grants)
+    let terms = rux_runtime::window_open::remote_terms(rux_runtime::current_sandbox().as_ref(), &grants, &url)
         .map_err(|why| Error::new("grant", why))?;
     let handle = std::sync::Arc::new(WindowHandle {
         id: NEXT_WINDOW.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -566,11 +566,13 @@ mod tests {
     }
 
     #[test]
-    fn the_apps_own_stores_and_unknown_names_cannot_be_granted() {
-        for bad in ["settings", "secrets.get", "nonsense"] {
+    fn unknown_names_cannot_be_granted_and_the_stores_are_the_documents_own() {
+        for bad in ["nonsense"] {
             let err = call("https://example.com/a.rux", &[("sandbox", grants(&[bad]))]).err().expect("refused");
             assert_eq!(err.kind, "grant", "{bad}");
         }
+        call("https://example.com/b.rux", &[("sandbox", grants(&["settings", "secrets.get"]))]).expect("a store of its own");
+        let _ = take_requests();
         let err = call("https://example.com/a.rux", &[("sandbox", Any::Str("clipboard".into()))]).err().expect("refused");
         assert_eq!(err.kind, "option");
     }

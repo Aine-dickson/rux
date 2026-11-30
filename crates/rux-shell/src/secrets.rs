@@ -41,6 +41,17 @@ pub(crate) fn install_secrets() {
         Call::sync(|args: Vec<Any>| {
             let key = text_arg("set", "a key", args.first())?;
             let value = text_arg("set", "a string to keep", args.get(1))?;
+            if let Some(scope) = crate::settings::scope() {
+                if value.len() > crate::settings::REMOTE_SECRET_BYTES {
+                    return Err(Error::new(
+                        "limit",
+                        format!(
+                            "a document from {scope} keeps secrets of at most {} KiB each",
+                            crate::settings::REMOTE_SECRET_BYTES >> 10
+                        ),
+                    ));
+                }
+            }
             secrets::set(&key, &value)?;
             Ok(Any::None)
         }),
@@ -111,7 +122,10 @@ mod platform {
     }
 
     fn entropy() -> Vec<u8> {
-        format!("rux-secrets:{}", crate::settings::app_id()).into_bytes()
+        match crate::settings::scope() {
+            Some(scope) => format!("rux-secrets:{}:remote:{scope}", crate::settings::app_id()).into_bytes(),
+            None => format!("rux-secrets:{}", crate::settings::app_id()).into_bytes(),
+        }
     }
 
     fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
@@ -236,6 +250,16 @@ mod platform {
     /// answers the secret, `null` for none, or `"\0" + message` when the
     /// Keystore or the file failed.
     fn call(op: i32, key: &str, value: &str) -> Result<Option<String>, Error> {
+        // A document from elsewhere keeps its secrets under its origin's name,
+        // beside the app's.
+        let scoped;
+        let key = match crate::settings::scope() {
+            Some(scope) => {
+                scoped = format!("remote:{scope}:{key}");
+                scoped.as_str()
+            }
+            None => key,
+        };
         let answer = crate::android_secret(op, key, value)
             .ok_or_else(|| Error::new("unavailable", "the activity could not be asked for a secret"))?;
         match answer {

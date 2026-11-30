@@ -27,6 +27,9 @@
 mod modules;
 mod data_url;
 pub mod remote;
+pub mod bundle;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod doc_cache;
 pub mod fetch;
 pub mod disk_cache;
 mod source;
@@ -273,6 +276,16 @@ pub struct Document {
     /// loaded with, kept so that a process holding more than one can say which
     /// is current. See [`Document::make_current`].
     terms: Option<Sandbox>,
+    /// The files of a fetched document that was more than one, which its
+    /// reads go through while it is the current one. `None` reads as the
+    /// thread's provider does.
+    bundle_source: Option<std::rc::Rc<dyn source::Source>>,
+    /// The address the entry of a fetched document came from: what its
+    /// relative `<image src>` is beside.
+    base_url: Option<String>,
+    /// What this document's sounds' keys start with (see
+    /// `rux_style::set_media_prefix`): empty unless it is shown in a view.
+    media_prefix: String,
     /// The catcher of the run that was dispatched last, for the tasks it
     /// started: they are registered when the caller finishes up.
     last_catcher: Option<String>,
@@ -2811,6 +2824,10 @@ impl Document {
         rux_style::set_row_limit(self.terms.as_ref().map(|s| s.limits.max_nodes));
         CURRENT_SANDBOX.with(|s| *s.borrow_mut() = self.terms.clone());
         self.engine.apply_terms();
+        rux_style::set_media_prefix(&self.media_prefix);
+        if let Some(files) = &self.bundle_source {
+            source::set_source(files.clone());
+        }
     }
 
     /// The terms this document runs under, `None` for an app's own.
@@ -2860,6 +2877,16 @@ impl Document {
     }
 
     fn load_with(path: &Path, window_props: Option<&[(String, Value)]>) -> Result<Self, LoadError> {
+        Self::load_with_props(path, window_props, false)
+    }
+
+    /// [`Document::load_with`], saying whether the props it is given are
+    /// signals the opener goes on changing (a document shown in a view).
+    fn load_with_props(
+        path: &Path,
+        window_props: Option<&[(String, Value)]>,
+        live_props: bool,
+    ) -> Result<Self, LoadError> {
         forget_image_sizes();
         // The painter reads image bytes through this, so that an `<image>`
         // resolves the same way a component or a stylesheet does. Installed on
@@ -2896,7 +2923,7 @@ impl Document {
         }
         let main_script = match window_props {
             None => own_props(&mut sfc, &main_script, Some(path)),
-            Some(given) => window_own_props(&mut sfc, &main_script, path, given, false)?,
+            Some(given) => window_own_props(&mut sfc, &main_script, path, given, live_props)?,
         };
         let (main_script, computeds, effects, hooks) = extract_reactives(&main_script);
         let main_script = defer_computeds(&sfc, main_script, &computeds);
@@ -3543,6 +3570,9 @@ impl Document {
             fault_attributed: 0,
             task_catchers: HashMap::new(),
             terms: CURRENT_SANDBOX.with(|s| s.borrow().clone()),
+            bundle_source: None,
+            base_url: None,
+            media_prefix: String::new(),
             last_catcher: None,
             hooks,
             component_hooks,
@@ -3614,6 +3644,37 @@ impl Document {
     pub fn from_source_sandboxed_with(src: &str, sandbox: Sandbox, props: &[(String, Value)]) -> Result<Self, LoadError> {
         enter_trust(Some(sandbox));
         Self::from_source_inside(src, Some(props))
+    }
+
+    /// Open a fetched document that is more than one file: its files are the
+    /// provider it loads from, and stay its own while it runs. `props` are
+    /// signals the opener may change, as a view's are.
+    pub fn from_bundle(
+        bundle: &bundle::Bundle,
+        sandbox: Sandbox,
+        props: &[(String, Value)],
+        media_prefix: &str,
+    ) -> Result<Self, LoadError> {
+        let mut files = source::MemorySource::new();
+        for (path, text) in &bundle.files {
+            files.insert(path, text.as_bytes());
+        }
+        let files: std::rc::Rc<dyn source::Source> = std::rc::Rc::new(files);
+        let before = source::set_source(files.clone());
+        enter_trust(Some(sandbox));
+        rux_style::set_media_prefix(media_prefix);
+        let loaded = Self::load_with_props(Path::new(bundle::ENTRY), Some(props), true);
+        source::set_source(before);
+        let mut doc = loaded?;
+        doc.media_prefix = media_prefix.to_string();
+        doc.bundle_source = Some(files);
+        doc.base_url = Some(bundle.url.clone());
+        Ok(doc)
+    }
+
+    /// The address a fetched document came from, `None` for any other.
+    pub fn base_url(&self) -> Option<&str> {
+        self.base_url.as_deref()
     }
 
     fn from_source_inside(src: &str, props: Option<&[(String, Value)]>) -> Result<Self, LoadError> {
@@ -3743,6 +3804,9 @@ impl Document {
             fault_attributed: 0,
             task_catchers: HashMap::new(),
             terms: CURRENT_SANDBOX.with(|s| s.borrow().clone()),
+            bundle_source: None,
+            base_url: None,
+            media_prefix: String::new(),
             last_catcher: None,
             hooks,
             // No imports were resolved here, so there are no components and
@@ -4736,6 +4800,11 @@ impl Document {
     /// A literal the layout carried (a `drag-data`, as
     /// `Value::to_rhai_literal` wrote it) as the value it was.
     pub fn eval_literal(&mut self, literal: &str) -> Option<rux_reactive::Value> {
+        // A document in a view wrote it: it is evaluated there, never here.
+        if let Some((key, inner)) = remote_view::untag(literal) {
+            let (key, inner) = (key.to_string(), inner.to_string());
+            return self.in_remote_with(&key, |child| child.eval_literal(&inner)).and_then(|(value, _)| value);
+        }
         self.engine.eval_value(literal, &[])
     }
 
@@ -4908,7 +4977,21 @@ impl Document {
         // A handler a remote view's document wrote runs in that document.
         if let Some((key, inner, inner_instance)) = Self::remote_route(src, instance) {
             let (key, inner) = (key.to_string(), inner.to_string());
-            return self.in_remote(&key, |child| child.apply_handler_event_in(&inner, inner_instance, event));
+            // The group a drag carries is named the way the page's tree has
+            // it, with the tag; the document knows it as it wrote it.
+            let mut owned = event.cloned();
+            if let Some(rux_reactive::Value::Map(fields)) = owned.as_mut() {
+                for (name, value) in fields.iter_mut() {
+                    if name.as_str() == "group" {
+                        if let rux_reactive::Value::Text(group) = value {
+                            if let Some(rest) = group.strip_prefix(&remote_view::tag(&key)) {
+                                *group = rest.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+            return self.in_remote(&key, |child| child.apply_handler_event_in(&inner, inner_instance, owned.as_ref()));
         }
         // Anything emitted before this handler was not emitted *by* it: a build
         // evaluates every binding, and a stray `emit` in one of those would
@@ -5703,7 +5786,13 @@ impl Document {
     /// Take what was asked of `<audio>` elements' sounds (`play()`, `pause()`,
     /// a play button), by the element's key, in the order asked.
     pub fn take_media_requests(&mut self) -> Vec<(String, rux_script::MediaAsk)> {
-        std::mem::take(&mut self.pending_media)
+        let mut out = std::mem::take(&mut self.pending_media);
+        for (key, _) in self.shown_remotes() {
+            if let Some((asked, _)) = self.in_remote_with(&key, |child| child.take_media_requests()) {
+                out.extend(asked);
+            }
+        }
+        out
     }
 
     /// Check the fields of the `role="form"` at `path` and gather their values.
@@ -8167,6 +8256,17 @@ fn workspace_root(from: &Path) -> Option<PathBuf> {
 /// hyphens. Tried **last**, after every exact candidate, so this can only turn
 /// a hard error into a working import and never move a document that resolves
 /// today — the same argument the root fallback above is built on.
+/// The files a script's `use` lines name, as written (`a/b.rux`), leaving out
+/// the app's own Rust and what is wrong at its line (the load says that).
+pub(crate) fn imports_written(script: &str) -> Vec<String> {
+    let (_, imports) = extract_imports(script);
+    imports
+        .into_iter()
+        .filter(|i| i.problem.is_none() && native_module_of(&i.file).is_none())
+        .map(|i| i.file)
+        .collect()
+}
+
 fn hyphenated(file: &str) -> Option<String> {
     let swapped = file.replace('_', "-");
     (swapped != file).then_some(swapped)

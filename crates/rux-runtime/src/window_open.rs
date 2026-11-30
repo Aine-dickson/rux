@@ -49,35 +49,21 @@ pub const REMOTE_OPTIONS: &[&str] = &[
     "onError",
 ];
 
-/// Why `grant` may not be handed to a remote document, when it may not. The
-/// stores of `settings` and `secrets` are the app's own, and a remote file
-/// reading or writing them is the grant that is dangerous to give whole.
-/// Lifted when a document's stores are kept apart.
-pub fn refused_for_remote(grant: &str) -> Option<String> {
-    let module = grant.split(['.', '@']).next().unwrap_or(grant);
-    matches!(module, "settings" | "secrets").then(|| {
-        format!(
-            "`{grant}` cannot be granted to a remote document: `{module}` is the app's own, and a document from elsewhere would read and write it"
-        )
-    })
-}
-
 /// The terms a remote document opens on, from the grants its opener wrote and
 /// the terms the opener itself runs on (`None` for an app's own code). Each
-/// grant has to be a known one and not one of the app's own stores
-/// ([`refused_for_remote`]); a sandboxed opener may hand out only what it
+/// grant has to be a known one; a sandboxed opener may hand out only what it
 /// holds, a name exactly or its module granted whole, and its limits go on to
-/// the document. `Err` says which grant and why.
-pub fn remote_terms(opener: Option<&crate::Sandbox>, grants: &[String]) -> Result<crate::Sandbox, String> {
+/// the document. The document keeps its `settings` and `secrets` in a store of
+/// its own, named by the origin of `url` (`fetch::store_scope`), apart from
+/// the app's. `Err` says which grant and why.
+pub fn remote_terms(opener: Option<&crate::Sandbox>, grants: &[String], url: &str) -> Result<crate::Sandbox, String> {
     let mut terms = crate::Sandbox::new();
+    terms.store = Some(crate::fetch::store_scope(url));
     if let Some(opener) = opener {
         terms.limits = opener.limits.clone();
     }
     for grant in grants {
         crate::Sandbox::check(grant).map_err(|why| format!("window.openRemote cannot grant `{grant}`: {why}"))?;
-        if let Some(why) = refused_for_remote(grant) {
-            return Err(why);
-        }
         if let Some(opener) = opener {
             let module = grant.split(['.', '@']).next().unwrap_or(grant);
             if !(opener.grants.contains(grant) || opener.grants(module)) {
@@ -269,8 +255,6 @@ fn remote_findings(args: &[Expr]) -> Vec<(String, bool)> {
                         let ExprKind::Str(grant) = &item.kind else { continue };
                         if let Err(why) = crate::Sandbox::check(grant) {
                             out.push((format!("window.openRemote cannot grant `{grant}`: {why}"), true));
-                        } else if let Some(why) = refused_for_remote(grant) {
-                            out.push((why, true));
                         }
                     }
                 }
@@ -358,8 +342,6 @@ pub(super) fn remote_view_findings(el: &rux_parser::Element) -> Vec<(usize, Stri
         for grant in grants.into_iter().flatten() {
             if let Err(why) = crate::Sandbox::check(&grant) {
                 out.push((a.line, format!("`r-remote` cannot grant `{grant}`: {why}")));
-            } else if let Some(why) = refused_for_remote(&grant) {
-                out.push((a.line, why));
             }
         }
         if !a.name.starts_with(':') {

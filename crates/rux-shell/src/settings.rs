@@ -78,6 +78,18 @@ pub(crate) fn install_settings() {
             let value = to_json(args.pop().unwrap_or_default())?;
             let mut all = store::read();
             all.insert(key, value);
+            if let Some(scope) = scope() {
+                let size = serde_json::to_string(&all).map_or(0, |t| t.len());
+                if size > REMOTE_SETTINGS_BYTES {
+                    return Err(Error::new(
+                        "limit",
+                        format!(
+                            "a document from {scope} keeps at most {} KiB of settings: remove what it no longer needs with `settings.remove`",
+                            REMOTE_SETTINGS_BYTES >> 10
+                        ),
+                    ));
+                }
+            }
             store::write(&all)?;
             Ok(Any::None)
         }),
@@ -95,6 +107,17 @@ pub(crate) fn install_settings() {
     );
     let _ = install(Module { interface, calls });
 }
+
+/// The store a document keeps its own in, when it is not the app's: the origin
+/// it came from. `None` for the app's own code.
+pub(crate) fn scope() -> Option<String> {
+    rux_runtime::current_sandbox().and_then(|s| s.store)
+}
+
+/// What one document's settings may weigh, serialized, and what its secrets
+/// may weigh each. A document from elsewhere keeps a little, not a disk.
+pub(crate) const REMOTE_SETTINGS_BYTES: usize = 256 << 10;
+pub(crate) const REMOTE_SECRET_BYTES: usize = 8 << 10;
 
 fn key_of(args: &[Any]) -> Result<String, Error> {
     match args.first() {
@@ -163,9 +186,18 @@ pub(crate) mod store {
         file()
     }
 
+    /// The folder a document's own store lives in, under the app's: none for
+    /// the app's own code.
+    pub(crate) fn scoped(dir: PathBuf) -> PathBuf {
+        match scope() {
+            Some(scope) => dir.join("remote").join(scope),
+            None => dir,
+        }
+    }
+
     fn file() -> Option<PathBuf> {
         if let Some(dir) = DIR.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            return Some(dir.join("settings.json"));
+            return Some(scoped(dir).join("settings.json"));
         }
         let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
         let base = if cfg!(windows) {
@@ -175,7 +207,7 @@ pub(crate) mod store {
         } else {
             env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local").join("share")))
         }?;
-        Some(base.join(app_id()).join("settings.json"))
+        Some(scoped(base.join(app_id())).join("settings.json"))
     }
 
     pub(crate) fn read() -> All {
@@ -207,7 +239,10 @@ mod store {
     }
 
     fn prefix() -> String {
-        format!("rux:settings:{}:", app_id())
+        match scope() {
+            Some(scope) => format!("rux:settings:{}:remote:{scope}:", app_id()),
+            None => format!("rux:settings:{}:", app_id()),
+        }
     }
 
     pub(crate) fn read() -> All {
@@ -218,6 +253,10 @@ mod store {
         for i in 0..n {
             let Some(k) = s.key(i).ok().flatten() else { continue };
             let Some(name) = k.strip_prefix(&prefix) else { continue };
+            // The app's own keys do not include a document's store beside them.
+            if scope().is_none() && name.starts_with("remote:") {
+                continue;
+            }
             if let Some(v) = s.get_item(&k).ok().flatten().and_then(|t| serde_json::from_str(&t).ok()) {
                 all.insert(name.to_string(), v);
             }
@@ -231,7 +270,10 @@ mod store {
         let n = s.length().unwrap_or(0);
         let gone: Vec<String> = (0..n)
             .filter_map(|i| s.key(i).ok().flatten())
-            .filter(|k| k.strip_prefix(&prefix).is_some_and(|name| !all.contains_key(name)))
+            .filter(|k| {
+                k.strip_prefix(&prefix)
+                    .is_some_and(|name| !all.contains_key(name) && !(scope().is_none() && name.starts_with("remote:")))
+            })
             .collect();
         for k in gone {
             let _ = s.remove_item(&k);
@@ -292,6 +334,29 @@ mod tests {
         store::write(&all).unwrap();
         assert_eq!(from_json(store::read()["recent"].clone()), Any::Array(vec![Any::Str("a.mava".into())]));
         assert!(!dir.join("settings.json.part").exists(), "the part file was renamed over");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_document_from_elsewhere_keeps_its_settings_apart_from_the_apps() {
+        let _store = STORE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("rux_settings_scoped_{}", std::process::id()));
+        store::set_dir(dir.clone());
+        install_settings();
+        let mut terms = rux_runtime::Sandbox::new().grant("settings");
+        terms.store = Some("example.com".to_string());
+        let src = "<template><view/></template>
+<script>
+settings.set(\"n\", 1);
+settings.set(\"big\", \"x\".repeat(300000));
+</script>";
+        let doc = rux_runtime::Document::from_source_sandboxed(src, terms);
+        let own = dir.join("settings.json");
+        let theirs = dir.join("remote").join("example.com").join("settings.json");
+        let kept = std::fs::read_to_string(&theirs).unwrap_or_default();
+        assert!(kept.contains("\"n\""), "the document's own store holds what it set: {kept:?} ({:?})", doc.err());
+        assert!(!own.exists(), "the app's own file is untouched");
+        assert!(!kept.contains("big"), "past the limit nothing is kept");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

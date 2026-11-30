@@ -126,11 +126,11 @@ enum RuxEvent {
     /// A document `window.openRemote` asked for has come, or could not: the
     /// text, or why not. Fetched on a worker thread, opened on this one.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-    Fetched { handle: u64, result: Result<String, String> },
+    Fetched { handle: u64, result: Result<rux_runtime::bundle::Bundle, String> },
     /// A document a `<view r-remote>` asked for has come, or could not: the
     /// window whose page holds the view, the view, which asking this answers,
     /// and the text or why not.
-    RemoteFetched { window: WindowId, key: String, generation: u64, result: Result<String, String> },
+    RemoteFetched { window: WindowId, key: String, generation: u64, result: Result<rux_runtime::bundle::Bundle, String> },
     /// The GPU surface finished initialising. Web only: `create_surface` is
     /// async and `resumed` is not, so setup runs as a task and wakes the loop
     /// here. The payload is parked in `App::pending` rather than carried in the
@@ -10603,7 +10603,7 @@ impl Shell {
         let (url, limit, handle) = (remote.url.clone(), remote.terms.limits.max_source_bytes, remote.handle.id);
         self.remote.insert(handle, remote);
         std::thread::spawn(move || {
-            let result = rux_runtime::fetch::fetch_text(&url, limit, rux_runtime::fetch::TIMEOUT);
+            let result = rux_runtime::fetch::fetch_bundle(&url, limit, rux_runtime::fetch::TIMEOUT);
             let _ = proxy.send_event(RuxEvent::Fetched { handle, result });
         });
     }
@@ -10611,12 +10611,12 @@ impl Shell {
     /// A remote document came, or did not. Opened as a child of the window
     /// that asked, under the terms it was granted, or told to that window.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-    fn finish_remote(&mut self, event_loop: &ActiveEventLoop, handle: u64, result: Result<String, String>) {
+    fn finish_remote(&mut self, event_loop: &ActiveEventLoop, handle: u64, result: Result<rux_runtime::bundle::Bundle, String>) {
         let Some(remote) = self.remote.remove(&handle) else { return };
         let opener = remote.opener.or(self.main);
-        let loaded = result.and_then(|text| {
+        let loaded = result.and_then(|bundle| {
             window_module::as_window(None, || {
-                rux_runtime::fetch::document_from_fetched(&text, remote.terms.clone()).map_err(|e| e.to_string())
+                rux_runtime::fetch::document_from_bundle(&bundle, remote.terms.clone(), &[]).map_err(|e| e.to_string())
             })
         });
         let document = match loaded {
@@ -10773,7 +10773,7 @@ impl Shell {
                 let Some(proxy) = app.remote_proxy() else { continue };
                 #[cfg(not(target_arch = "wasm32"))]
                 std::thread::spawn(move || {
-                    let result = rux_runtime::fetch::fetch_text(&ask.url, ask.max_bytes, rux_runtime::fetch::TIMEOUT);
+                    let result = rux_runtime::fetch::fetch_bundle(&ask.url, ask.max_bytes, rux_runtime::fetch::TIMEOUT);
                     let _ = proxy.send_event(RuxEvent::RemoteFetched {
                         window,
                         key: ask.key,
@@ -10785,7 +10785,7 @@ impl Shell {
                 // has to allow this page (CORS).
                 #[cfg(target_arch = "wasm32")]
                 wasm_bindgen_futures::spawn_local(async move {
-                    let result = fetch_document_text(&ask.url, ask.max_bytes).await;
+                    let result = fetch_bundle_web(&ask.url, ask.max_bytes).await;
                     let _ = proxy.send_event(RuxEvent::RemoteFetched {
                         window,
                         key: ask.key,
@@ -10798,11 +10798,11 @@ impl Shell {
     }
 
     /// A remote view's document came, or did not.
-    fn finish_remote_view(&mut self, window: WindowId, key: String, generation: u64, result: Result<String, String>) {
+    fn finish_remote_view(&mut self, window: WindowId, key: String, generation: u64, result: Result<rux_runtime::bundle::Bundle, String>) {
         let Some(app) = self.windows.get_mut(&window) else { return };
         window_module::as_window(Some(window), || {
             app.document.make_current();
-            app.document.remote_fetched(&key, generation, result);
+            app.document.remote_fetched_bundle(&key, generation, result);
         });
         app.request_redraw();
     }
@@ -13267,6 +13267,24 @@ async fn fetch_document_text(url: &str, max_bytes: usize) -> Result<String, Stri
     Ok(text)
 }
 
+/// A document and the files beside it that it names, with the browser's
+/// `fetch`: the same files, limits and order as the desktop's.
+#[cfg(target_arch = "wasm32")]
+async fn fetch_bundle_web(url: &str, max_bytes: usize) -> Result<rux_runtime::bundle::Bundle, String> {
+    use rux_runtime::bundle::{Answer, Gatherer};
+    let entry = fetch_document_text(url, max_bytes).await?;
+    let mut gather = Gatherer::new(url, entry, max_bytes)?;
+    while let Some(next) = gather.next_url() {
+        let answer = match fetch_document_text(&next, max_bytes).await {
+            Ok(text) => Answer::Text(text),
+            Err(why) if why.ends_with(" answered 404") => Answer::Missing,
+            Err(why) => Answer::Failed(why),
+        };
+        gather.answer(answer)?;
+    }
+    Ok(gather.finish())
+}
+
 /// Wake `event_loop` whenever a host function an `async fn` awaits
 /// answers. Every loop installs this, so a window asleep in `Wait` still
 /// hears the answer.
@@ -13343,6 +13361,8 @@ pub fn run_windowed(
     settings::app_id_or(&path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
     // Images from the network are kept there between runs.
     if let Some(dir) = settings::image_cache_dir() {
+        // Documents fetched from an address are kept beside the images.
+        rux_runtime::doc_cache::set_dir(dir.with_file_name("documents"));
         rux_runtime::disk_cache::set_dir(dir);
     }
     let event_loop = EventLoop::<RuxEvent>::with_user_event()
@@ -13417,15 +13437,17 @@ pub fn run_fetched(url: &str, sandbox: rux_runtime::Sandbox, preview: Option<Dev
     let id: String = host.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
     settings::app_id_or(&format!("fetched.{id}"));
     if let Some(dir) = settings::image_cache_dir() {
+        // Documents fetched from an address are kept beside the images.
+        rux_runtime::doc_cache::set_dir(dir.with_file_name("documents"));
         rux_runtime::disk_cache::set_dir(dir);
     }
-    let text = rux_runtime::fetch::fetch_text(url, sandbox.limits.max_source_bytes, rux_runtime::fetch::TIMEOUT)?;
+    let bundle = rux_runtime::fetch::fetch_bundle(url, sandbox.limits.max_source_bytes, rux_runtime::fetch::TIMEOUT)?;
     let event_loop = EventLoop::<RuxEvent>::with_user_event()
         .build()
         .expect("create event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
     wake_on_answers(&event_loop);
-    let document = rux_runtime::fetch::document_from_fetched(&text, sandbox).map_err(|e| e.to_string())?;
+    let document = rux_runtime::fetch::document_from_bundle(&bundle, sandbox, &[]).map_err(|e| e.to_string())?;
     let mut app = App::with_document(PathBuf::from(url), event_loop.create_proxy(), document);
     app.preview = preview;
     event_loop.run_app(&mut Shell::new(app)).expect("run app");
@@ -15728,6 +15750,7 @@ fn run_android_with(
         // beside `files`, which the system may empty when space is short.
         if let Some(app_dir) = dir.parent() {
             rux_runtime::disk_cache::set_dir(app_dir.join("cache").join("rux-images"));
+            rux_runtime::doc_cache::set_dir(app_dir.join("cache").join("rux-documents"));
         }
         settings::set_dir(dir);
     }
