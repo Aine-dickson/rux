@@ -162,11 +162,13 @@ images. Open:
      `window.openRemote(url, options)` (the owner chose a call of its own over
      a form of `window.open`, so the trust boundary is written at the call):
      a window of its own, always sandboxed, grants in `sandbox`, `onClose` and
-     `onError`, desktop only. Not built: multi-file bundles (relative
-     imports, a URL-aware source), caching or re-fetching (it loads once, no
-     hot reload), an integrity check beyond https, `props` for a remote
-     window, granting `settings` or `secrets` to one (refused until a
-     document's stores are kept apart), and Android and the web
+     `onError`, desktop only. Multi-file bundles built 2026-11-30 (the files its
+     `use` and `<style src>` name, from beside it; `rux_runtime::bundle`). Caching built 2026-11-30 (`rux_runtime::doc_cache`: kept per the
+     server's `Cache-Control`, a silent answer asked about each time with its
+     validators, a copy up to 7 days old shown with a warning when the server
+     cannot be reached; no hot reload). Not built: an integrity attribute or a reload call (both would be
+     syntax or API, for the owner), `props` for a remote
+     window, and Android and the web
      (`rux run --device` takes no `--sandbox`; a page has no sockets). Image
      paths in a fetched document still resolve from the working directory.
    - **`<view r-remote src="https://...">`: built 2026-11-29** (a directive on
@@ -174,13 +176,15 @@ images. Open:
      gives a phone app screens it did not ship with. One child `Document` per
      view, its tree copied into the view's box with every handler and instance
      tagged so a missed route cannot run its code as the page's; calls are
-     routed to it; at most 4 alive; props update live. Not built: container
-     `@media` (the child sees the window), drag and drop across the edge,
-     audio and video, multi-file bundles,
-     caching, per-document stores (so `settings` and `secrets` can be granted).
-     Driven on the desktop only so far (load and failure); taps, fields, emits
-     and scrolling are tested without a window; Android and the web are
-     compiled, not driven.
+     routed to it; at most 4 alive; props update live. A document's `@media` and
+     viewport units follow its view's box (2026-11-30). Drag and drop works inside
+     a document (2026-11-30), nothing crosses its edge. Sounds and videos play from an address granted `media` (2026-11-30).
+     `settings` and `secrets` can be granted: a document keeps them in a
+     store of its own per origin (2026-11-30). Files beside it and a kept
+     copy: see the fetching entry above. **All of `r-remote` is built.** Driven
+     on the desktop only so far (load and failure); taps, fields, emits,
+     scrolling, bundles, stores, drag and drop and media are tested without a
+     window; Android and the web are compiled, not driven.
    - **Grants narrower than a module: done 2026-11-28** (a function:
      `links.open`, `native::shop.search`; a host for `links.open` and
      `images`: `links.open@example.com`); `rux check --sandbox` reports a

@@ -253,10 +253,34 @@ shell makes for a grafted node (`apply_handler_*`, `dispatch_key`,
 (`remote_route`, `in_remote`) and run it with its own terms current. Focus,
 draft, interaction state and metrics are forwarded in the child's own paths;
 timers, tasks, native signals, transitions and image arrival are stepped with
-the page's; the `take_*` queues come back in the page's paths. A top-level
+the page's; the document's viewport is its view's box (`forward_metrics` calls
+`set_environment` with the box's size and the page's other answers, as an
+`<iframe>` does), so its `@media` and viewport units follow the view and not
+the window; the `take_*` queues come back in the page's paths. A top-level
 `emit` goes to `emitted_out` and `after_remote` runs the page's `@name`
 listener. `patch_values` skips a binding written in the loading children of a
 shown view (`behind_remote`).
+
+Drag and drop in a shown document (`rewrite`): handlers and `drag-data` are
+the document's text behind the tag, `eval_literal` routes a tagged literal to
+the document (the page evaluating it would run the document's code as its own),
+and `group` and `accepts` carry the tag, so a page's source and a document's
+target never match; `state_for` forwards `dragging` and `drag_over`, and a drag
+event's `group` is untagged on its way in.
+
+**Fetched bundles and their cache** (`bundle.rs`, `doc_cache.rs`, `fetch.rs`).
+`bundle::Gatherer` reads the `use` lines and `<style src>` of each file
+(`needs_of`: beside the file, then the entry's folder, exact spelling before
+the hyphenated one) and says which address to ask for next; a 404 goes on to
+the next place and is left to the load to report. Limits: 32 files, 4 MiB, each
+file the sandbox's `max_source_bytes`, 10 s in all. `fetch::fetch_bundle` (a
+thread; the web's `fetch_bundle_web`) drives it, and `Document::from_bundle`
+loads the entry as `document.rux` from a `MemorySource` the document keeps
+(`bundle_source`, put in by `make_current`, the page's put back by
+`in_remote_with`), so no read of a fetched document reaches the app's folder.
+`doc_cache::fetch_cached` is the freshness rule (see "Remote views" in
+`07-script`); an entry holds each file's text, validators and a checksum under
+`<cache>/documents/`, 50 MB, the least recently used going first.
 
 **The sandbox.** A document that is not the app's own is opened under a
 `rux_script::Sandbox` (`sandbox.rs`): `Limits` and the set of granted module
