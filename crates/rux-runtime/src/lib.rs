@@ -2513,6 +2513,11 @@ fn image_bytes(src: &str) -> std::io::Result<Vec<u8>> {
 }
 
 thread_local! {
+    /// The document being loaded or run was fetched as a bundle.
+    static IN_BUNDLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
     /// The directory of the document last loaded, which a sound's path is
     /// read from, as an `<image src>` is.
     static MEDIA_BASE: std::cell::RefCell<PathBuf> = std::cell::RefCell::new(PathBuf::new());
@@ -2527,6 +2532,12 @@ pub fn read_media(src: &str) -> std::io::Result<Vec<u8>> {
     }
     let base = MEDIA_BASE.with(|b| b.borrow().clone());
     source::read_bytes(&base.join(src))
+}
+
+/// The size of the network picture at `src` when it is already here; asking
+/// for it when it is not, so it comes.
+pub(crate) fn picture_size_of(src: &str) -> Option<(f32, f32)> {
+    image_bytes(src).ok().and_then(|bytes| picture_size(&bytes).ok())
 }
 
 /// Where an image is: what `@load` and `@error` are fired from.
@@ -2658,6 +2669,9 @@ fn resolve_images(node: &mut LayoutNode, base: &Path) {
                         ));
                     }
                 }
+                // A fetched document's pictures are at its address, not in
+                // its files: the page that shows it reads them from there.
+                None if IN_BUNDLE.with(std::cell::Cell::get) => {}
                 None => eprintln!("rux: cannot read image {}", path.display()),
             }
             img.src = path.to_string_lossy().into_owned();
@@ -2825,6 +2839,7 @@ impl Document {
         CURRENT_SANDBOX.with(|s| *s.borrow_mut() = self.terms.clone());
         self.engine.apply_terms();
         rux_style::set_media_prefix(&self.media_prefix);
+        IN_BUNDLE.with(|b| b.set(self.bundle_source.is_some()));
         if let Some(files) = &self.bundle_source {
             source::set_source(files.clone());
         }
@@ -3663,7 +3678,9 @@ impl Document {
         let before = source::set_source(files.clone());
         enter_trust(Some(sandbox));
         rux_style::set_media_prefix(media_prefix);
+        IN_BUNDLE.with(|b| b.set(true));
         let loaded = Self::load_with_props(Path::new(bundle::ENTRY), Some(props), true);
+        IN_BUNDLE.with(|b| b.set(false));
         source::set_source(before);
         let mut doc = loaded?;
         doc.media_prefix = media_prefix.to_string();

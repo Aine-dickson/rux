@@ -112,6 +112,14 @@ pub(crate) fn rewrite(
     }) {
         node.image = None;
     }
+    // Its size, once the picture is here: the document laid it out with none,
+    // having had nothing to read it from. Until then the box has none, and the
+    // page reads it when the picture arrives (`read_arrived_images`).
+    if let Some(image) = node.image.as_mut().filter(|i| i.intrinsic == (0.0, 0.0)) {
+        if let Some(size) = crate::picture_size_of(&image.src) {
+            image.intrinsic = size;
+        }
+    }
     if let Some(rare) = node.style.rare.as_mut() {
         // Dragging works inside the document and nowhere else. Its handlers
         // and its data are its own text behind the tag (the page evaluating

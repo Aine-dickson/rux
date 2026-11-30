@@ -98,6 +98,10 @@ impl Entry {
 /// (`remote_view::media_prefix`).
 const REMOTE_KEYS: &str = "remote-";
 
+/// The kind of error a source still on its way from the network gives, which
+/// is not a failure: the load is tried again when it arrives.
+pub(crate) const LOADING: &str = "loading";
+
 static SOUNDS: Mutex<Option<HashMap<String, Entry>>> = Mutex::new(None);
 /// The key of the `<video>` filling the window, if one does.
 static FULLSCREEN: Mutex<Option<String>> = Mutex::new(None);
@@ -187,6 +191,8 @@ fn start_load(key: &str, e: &mut Entry) {
                         e.error = Some(Error::new("type", format!("`{load}` gave something that is not playable")));
                         e.load = Load::Failed;
                     }
+                    // From the network and not here yet: tried again when it is.
+                    Err(err) if err.kind == LOADING => e.load = Load::Idle,
                     Err(err) => {
                         e.error = Some(err);
                         e.load = Load::Failed;

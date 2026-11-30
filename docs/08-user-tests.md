@@ -4038,3 +4038,20 @@ Desktop window, debug `rux` built from this tree, a Python server on `127.0.0.1:
 One shown document, measured (`measure_what_a_shown_document_holds`, release): about 69 KiB each for a small card, 100 held at once. Memory is not what limits the count, so `MAX_REMOTE_VIEWS` stays 4, which bounds interpreters' CPU budgets.
 
 Not driven: a scroll inside a remote view, a form submit, hover styles, an `https` server, a slow or oversized document, five views at once, a physical phone.
+
+### r-remote leftovers, 2026-11-30 (desktop window)
+
+Probe `C:/Users/USER/Mobile/rux-harness/remote-all` (`server.py` on 8767 serving `apps/card.rux`, `components/tile.rux`, `look.css`, `logo.png`, `s.wav`, each with an `ETag`; `drive.ps1 -clicks "x,y" -drag "x1,y1,x2,y2"`; the request log is `requests.log`). The page shows the card in a 360 px view with `:sandbox='["settings","images","media"]'`.
+
+| What | Result |
+|---|---|
+| A component beside the document (`use components::tile`) and `<style src="look.css">` | Drawn, styled: the server saw `card.rux`, `components/tile.rux`, `look.css` |
+| A relative `<image src="logo.png">` | Drawn at the document's host. Found while driving: it was laid out with no size (blank) until the page read it on arrival; fixed (`picture_size_of` in the graft) |
+| `settings.set` in the document | Written to `%APPDATA%/app/remote/127.0.0.1_8767/settings.json`; the app's own `settings.json` is not created; the page's own read of the same key stays `unset` |
+| A second run | The server got `If-None-Match` for each file (the cache holds validators); a changed file (new `ETag`) came again |
+| Server stopped, run again | The document is shown from the kept copy, with the line "`r-remote`: ... could not be fetched (...); showing the copy kept a few minutes ago" on the panel |
+| Drag inside the document (press "drag me", move over "drop here", release) | `@dragstart` ran, then `@dragend` with `dropped` true, in the document's own state |
+| `@media (max-width: 500px)` in the document's CSS, in a 640 px window and a 360 px view | The card took the rule: the document sees the view |
+| `<audio controls src="s.wav">` with `media` granted | **Found while driving, three faults, all fixed:** a sound from the network was never loaded (the first read answers "still coming", which the loader took for a failure; now it is tried again on arrival); the controls read `__rux_media` through the `files` module, which a `media` grant did not reach (now `media` brings the sound and video calls of Rux's own module, not the file dialogs); after both, the play button plays (pause icon, "0:00 / 0:02", the bar moves) |
+
+Not driven: the web (compiled only) and Android for any of these, an `https` server, a `no-store` or `max-age` answer from a real server, a video, five views at once, the page's own settings changing while a view is shown, sound heard (the window shows the player moving, not the speakers).

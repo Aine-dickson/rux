@@ -44,13 +44,22 @@ fn flag(v: Option<&Any>) -> Result<bool, Error> {
 
 /// Where `src`'s bytes come from: read now, on the script's own thread,
 /// since what a picked file's URL holds is kept there.
+use crate::media::LOADING;
+
 fn input(src: &str) -> Result<rux_audio::Input, Error> {
     #[cfg(target_os = "android")]
     if src.starts_with("content://") {
         let bytes = crate::android_read_uri(src).ok_or_else(|| Error::new("io", format!("cannot read {src}")))?;
         return Ok(rux_audio::Input::Bytes { bytes: bytes.into(), hint: None });
     }
-    let bytes = rux_runtime::read_media(src).map_err(|e| Error::new("io", format!("cannot read {src}: {e}")))?;
+    let bytes = rux_runtime::read_media(src).map_err(|e| {
+        // A sound from the network is on its way: asked again when it arrives.
+        if e.kind() == std::io::ErrorKind::WouldBlock {
+            Error::new(LOADING, format!("{src} is still coming"))
+        } else {
+            Error::new("io", format!("cannot read {src}: {e}"))
+        }
+    })?;
     let hint = std::path::Path::new(src.split(['#', '?']).next().unwrap_or(src))
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase());

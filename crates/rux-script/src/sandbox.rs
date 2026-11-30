@@ -105,12 +105,24 @@ impl Sandbox {
     /// the document import it. Each call is asked again by
     /// [`allows_call`](Self::allows_call).
     pub fn names(&self, module: &str) -> bool {
-        self.grants.iter().any(|g| Grant::parse(g).is_some_and(|g| g.module == module))
+        // `media` brings the sound and video calls of Rux's own module (what
+        // `files` names), and nothing else of it: the file dialogs stay out.
+        (module == "files" && self.grants.iter().any(|g| Grant::parse(g).is_some_and(|g| g.module == "media")))
+            || self.grants.iter().any(|g| Grant::parse(g).is_some_and(|g| g.module == module))
     }
 
     /// Whether the call `member` of `module` may run with `first`, its first
     /// argument when that is text. `Err` is what to tell the author.
     pub fn allows_call(&self, module: &str, member: &str, first: Option<&str>) -> Result<(), String> {
+        // `media` is the sounds and videos of Rux's own module: what a `Sound`
+        // does and what its element's controls read. The file dialogs are not.
+        let dialogs = ["pickFile", "pickFiles", "pickSaveFile"];
+        if module == "files"
+            && !dialogs.contains(&member)
+            && self.grants.iter().any(|g| Grant::parse(g).is_some_and(|g| g.module == "media"))
+        {
+            return Ok(());
+        }
         let mine: Vec<Grant> =
             self.grants.iter().filter_map(|g| Grant::parse(g)).filter(|g| g.module == module).collect();
         if mine.is_empty() {
@@ -414,6 +426,16 @@ mod tests {
         assert!(host.could_call("links", "dial", None).is_err(), "another function");
         assert!(Sandbox::new().grant("links.dial").could_call("links", "open", None).is_err());
         assert!(Sandbox::new().could_call("links", "open", None).is_err(), "not granted at all");
+    }
+
+    #[test]
+    fn media_brings_the_sound_calls_of_the_builtin_module_and_not_its_dialogs() {
+        let s = Sandbox::new().grant("media");
+        assert!(s.names("files"));
+        assert!(s.allows_call("files", "playing", None).is_ok(), "what a Sound does");
+        assert!(s.allows_call("files", "loadSound", Some("https://a.example.com/s.mp3")).is_ok());
+        assert!(s.allows_call("files", "pickFile", None).is_err(), "a dialog is `files`, not `media`");
+        assert!(Sandbox::new().allows_call("files", "playing", None).is_err());
     }
 
     #[test]
