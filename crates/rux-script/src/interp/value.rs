@@ -388,7 +388,7 @@ impl Checkable for V {
 /// whenever a `Weak` is held. So a pointer that still upgrades still holds
 /// what was converted.
 mod converted {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::rc::{Rc, Weak};
 
@@ -400,10 +400,47 @@ mod converted {
     const LONG: usize = 16;
     /// Past this many, the remembered lists are forgotten and begun again.
     const CAP: usize = 4096;
+    /// How many entries a table may hold before the dead ones are swept.
+    const SWEEP_MIN: usize = 32;
 
     thread_local! {
         static INTO: RefCell<HashMap<usize, (Weak<[Value]>, V)>> = RefCell::new(HashMap::new());
         static OUT: RefCell<HashMap<usize, (Weak<Vec<V>>, Value)>> = RefCell::new(HashMap::new());
+        /// The size at which each table is next swept; see [`remember`].
+        static INTO_SWEEP: Cell<usize> = const { Cell::new(SWEEP_MIN) };
+        static OUT_SWEEP: Cell<usize> = const { Cell::new(SWEEP_MIN) };
+    }
+
+    /// Remember `converted` for the list at `key`, dropping the entries whose list is gone.
+    ///
+    /// An entry holds the converted copy *strongly* and its source list only weakly, so one whose list has died keeps
+    /// a full copy of it for nothing. A list that is new every frame (a chart's curves, rows a native module
+    /// pushes at frame rate) left one such copy per frame until [`CAP`] entries had gathered: 4,096 copies, a
+    /// gigabyte at 100 curves of 200 points, growing 10 MB a second. The dead are swept whenever the table doubles
+    /// past `SWEEP_MIN`, so the sweep costs an amount proportional to what it frees, and what stays is the
+    /// copies of lists that are still alive.
+    fn remember<T, U>(
+        table: &mut HashMap<usize, (Weak<T>, U)>,
+        sweep_at: &Cell<usize>,
+        key: usize,
+        entry: (Weak<T>, U),
+    ) where
+        T: ?Sized,
+    {
+        if table.len() >= sweep_at.get() {
+            table.retain(|_, (w, _)| w.strong_count() > 0);
+            sweep_at.set((table.len() * 2).max(SWEEP_MIN));
+        }
+        if table.len() >= CAP {
+            table.clear();
+        }
+        table.insert(key, entry);
+    }
+
+    /// How many lists each table remembers: the metric the tests read.
+    #[cfg(test)]
+    pub(super) fn remembered() -> (usize, usize) {
+        (INTO.with(|m| m.borrow().len()), OUT.with(|m| m.borrow().len()))
     }
 
     pub(super) fn into(items: &Rc<[Value]>) -> V {
@@ -418,16 +455,7 @@ mod converted {
             return v;
         }
         let v = V::array(items.iter().map(V::from_value).collect());
-        INTO.with(|m| {
-            let mut m = m.borrow_mut();
-            if m.len() >= CAP {
-                m.retain(|_, (w, _)| w.strong_count() > 0);
-                if m.len() >= CAP {
-                    m.clear();
-                }
-            }
-            m.insert(key, (Rc::downgrade(items), v.clone()));
-        });
+        INTO_SWEEP.with(|sweep| INTO.with(|m| remember(&mut m.borrow_mut(), sweep, key, (Rc::downgrade(items), v.clone()))));
         v
     }
 
@@ -443,16 +471,7 @@ mod converted {
             return v;
         }
         let v = Value::List(items.iter().map(V::to_value).collect());
-        OUT.with(|m| {
-            let mut m = m.borrow_mut();
-            if m.len() >= CAP {
-                m.retain(|_, (w, _)| w.strong_count() > 0);
-                if m.len() >= CAP {
-                    m.clear();
-                }
-            }
-            m.insert(key, (Rc::downgrade(items), v.clone()));
-        });
+        OUT_SWEEP.with(|sweep| OUT.with(|m| remember(&mut m.borrow_mut(), sweep, key, (Rc::downgrade(items), v.clone()))));
         v
     }
 }
@@ -480,5 +499,25 @@ mod tests {
             Rc::make_mut(items).push(V::Int(1));
         }
         assert_eq!(changed.to_value().as_list().map(<[Value]>::len), Some(101));
+    }
+
+    /// A long list that is new every frame must not leave a copy of itself behind when it dies (a chart's curves, rows a
+    /// native module pushes at frame rate): 4,096 dead copies of a 280 KB frame were a gigabyte.
+    #[test]
+    fn long_lists_that_die_are_not_remembered() {
+        let mut live = Vec::new();
+        for frame in 0..5000 {
+            let list = Value::list((0..20).map(|i| Value::Text(format!("{frame} {i} {}", "x".repeat(200)))).collect());
+            let v = V::from_value(&list);
+            let _ = v.to_value();
+            if frame % 1000 == 0 {
+                live.push(list);
+            }
+        }
+        let (into, out) = converted::remembered();
+        assert!(into <= 128 && out <= 128, "remembered {into} and {out} lists after 5000 that died");
+        // The lists still alive are still found again, converted once.
+        let (V::Array(x), V::Array(y)) = (V::from_value(&live[0]), V::from_value(&live[0])) else { panic!() };
+        assert!(Rc::ptr_eq(&x, &y), "a live list is still converted once");
     }
 }
