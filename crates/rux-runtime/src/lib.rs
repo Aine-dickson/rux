@@ -2599,8 +2599,61 @@ thread_local! {
     /// that moves were each read from disk and parsed every frame (4 ms of a
     /// 6 ms patch). Emptied when a document loads, so a hot reload reads the
     /// files again; the painter's decoded pictures are kept as long.
-    static IMAGE_SIZES: std::cell::RefCell<HashMap<PathBuf, (f32, f32)>> =
+    ///
+    /// Bounded, because a `src` can be new every frame: a picture streamed in
+    /// as a `data:` URL is a fresh 300 KB string each time, and a map pans
+    /// through thousands of tile URLs. Keeping each source whole grew a
+    /// streamed picture's process by the size of every string it ever showed
+    /// (10 MB a second at 640 x 400, 30 a second), so a long source is kept
+    /// as its length and two hashes, and past [`IMAGE_SIZES_MAX`] entries the
+    /// table starts again, as `rux_style::interpreted`'s does.
+    static IMAGE_SIZES: std::cell::RefCell<HashMap<SizeKey, (f32, f32)>> =
         std::cell::RefCell::new(HashMap::new());
+}
+
+/// Sources longer than this are not kept whole as a key of [`IMAGE_SIZES`].
+const SIZE_KEY_WHOLE_MAX: usize = 512;
+
+/// The most pictures whose size [`IMAGE_SIZES`] remembers between documents'
+/// loads: a few MB at most, far more than a screen of tiles needs.
+const IMAGE_SIZES_MAX: usize = 16_384;
+
+/// What names a picture in [`IMAGE_SIZES`]: a short source as it is, a long one
+/// (a `data:` URL) as its length and two hashes made differently, so that two
+/// sources a table could mistake for each other differ in length or in both.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+enum SizeKey {
+    Whole(String),
+    Long { len: usize, a: u64, b: u64 },
+}
+
+impl SizeKey {
+    fn of(src: &str) -> Self {
+        use std::hash::{Hash, Hasher};
+        if src.len() <= SIZE_KEY_WHOLE_MAX {
+            return SizeKey::Whole(src.to_owned());
+        }
+        let mut first = std::collections::hash_map::DefaultHasher::new();
+        src.hash(&mut first);
+        let mut second = std::collections::hash_map::DefaultHasher::new();
+        0x9e37_79b9_7f4a_7c15_u64.hash(&mut second);
+        src.hash(&mut second);
+        SizeKey::Long { len: src.len(), a: first.finish(), b: second.finish() }
+    }
+}
+
+fn remembered_size(src: &str) -> Option<(f32, f32)> {
+    IMAGE_SIZES.with(|s| s.borrow().get(&SizeKey::of(src)).copied())
+}
+
+fn remember_size(src: &str, size: (f32, f32)) {
+    IMAGE_SIZES.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.len() >= IMAGE_SIZES_MAX {
+            s.clear();
+        }
+        s.insert(SizeKey::of(src), size);
+    });
 }
 
 /// Forget the sizes [`resolve_images`] has read: a document is loading.
@@ -2610,11 +2663,12 @@ fn forget_image_sizes() {
 
 /// The size of the local picture at `path`, read once.
 fn local_picture_size(path: &Path) -> Option<(f32, f32)> {
-    if let Some(size) = IMAGE_SIZES.with(|s| s.borrow().get(path).copied()) {
+    let key = path.to_string_lossy();
+    if let Some(size) = remembered_size(&key) {
         return Some(size);
     }
     let size = source::read_bytes(path).ok().and_then(|bytes| picture_size(&bytes).ok())?;
-    IMAGE_SIZES.with(|s| s.borrow_mut().insert(path.to_path_buf(), size));
+    remember_size(&key, size);
     Some(size)
 }
 
@@ -2631,7 +2685,7 @@ fn resolve_images(node: &mut LayoutNode, base: &Path) {
         // asked for is left alone: the painter asks, once its box comes
         // near the window, and until then it has no size.
         let unasked = img.lazy && remote::is_remote(&img.src) && remote::peek(&img.src).is_none();
-        let known = IMAGE_SIZES.with(|s| s.borrow().get(Path::new(&img.src)).copied());
+        let known = remembered_size(&img.src);
         if let Some(size) = known.filter(|_| is_url(&img.src)) {
             img.intrinsic = size;
         } else if is_url(&img.src) && !unasked {
@@ -2642,7 +2696,7 @@ fn resolve_images(node: &mut LayoutNode, base: &Path) {
                     img.intrinsic = (w, h);
                     // Kept as a file's is: the bytes were copied and parsed
                     // on every patch, and may have left the remote store.
-                    IMAGE_SIZES.with(|s| s.borrow_mut().insert(PathBuf::from(&img.src), (w, h)));
+                    remember_size(&img.src, (w, h));
                     if let Some(why) = rux_layout::image_too_large(w.ceil() as u32, h.ceil() as u32) {
                         rux_style::warn_stylesheet(format!("`<image src=\"{}\">` will not be drawn: {why}", img.src));
                     }
@@ -8600,6 +8654,37 @@ fn build_engine_linked(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stream_of_long_sources_does_not_grow_the_size_table() {
+        super::forget_image_sizes();
+        for i in 0..(super::IMAGE_SIZES_MAX * 2) {
+            let src = format!("data:image/png;base64,{}{i}", "A".repeat(2000));
+            super::remember_size(&src, (640.0, 400.0));
+        }
+        let (entries, whole_key_bytes) = super::IMAGE_SIZES.with(|s| {
+            let s = s.borrow();
+            let whole = s.keys().map(|k| if let super::SizeKey::Whole(w) = k { w.len() } else { 0 }).sum::<usize>();
+            (s.len(), whole)
+        });
+        assert!(entries <= super::IMAGE_SIZES_MAX, "{entries} entries");
+        assert_eq!(whole_key_bytes, 0, "a long source must not be kept whole");
+        super::forget_image_sizes();
+    }
+
+    #[test]
+    fn a_remembered_size_is_found_for_long_and_short_sources_and_not_confused() {
+        super::forget_image_sizes();
+        let long_a = format!("data:image/png;base64,{}", "A".repeat(3000));
+        let long_b = format!("data:image/png;base64,{}B", "A".repeat(2999));
+        super::remember_size(&long_a, (10.0, 20.0));
+        super::remember_size("tiles/1.png", (256.0, 256.0));
+        assert_eq!(super::remembered_size(&long_a), Some((10.0, 20.0)));
+        assert_eq!(super::remembered_size(&long_b), None, "same length, different bytes");
+        assert_eq!(super::remembered_size("tiles/1.png"), Some((256.0, 256.0)));
+        assert_eq!(super::remembered_size("tiles/2.png"), None);
+        super::forget_image_sizes();
+    }
+
     use super::*;
 
     /// Every string the tree renders, for a failure message that says what was
