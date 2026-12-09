@@ -158,6 +158,7 @@ pub(crate) fn paints(width: f32, state: State, dark: bool) -> Vec<Paint> {
                     stroke_width: 1.0,
                     cap: LineCap::Butt,
                     join: LineJoin::Miter,
+                    dash: Default::default(),
                 },
             }));
         }

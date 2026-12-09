@@ -194,7 +194,7 @@ pub fn prelude_types() -> Vec<(String, String)> {
 
 /// Where a pointer is, as every gesture's `event` has it.
 const POINTER_FIELDS: &str = "x: float, y: float, pageX: float, pageY: float, \
-    width: float, height: float, button: int, touches: { id: int, x: float, y: float }[]";
+    width: float, height: float, button: int, ctrl: bool, shift: bool, alt: bool, meta: bool, primary: bool,     touches: { id: int, x: float, y: float }[]";
 /// How far a drag or a swipe has gone, from where it landed and from the last move.
 const TRAVEL_FIELDS: &str = "totalX: float, totalY: float, moveX: float, moveY: float";
 
@@ -209,6 +209,9 @@ pub fn event_types() -> Vec<(&'static str, String)> {
             "KeyEvent",
             "{ key: string, ctrl: bool, shift: bool, alt: bool, meta: bool, primary: bool, repeat: bool }".to_string(),
         ),
+        // `@wheel`: how far it turned, in logical px, positive down and right
+        // as a browser has them (Mava's MS-019).
+        ("WheelEvent", format!("{{ {POINTER_FIELDS}, deltaX: float, deltaY: float }}")),
         ("DragEvent", format!("{{ {POINTER_FIELDS}, {TRAVEL_FIELDS}, phase: \"start\" | \"move\" | \"end\" }}")),
         // Every event of a drag that carries something: `@dragstart`,
         // `@dragmove`, `@dragenter`, `@dragover`, `@dragleave`, `@drop` and

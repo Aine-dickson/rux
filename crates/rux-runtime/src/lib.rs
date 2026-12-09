@@ -597,7 +597,7 @@ pub struct ScrollRequest {
 /// and is also what a keyboard activation produces) and a list of five that
 /// silently means six is worse than a list of six.
 const EVENT_NAMES: &[&str] = &[
-    "tap", "press", "release", "longpress", "swipe", "drag", "contextmenu", "doubletap",
+    "tap", "press", "release", "longpress", "swipe", "drag", "contextmenu", "doubletap", "wheel",
     "dragstart", "dragmove", "dragenter", "dragover", "dragleave", "drop", "dragend",
     "gesturestart", "gesturechange", "gestureend",
     "scroll", "scrollend",
@@ -859,6 +859,19 @@ fn check_attribute_names(el: &rux_parser::Element, component_tags: &TagProps) {
             .flatten();
         for attr in &el.attrs {
             let name = attr.name.as_str();
+            // A slider's range may be data (Mava's MS-020). Another kind of
+            // input reads `min`, `max` and `step` once, as written.
+            if el.tag == "input" && matches!(name, ":min" | ":max" | ":step") && el.attr("type") != Some("slider") {
+                report(
+                    attr.line,
+                    format!(
+                        "`{name}` on this <input> is thrown away: only `type=\"slider\"` reads a bound \
+                         range. `{0}` is read once, as written. Write `{0}=\"\u{2026}\"`",
+                        &name[1..]
+                    ),
+                );
+                continue;
+            }
             if name.starts_with('@') || rux_parser::is_known_attribute(&el.tag, name) {
                 continue;
             }
@@ -1309,6 +1322,7 @@ fn event_type(el: &rux_parser::Element, name: &str, tags: &TagProps) -> rux_scri
     let text = match name {
         "tap" | "press" | "release" | "longpress" | "contextmenu" | "doubletap" => "TapEvent".to_string(),
         "key" => "KeyEvent".to_string(),
+        "wheel" => "WheelEvent".to_string(),
         "drag" => "DragEvent".to_string(),
         "dragstart" | "dragmove" | "dragenter" | "dragover" | "dragleave" | "drop" | "dragend" => {
             "DropEvent".to_string()
@@ -8022,6 +8036,7 @@ fn value_kind(v: &Value) -> &'static str {
         Value::List(_) => "a list",
         Value::Map(_) => "a map",
         Value::Null => "none",
+        Value::Opaque(_) => "a resource",
     }
 }
 
@@ -8029,6 +8044,8 @@ fn value_kind(v: &Value) -> &'static str {
 /// word.
 fn script_literal(v: &Value) -> Option<String> {
     Some(match v {
+        // Not a thing that can be written down as script.
+        Value::Opaque(_) => return None,
         Value::Null => "none".to_string(),
         Value::Bool(b) => b.to_string(),
         Value::Number(n) if n.is_finite() && n.fract() == 0.0 && n.abs() < 1e15 => format!("{}", *n as i64),
@@ -8975,6 +8992,36 @@ mod tests {
         assert!(named.iter().any(|m| m.contains("@contextmenus")), "{named:?}");
         assert!(!named.iter().any(|m| m.contains("`@contextmenu` on") || m.contains("`@doubletap` on")), "{named:?}");
         assert!(!named.iter().any(|m| m.contains("button")), "event.button is typed: {named:?}");
+    }
+
+    /// A pointer event says which modifier keys were held (Mava's MS-017), typed
+    /// as `bool`, on every gesture and on a drop.
+    #[test]
+    fn a_pointer_event_has_the_modifier_keys() {
+        let _ = take_warnings();
+        let doc = Document::from_source(
+            "<template><screen><view @tap=\"on = event.shift && event.ctrl\" @press=\"on = event.alt || event.meta\"              @drag=\"on = event.primary\">x</view></screen></template>
+             <script>let on = signal(false);
+             fn pick(e: TapEvent): bool { return e.shift; }</script>",
+        )
+        .expect("renders");
+        let named: Vec<_> = doc.diagnostics.warnings.iter().map(|w| w.message.clone()).collect();
+        assert!(named.is_empty(), "{named:?}");
+    }
+
+    /// `@wheel` is an event (Mava's MS-019), its `event` carries where the
+    /// pointer is and how far the wheel turned, and a misspelling is refused.
+    #[test]
+    fn wheel_is_an_event_with_a_delta() {
+        let _ = take_warnings();
+        let doc = Document::from_source(
+            "<template><screen><view @wheel=\"z = z + event.deltaY * 0.01 + event.x * 0\">x</view>             <view @wheels=\"z = 3\">y</view></screen></template>
+             <script>let z = signal(1.0);</script>",
+        )
+        .expect("renders anyway");
+        let named: Vec<_> = doc.diagnostics.warnings.iter().map(|w| w.message.clone()).collect();
+        assert!(named.iter().any(|m| m.contains("@wheels")), "{named:?}");
+        assert!(!named.iter().any(|m| m.contains("`@wheel` on") || m.contains("deltaY")), "{named:?}");
     }
 
     /// The drag-and-drop events are events and their attributes are attributes

@@ -34,6 +34,8 @@ place for a value that changes with the data.
 | `stroke-width` | px. A width of `0` draws no outline, the way a zero-width border is no border |
 | `stroke-linecap` | `butt` (default), `round`, `square` |
 | `stroke-linejoin` | `miter` (default), `round`, `bevel` |
+| `stroke-dasharray` | `none` (default, a solid line) or lengths for a dash, a gap, a dash and so on, repeated: `4 4`, `6px, 2px`. An odd count repeats as an even one would, up to eight lengths are kept, and a negative length or all zeros is a solid line. With `stroke-linecap: round` a `0` dash is a dot |
+| `stroke-dashoffset` | px: how far along the pattern the line starts |
 
 The fill is painted first and the stroke over it, which is SVG's order and the
 one that looks right: a stroke is a border on the shape and belongs over its own

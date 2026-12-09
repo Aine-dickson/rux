@@ -803,6 +803,7 @@ fn describe_value(value: &Value) -> String {
         Value::List(items) => format!("a list of {}", items.len()),
         Value::Map(_) => "a map".to_string(),
         Value::Null => "`null`".to_string(),
+        Value::Opaque(o) => format!("a {} resource", o.label),
     }
 }
 
@@ -2267,11 +2268,29 @@ struct SliderRange {
 }
 
 impl SliderRange {
-    fn of(el: &Element) -> Self {
-        let number = |name: &str| el.attr(name).and_then(|v| v.trim().parse::<f64>().ok());
-        let min = number("min").unwrap_or(0.0);
-        let max = number("max").filter(|m| *m > min).unwrap_or(min.max(0.0) + 100.0);
-        let (step, places) = match el.attr("step").map(str::trim) {
+    /// Read from the element: each of the three as written, or bound as
+    /// `:min`, `:max` and `:step` (Mava's MS-020), in which case what the
+    /// expression read is put into `deps`, so the slider is built again when
+    /// the range changes.
+    fn of(el: &Element, engine: &mut Engine, locals: &Locals, deps: &mut HashSet<String>) -> Self {
+        let mut text = |name: &str| -> Option<String> {
+            let bound = format!(":{name}");
+            if let Some(expr) = el.attr(&bound) {
+                let (value, read) = located(el.attr_line(&bound), || engine.eval_value_tracked(expr, locals));
+                deps.extend(read);
+                return match value {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Number(n)) if n.is_finite() => Some(format!("{n}")),
+                    Some(Value::Text(t)) => Some(t),
+                    Some(_) => None,
+                };
+            }
+            el.attr(name).map(str::to_string)
+        };
+        let number = |v: Option<String>| v.and_then(|v| v.trim().parse::<f64>().ok());
+        let min = number(text("min")).unwrap_or(0.0);
+        let max = number(text("max")).filter(|m| *m > min).unwrap_or(min.max(0.0) + 100.0);
+        let (step, places) = match text("step").as_deref().map(str::trim) {
             Some("any") => (0.0, 12),
             Some(v) => match v.parse::<f64>() {
                 Ok(s) if s > 0.0 => (s, v.split_once('.').map_or(0, |(_, f)| f.len() as i32)),
@@ -5773,6 +5792,7 @@ const HONORED_PROPERTIES: &[&str] = &[
     // rest of an element's appearance is written, and it is what gives a path
     // `:hover`, `:class` and `transition` on the day it lands.
     "fill", "fill-rule", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin",
+    "stroke-dasharray", "stroke-dashoffset",
 ];
 
 fn is_honored(property: &str) -> bool {
@@ -7016,7 +7036,7 @@ const INHERITED_PROPERTIES: &[&str] = &[
     "text-transform", "text-shadow", "white-space", "text-wrap", "text-wrap-mode", "text-wrap-style", "word-break", "overflow-wrap", "word-wrap",
     "direction", "visibility", "cursor", "app-region", "caret-color", "accent-color", "color-scheme",
     "pointer-events", "fill", "fill-rule", "stroke", "stroke-width", "stroke-linecap",
-    "stroke-linejoin", "scrollbar-color",
+    "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "scrollbar-color",
 ];
 
 /// `inherit`, `initial`, `unset`, `revert` and `revert-layer`, which every
@@ -9182,6 +9202,7 @@ fn build_node_inner(
         ("drag", rux_layout::Gesture::Drag),
         ("contextmenu", rux_layout::Gesture::ContextMenu),
         ("doubletap", rux_layout::Gesture::DoubleTap),
+        ("wheel", rux_layout::Gesture::Wheel),
         ("gesturestart", rux_layout::Gesture::GestureStart),
         ("gesturechange", rux_layout::Gesture::GestureChange),
         ("gestureend", rux_layout::Gesture::GestureEnd),
@@ -9766,12 +9787,14 @@ fn build_node_inner(
     // never overhangs either end, which a percentage width cannot promise.
     if el.tag == "input" && el.attr("type") == Some("slider") {
         let model = el.attr("r-model").unwrap_or_default().to_string();
-        let range = SliderRange::of(el);
-        let (value, deps) = if model.is_empty() {
-            (range.min, HashSet::new())
+        let mut deps = HashSet::new();
+        let range = SliderRange::of(el, engine, locals, &mut deps);
+        let value = if model.is_empty() {
+            range.min
         } else {
-            let (v, deps) = engine.eval_value_tracked(&model, locals);
-            (v.and_then(|v| v.as_number()).unwrap_or(range.min), deps)
+            let (v, read) = engine.eval_value_tracked(&model, locals);
+            deps.extend(read);
+            v.and_then(|v| v.as_number()).unwrap_or(range.min)
         };
         // Reconciled like a toggle: a change moves the thumb and changes
         // nothing about the tree's shape.
@@ -9816,7 +9839,11 @@ fn build_node_inner(
         node.children.push(bar(1.0 - fraction, SLIDER_REST));
 
         if !model.is_empty() && !disabled {
-            let set = range.assignment(&model_target(&model, locals));
+            // Every write and read below goes through the row's place in its
+            // list (`items[2].v`), as a text field's does: the handler runs
+            // long after the build that could see the loop variable (MS-021).
+            let target = model_target(&model, locals);
+            let set = range.assignment(&target);
             let input = el.attr("@input").map(|h| bind_locals(h, baked));
             let change = el.attr("@change").map(|h| bind_locals(h, baked));
             let block = |h: &Option<String>| h.as_ref().map(|h| format!("{{ {h} }}")).unwrap_or_default();
@@ -9829,15 +9856,15 @@ fn build_node_inner(
             // `tap()` run, and neither has a pointer to place the thumb at.
             let (input, change) = (block(&input), block(&change));
             node.on_tap = Some(format!(
-                "if event?.x != none {{ let __before = {model}; {set}; \
-                 if {model} != __before {{ let event = #{{ value: {model} }}; {input} {change} }} }}"
+                "if event?.x != none {{ let __before = {target}; {set}; \
+                 if {target} != __before {{ let event = #{{ value: {target} }}; {input} {change} }} }}"
             ));
             node.gestures.push((
                 rux_layout::Gesture::Drag,
                 format!(
-                    "let __before = {model}; let __end = event.phase == \"end\"; {set}; \
-                     let event = #{{ value: {model} }}; \
-                     if {model} != __before {{ {input} }} if __end {{ {change} }}"
+                    "let __before = {target}; let __end = event.phase == \"end\"; {set}; \
+                     let event = #{{ value: {target} }}; \
+                     if {target} != __before {{ {input} }} if __end {{ {change} }}"
                 ),
             ));
         }
@@ -16125,6 +16152,30 @@ fn scroll_style(p: &HashMap<String, String>, st: &mut Style) {
     }
 }
 
+/// `stroke-dasharray`: `none`, or lengths split by commas and spaces. Anything
+/// that is not a non-negative length, or lengths that add to nothing, is a
+/// solid line, as SVG has it. The lengths past [`rux_layout::DASH_MAX`] are
+/// dropped.
+fn parse_dash_array(v: &str) -> (u8, [f32; rux_layout::DASH_MAX]) {
+    let mut lengths = [0.0; rux_layout::DASH_MAX];
+    let mut n = 0;
+    for token in v.split(|c: char| c == ',' || c.is_whitespace()).filter(|t| !t.is_empty()) {
+        match parse_px(token) {
+            Some(px) if px >= 0.0 && px.is_finite() => {
+                if n < lengths.len() {
+                    lengths[n] = px;
+                    n += 1;
+                }
+            }
+            _ => return (0, [0.0; rux_layout::DASH_MAX]),
+        }
+    }
+    if lengths[..n].iter().sum::<f32>() <= 0.0 {
+        return (0, [0.0; rux_layout::DASH_MAX]);
+    }
+    (n as u8, lengths)
+}
+
 fn interpret_path_paint(p: &HashMap<String, String>, st: &mut Style) {
     if let Some(v) = p.get("fill") {
         st.fill = if v.trim().eq_ignore_ascii_case("none") {
@@ -16158,6 +16209,19 @@ fn interpret_path_paint(p: &HashMap<String, String>, st: &mut Style) {
             "bevel" => LineJoin::Bevel,
             _ => LineJoin::Miter,
         };
+    }
+    if let Some(v) = p.get("stroke-dasharray") {
+        let (len, lengths) = parse_dash_array(v);
+        if len > 0 || st.stroke_dash().len > 0 {
+            let dash = &mut st.rare_mut().stroke_dash;
+            dash.len = len;
+            dash.lengths = lengths;
+        }
+    }
+    if let Some(v) = p.get("stroke-dashoffset") {
+        if let Some(px) = parse_px(first(v)) {
+            st.rare_mut().stroke_dash.offset = px;
+        }
     }
     if let Some(v) = p.get("fill-rule") {
         st.fill_rule = match v.trim() {
@@ -22009,5 +22073,41 @@ mod invalid_declaration_tests {
              <script>let items = [1, 2];</script>",
         );
         assert!(!warnings.iter().any(|w| w.message.contains("r-key")), "{warnings:?}");
+    }
+}
+
+/// `stroke-dasharray` and `stroke-dashoffset` on a `<path>` (Mava's MS-018).
+#[cfg(test)]
+mod dashed_path_tests {
+    use super::*;
+    use rux_script::Builder;
+
+    fn path_style(css: &str) -> rux_layout::Style {
+        take_warnings();
+        let src = format!(
+            "<template><screen><path d=\"M 0 0 L 100 0\" style=\"stroke: #000; {css}\" /></screen></template>\n<script></script>"
+        );
+        let sfc = rux_parser::parse_sfc(&src).unwrap();
+        let mut e = Builder::new().build(&sfc.script).unwrap();
+        let root = build_styled_tree(&sfc, &HashMap::new(), &HashMap::new(), &mut e).unwrap();
+        let warnings = take_warnings();
+        assert!(warnings.iter().all(|w| !w.message.contains("dash")), "{warnings:?}");
+        root.children[0].style.clone()
+    }
+
+    #[test]
+    fn a_path_takes_a_dash_pattern_and_an_offset() {
+        let s = path_style("stroke-dasharray: 4 2; stroke-dashoffset: 1px");
+        assert_eq!(s.stroke_dash().pattern(), [4.0, 2.0]);
+        assert_eq!(s.stroke_dash().offset, 1.0);
+        let s = path_style("stroke-dasharray: 6px, 3px, 1px");
+        assert_eq!(s.stroke_dash().pattern(), [6.0, 3.0, 1.0], "an odd count is kept as written");
+    }
+
+    #[test]
+    fn none_zero_and_nonsense_are_a_solid_line() {
+        for v in ["none", "0", "0 0", "4 -2"] {
+            assert!(path_style(&format!("stroke-dasharray: {v}")).stroke_dash().pattern().is_empty(), "{v}");
+        }
     }
 }

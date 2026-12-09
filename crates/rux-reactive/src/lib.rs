@@ -166,6 +166,29 @@ pub enum Value {
     /// on a `Task?` prop then raised, since `?.` guards `()` and not text: a
     /// program the type checker had passed failed when it ran.
     Null,
+    /// A thing the runtime holds but does not read: a native resource kept in a
+    /// component's state (Mava's MS-015). It displays as its `label`, is equal
+    /// only to itself, and the script that put it there takes it back whole.
+    Opaque(Opaque),
+}
+
+/// See [`Value::Opaque`].
+#[derive(Clone)]
+pub struct Opaque {
+    pub label: String,
+    pub held: std::rc::Rc<dyn std::any::Any>,
+}
+
+impl std::fmt::Debug for Opaque {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}(..)", self.label)
+    }
+}
+
+impl PartialEq for Opaque {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.held, &other.held)
+    }
 }
 
 impl Value {
@@ -195,6 +218,7 @@ impl Value {
             Value::Text(s) => s.clone(),
             Value::Bool(b) => b.to_string(),
             Value::Null => String::new(),
+            Value::Opaque(o) => format!("{o:?}"),
             Value::List(items) => items
                 .iter()
                 .map(Value::to_display)
@@ -242,7 +266,7 @@ impl Value {
             Value::Number(n) => *n != 0.0 && !n.is_nan(),
             Value::Text(s) => !s.is_empty(),
             Value::Bool(b) => *b,
-            Value::List(..) | Value::Map(..) => true,
+            Value::List(..) | Value::Map(..) | Value::Opaque(..) => true,
             Value::Null => false,
         }
     }
@@ -287,6 +311,7 @@ impl Value {
             }
             Value::Bool(b) => b.to_string(),
             Value::Null => "()".to_string(),
+            Value::Opaque(o) => format!("\"{o:?}\""),
             Value::List(items) => {
                 let inner: Vec<_> = items.iter().map(Value::to_rhai_literal).collect();
                 format!("[{}]", inner.join(", "))

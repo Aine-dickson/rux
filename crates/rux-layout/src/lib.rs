@@ -1299,6 +1299,8 @@ pub struct ScrollEvents {
 /// [`Style`] so each costs a box nothing until it is written (watchlist #41).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rare {
+    /// `stroke-dasharray` and `stroke-dashoffset` of a `<path>` (Mava's MS-018).
+    pub stroke_dash: StrokeDash,
     /// The vertical radius of each corner, when `border-radius` wrote one
     /// (`10px / 20px`, or a longhand with two values). A corner with `None`
     /// takes its horizontal radius: the same in px, or the same percentage of
@@ -1585,6 +1587,11 @@ impl Style {
         self.rare.as_ref().map_or([false; 4], |r| r.margin_auto)
     }
 
+    /// A `<path>`'s dash pattern, solid for almost every one.
+    pub fn stroke_dash(&self) -> StrokeDash {
+        self.rare.as_ref().map_or_else(StrokeDash::default, |r| r.stroke_dash)
+    }
+
     /// The rarely set properties, made to write into.
     pub fn rare_mut(&mut self) -> &mut Rare {
         self.rare.get_or_insert_with(Default::default)
@@ -1790,6 +1797,28 @@ pub enum LineCap {
     Butt,
     Round,
     Square,
+}
+
+/// `stroke-dasharray` and `stroke-dashoffset` of a `<path>`: the lengths of
+/// the dashes and the gaps between them, in px, taken in turn and repeated
+/// (an odd number of them repeats as an even number would, as in SVG). Kept
+/// in place and `Copy`, so a path's paint stays so: at most [`DASH_MAX`]
+/// lengths, the rest dropped. None is a solid line.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StrokeDash {
+    pub len: u8,
+    pub lengths: [f32; DASH_MAX],
+    pub offset: f32,
+}
+
+/// How many lengths a `stroke-dasharray` keeps.
+pub const DASH_MAX: usize = 8;
+
+impl StrokeDash {
+    /// The lengths in use.
+    pub fn pattern(&self) -> &[f32] {
+        &self.lengths[..self.len as usize]
+    }
 }
 
 /// How a corner between two stroked segments is finished.
@@ -3845,6 +3874,11 @@ pub enum Gesture {
     ContextMenu,
     /// Two taps close in time and place. Reports after the second `@tap`.
     DoubleTap,
+    /// The wheel (or a touchpad's two-finger scroll) turned with the pointer
+    /// over the box. Goes to the nearest element above the pointer with
+    /// `@wheel`; one that answers `false` takes the wheel, and the page does
+    /// not also scroll (Mava's MS-019).
+    Wheel,
     /// Two fingers have landed on the box: a pinch, a rotate or a pan begins.
     /// `@gesturestart`, `@gesturechange` and `@gestureend` are one two-finger
     /// gesture and never start a press.
@@ -3861,7 +3895,7 @@ impl Gesture {
     pub fn starts_press(self) -> bool {
         !matches!(
             self,
-            Gesture::ContextMenu | Gesture::DoubleTap | Gesture::GestureStart | Gesture::GestureChange | Gesture::GestureEnd
+            Gesture::ContextMenu | Gesture::DoubleTap | Gesture::Wheel | Gesture::GestureStart | Gesture::GestureChange | Gesture::GestureEnd
         )
     }
 
@@ -3880,6 +3914,7 @@ impl Gesture {
             "drag" => Some(Gesture::Drag),
             "contextmenu" => Some(Gesture::ContextMenu),
             "doubletap" => Some(Gesture::DoubleTap),
+            "wheel" => Some(Gesture::Wheel),
             "gesturestart" => Some(Gesture::GestureStart),
             "gesturechange" => Some(Gesture::GestureChange),
             "gestureend" => Some(Gesture::GestureEnd),
@@ -4041,6 +4076,8 @@ pub struct Owners {
     /// The nearest element above with `@contextmenu`, and with `@doubletap`.
     pub context: Option<u32>,
     pub double: Option<u32>,
+    /// The nearest element above with `@wheel`.
+    pub wheel: Option<u32>,
     /// The nearest element above with any of `@gesturestart`, `@gesturechange`
     /// and `@gestureend`.
     pub pinch: Option<u32>,
@@ -4071,6 +4108,11 @@ impl Owners {
                 Some(seq)
             } else {
                 above.double
+            },
+            wheel: if node.gestures.iter().any(|(g, _)| *g == Gesture::Wheel) {
+                Some(seq)
+            } else {
+                above.wheel
             },
             pinch: if node.gestures.iter().any(|(g, _)| g.is_two_finger()) {
                 Some(seq)
@@ -4149,6 +4191,12 @@ pub fn pinch_at(hits: &[HitRegion], x: f32, y: f32) -> Option<&HitRegion> {
 /// The region whose `@doubletap` a second tap at a point reaches.
 pub fn double_at(hits: &[HitRegion], x: f32, y: f32) -> Option<&HitRegion> {
     finished_at(hits, x, y, Gesture::DoubleTap, |o| o.double)
+}
+
+/// The region whose `@wheel` a turn of the wheel at a point reaches: the
+/// topmost box's own, else the nearest ancestor's.
+pub fn wheel_at(hits: &[HitRegion], x: f32, y: f32) -> Option<&HitRegion> {
+    finished_at(hits, x, y, Gesture::Wheel, |o| o.wheel)
 }
 
 fn finished_at(
@@ -4688,6 +4736,7 @@ pub struct PathPaint {
     pub stroke_width: f32,
     pub cap: LineCap,
     pub join: LineJoin,
+    pub dash: StrokeDash,
 }
 
 fn to_dim<T: FromLength + FromPercent + FromCalc>(l: Len, vp: (f32, f32)) -> T {
@@ -5944,6 +5993,7 @@ fn build(
                     stroke_width: node.style.stroke_width,
                     cap: node.style.stroke_linecap,
                     join: node.style.stroke_linejoin,
+                    dash: node.style.stroke_dash(),
                 },
             ),
         ));

@@ -1802,6 +1802,15 @@ fn build(
                             LineJoin::Round => Join::Round,
                             LineJoin::Bevel => Join::Bevel,
                         });
+                    let dash = &p.paint.dash;
+                    let stroke = if dash.len == 0 {
+                        stroke
+                    } else {
+                        // A zero-length dash is a dot under a round or square
+                        // cap, as SVG has it; the stroker drops it as nothing,
+                        // so it is given a length no one can see.
+                        stroke.with_dashes(dash.offset as f64, dash.pattern().iter().map(|d| (*d as f64).max(0.001)))
+                    };
                     scene.stroke(&stroke, cur, to_color(c), None, &path);
                 }
             }

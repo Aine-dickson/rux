@@ -68,7 +68,7 @@ const ELEMENTS: &[Entry] = &[
         detail: "vector geometry from SVG path data",
         doc: "`d` is SVG path data, in the element's own coordinates. Paint is \
               CSS, not attributes: `fill`, `stroke`, `stroke-width`, \
-              `stroke-linecap`, `stroke-linejoin`, `fill-rule`. With no CSS size \
+              `stroke-linecap`, `stroke-linejoin`, `stroke-dasharray`, \n              `stroke-dashoffset`, `fill-rule`. With no CSS size \
               it lays out at the size of its own geometry. `:d` binds an \
               expression, and two paths with the same command sequence animate \
               between one another under `transition: d`.",
@@ -161,6 +161,7 @@ const GLOBAL_ATTRIBUTES: &[Entry] = &[
     Entry { name: "@release", detail: "the press came up", doc: "Runs on release, whether or not the press stayed still enough to be a tap." },
     Entry { name: "@longpress", detail: "the press rested", doc: "Runs once, after the press has been held still for half a second." },
     Entry { name: "@contextmenu", detail: "right-click, long press or the Menu key", doc: "Runs when the secondary button is clicked on this element, when a finger rests on it, or when the Menu key or Shift+F10 is pressed with focus on it. `event.x` / `event.y` are relative to the element: open an anchored menu there. A long press on touch also fires `@longpress` first." },
+    Entry { name: "@wheel", detail: "the wheel turned over this element", doc: "Runs when the wheel, or a touchpad's two-finger scroll, turns with the pointer over this element or inside it. `event.x` / `event.y` are the pointer relative to the element, and `event.deltaX` / `event.deltaY` how far it turned in px, positive down and right. A handler that answers `false` takes the wheel: the page does not also scroll." },
     Entry { name: "@doubletap", detail: "two taps in quick succession", doc: "Runs after the second of two taps close together in time and place, a double-click or a double-tap. `@tap` has already run for both. A third tap starts again." },
     Entry { name: "@swipe", detail: "a flick, with a direction", doc: "Runs once at the end of a press that travelled far enough, fast enough. `event.direction` is `left`, `right`, `up` or `down`, and `event.totalX` / `event.totalY` are how far it came. A drag that ends as a flick fires this too." },
     Entry { name: "@drag", detail: "the pointer is moving", doc: "Runs at the start of a drag, on every move, and at the end. `event.phase` says which; `event.totalX` / `event.totalY` measure from where the press landed, `event.moveX` / `event.moveY` from the previous event. A `@drag` claims the finger, so the page under it does not scroll." },
@@ -942,6 +943,8 @@ const CSS_PROPERTY_DOCS: &[Entry] = &[
     Entry { name: "stroke-width", detail: "how thick the outline is", doc: "On `<path>`. Animatable, so a line can thicken on hover." },
     Entry { name: "stroke-linecap", detail: "the shape of a line's ends", doc: "`butt` (the default), `round` or `square`." },
     Entry { name: "stroke-linejoin", detail: "the shape where two segments meet", doc: "`miter` (the default), `round` or `bevel`." },
+    Entry { name: "stroke-dasharray", detail: "dashes and gaps along a line", doc: "On `<path>`: `none` (a solid line, the default) or lengths for a dash, a gap, a dash and so on, repeated: `4 4`, `6px, 2px`. An odd number of lengths repeats as an even number would. Up to eight are kept. With `stroke-linecap: round`, a `0` dash is a dot." },
+    Entry { name: "stroke-dashoffset", detail: "where the dash pattern starts", doc: "On `<path>`: how far along the pattern the line begins, in px." },
 ];
 
 /// One worked line per property, for the popup beside the completion list.
@@ -1109,6 +1112,8 @@ const CSS_PROPERTY_USAGE: &[(&str, &str)] = &[
     ("stroke", ".mark { stroke: #1e1e2e; }"),
     ("stroke-linecap", ".mark { stroke-linecap: round; }"),
     ("stroke-linejoin", ".mark { stroke-linejoin: round; }"),
+    ("stroke-dasharray", ".trace { stroke-dasharray: 4 4; }"),
+    ("stroke-dashoffset", ".trace { stroke-dashoffset: 2px; }"),
     ("stroke-width", ".mark { stroke-width: 2; }"),
     ("text-align", ".title { text-align: center; }"),
     ("text-decoration", ".link { text-decoration: underline; }"),

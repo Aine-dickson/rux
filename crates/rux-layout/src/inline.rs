@@ -194,6 +194,7 @@ fn gather<'a>(
                 stroke_width: c.style.stroke_width,
                 cap: c.style.stroke_linecap,
                 join: c.style.stroke_linejoin,
+                dash: c.style.stroke_dash(),
             };
             PartWhat::Item { index, width, height, look: look(c, ItemContent::Path(pc.clone(), paint)) }
         } else {

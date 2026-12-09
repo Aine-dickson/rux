@@ -1071,7 +1071,8 @@ A template is checked against the script it binds to.
   writes a `File?`, or a `File[]` with `multiple`.
 - **`event` in a handler has the type of that event.** Every gesture's
   (`@tap`, `@press`, `@release`, `@longpress`, `@drag`, `@swipe`) has
-  `x`, `y`, `pageX`, `pageY`, `width`, `height` and `touches`. `@drag` adds
+  `x`, `y`, `pageX`, `pageY`, `width`, `height`, `button`, the modifier flags
+  `ctrl`, `shift`, `alt`, `meta` and `primary`, and `touches`. `@drag` adds
   `phase`, `"start" | "move" | "end"`, and the four distances, `totalX`,
   `totalY`, `moveX` and `moveY`; `@swipe` adds those distances and
   `direction`, `"left" | "right" | "up" | "down"`. The seven drag-and-drop
@@ -2301,6 +2302,23 @@ the press) the event follows suit. On a touchscreen `@longpress` fires first.
 `@doubletap` runs after both taps' `@tap`, in the order a browser's `dblclick`
 comes, and a third tap starts counting again.
 
+**`@wheel`** runs when the wheel, or a touchpad's two-finger scroll, turns with
+the pointer over the element, on the nearest element above the pointer that
+wrote it. `event` is a `WheelEvent`: the pointer fields as for `@tap`
+(`x` and `y` are in the element, so a canvas can zoom about the pointer), and
+`deltaX` and `deltaY`, how far it turned in px, positive down and right as a
+browser has them. A handler that **answers `false`** takes the wheel: the page
+does not also scroll, as with `@key`. Any other answer leaves the page to
+scroll as well.
+
+```rux
+<view class="canvas" @wheel="zoomAt(event)">
+<script>
+  let zoom = signal(1.0);
+  fn zoomAt(e: WheelEvent): bool { zoom = zoom * (1.0 - e.deltaY * 0.002); return false; }
+</script>
+```
+
 ### Pinch and rotate
 
 Two fingers on a box are one gesture: a pinch (they move apart or together), a
@@ -2460,6 +2478,7 @@ can name these without a `use`:
 | Type | Handed over by | Adds to `x`, `y`, `pageX`, `pageY`, `width`, `height`, `button`, `touches` |
 |---|---|---|
 | `TapEvent` | `@tap`, `@press`, `@release`, `@longpress`, `@contextmenu`, `@doubletap` | `button` |
+| `WheelEvent` | `@wheel` | `deltaX`, `deltaY` |
 | `DragEvent` | `@drag` | `totalX`, `totalY`, `moveX`, `moveY`, `phase` |
 | `DropEvent` | `@dragstart`, `@dragmove`, `@dragenter`, `@dragover`, `@dragleave`, `@drop`, `@dragend` | `data`, `group`, `index`, `before`, `dropped`, `grabX`, `grabY` (see "Drag and drop") |
 | `GestureEvent` | `@gesturestart`, `@gesturechange`, `@gestureend` | `scale`, `rotation`, `deltaScale`, `deltaRotation`, `deltaX`, `deltaY`, `phase` (see "Pinch and rotate") |

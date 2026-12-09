@@ -733,6 +733,8 @@ place for a value that changes with the data.
 | `stroke-width` | px. A width of `0` draws no outline, the way a zero-width border is no border |
 | `stroke-linecap` | `butt` (default), `round`, `square` |
 | `stroke-linejoin` | `miter` (default), `round`, `bevel` |
+| `stroke-dasharray` | `none` (default, a solid line) or lengths for a dash, a gap, a dash and so on, repeated: `4 4`, `6px, 2px`. An odd count repeats as an even one would, up to eight lengths are kept, and a negative length or all zeros is a solid line. With `stroke-linecap: round` a `0` dash is a dot |
+| `stroke-dashoffset` | px: how far along the pattern the line starts |
 
 The fill is painted first and the stroke over it, which is SVG's order and the
 one that looks right: a stroke is a border on the shape and belongs over its own
@@ -1208,7 +1210,8 @@ cursor (every CSS keyword, on any box, inherited; `url()` skipped for the
                        keyword after it; `auto` is the arrow, also over text)
 touch-action (auto | none | pan-x | pan-y; who wins between a @drag and a
                        scroller, settled at the drag threshold; touch only)
-fill, fill-rule, stroke, stroke-width, stroke-linecap, stroke-linejoin
+fill, fill-rule, stroke, stroke-width, stroke-linecap, stroke-linejoin,
+stroke-dasharray, stroke-dashoffset
   (<path> only; see above)
 ```
 **Percentages need a box, and most of these are resolved before there is one.**
@@ -2513,6 +2516,15 @@ for a range. `accent-color` colours the fill and the thumb; the element's own
 A `min`, `max` or `step` that is not a number, or a `max` not above `min`, is an
 error naming the line.
 
+A slider's range may be data: `:min`, `:max` and `:step` take expressions, as in
+`<input type="slider" :min="it.min" :max="it.max" :step="it.step" r-model="it.value" />`
+in an `r-for`. They are read again when what they read changes, so a tap works
+on the current range. A bound value that is not a number is left off, which is
+the default. A range that moves away from the value leaves the signal as it is
+and draws the thumb at the end it is past; the next move of the thumb writes a
+value inside the range. Only a slider reads a bound range: `:min`, `:max` and
+`:step` on another input are an error, since they would be thrown away.
+
 `<input type="datetime-local" r-model="when" min="2026-11-24T08:00" max="2026-12-08T18:00">`
 holds a day and a time as `YYYY-MM-DDTHH:mm` (local time, no seconds, no zone),
 and `<input type="time" r-model="at" min="08:00" max="18:00">` a time as `HH:mm`,
@@ -2915,12 +2927,19 @@ Every handler, `@tap` included, is handed an `event`:
 | `pageX`, `pageY` | the same point, relative to the window |
 | `width`, `height` | the element's own size, so `event.x / event.width` is how far across it the pointer is |
 | `button` | which button: 0 primary, 1 middle, 2 secondary; a finger is 0 |
+| `ctrl`, `shift`, `alt`, `meta`, `primary` | the modifier keys held at the moment of the event, as `@key` has them (`primary` is Ctrl, or Cmd on macOS), so a click can extend a selection with Shift or toggle with Ctrl |
 | `touches` | every finger down, each with `id`, `x`, `y` |
 
 `@contextmenu` (a secondary click, a held touch, the Menu key or Shift+F10)
 and `@doubletap` are finished events like `@tap`: each goes to the nearest
 element that wrote it and takes nothing from a `@press` or `@drag` around it.
 The middle and secondary buttons fire `@press` and `@release` only.
+
+`@wheel` is a third finished event, handed a `WheelEvent`: the pointer fields
+and `deltaX`, `deltaY` (logical px, positive down and right). It goes to the
+nearest element above the pointer that wrote it, before any scrolling, and a
+handler that answers `false` takes the wheel so nothing scrolls under it; the
+rule is `@key`'s. A turn with an open select dropdown goes to the dropdown.
 
 `touches` is **a list even when there is one finger**, and a mouse counts as one
 finger with `id` 0.

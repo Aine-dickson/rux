@@ -397,3 +397,87 @@ fn a_slider_range_that_is_not_numbers_is_an_error() {
     let d = doc(r#"<input type="slider" r-model="v" step="0" />"#, "let v = signal(5);");
     assert!(problems(&d).contains("`step=\"0\"` is not a number above zero"), "{}", problems(&d));
 }
+
+/// A slider's range may be data (Mava's MS-020): `:min`, `:max` and `:step`
+/// are read when the slider is built and again when what they read changes,
+/// so the handler a tap runs works on the current range.
+#[test]
+fn a_sliders_range_may_be_bound_and_is_read_again_when_it_changes() {
+    let mut d = doc(
+        r#"<input type="slider" r-model="v" :min="lo" :max="hi" :step="by" />"#,
+        "let v = signal(0);\nlet lo = signal(10);\nlet hi = signal(20);\nlet by = signal(5);",
+    );
+    assert!(!problems(&d).contains("level: Error"), "{}", problems(&d));
+    let tap = slider(&d).on_tap.clone().expect("a tap handler");
+    d.apply_handler_with_event(&tap, None, &pointer(110.0, 220.0, None));
+    assert_eq!(number(&mut d, "v"), 15.0, "the middle of 10 to 20");
+    d.apply_handler("lo = 0; hi = 40;");
+    let tap = slider(&d).on_tap.clone().expect("a tap handler");
+    d.apply_handler_with_event(&tap, None, &pointer(110.0, 220.0, None));
+    assert_eq!(number(&mut d, "v"), 20.0, "the middle of 0 to 40, in steps of 5");
+    d.apply_handler("by = 0.5;");
+    let tap = slider(&d).on_tap.clone().expect("a tap handler");
+    d.apply_handler_with_event(&tap, None, &pointer(10.0 + 0.3 * 200.0, 220.0, None));
+    assert_eq!(number(&mut d, "v"), 12.0, "0.3 of 0 to 40 in steps of one half");
+}
+
+/// A range that moves away from the value leaves the signal as it was (the
+/// thumb is drawn at the end it is past); the next move of the thumb writes
+/// a value inside the range.
+#[test]
+fn a_bound_range_that_leaves_the_value_out_leaves_the_value_alone() {
+    let mut d = doc(
+        r#"<input type="slider" r-model="v" :min="0" :max="hi" />"#,
+        "let v = signal(80);\nlet hi = signal(100);",
+    );
+    assert_eq!(slider(&d).access.value.as_deref(), Some("80"));
+    d.apply_handler("hi = 50;");
+    assert_eq!(slider(&d).access.value.as_deref(), Some("80"), "the value is the signal's, not clamped behind its back");
+    assert!(!problems(&d).contains("level: Error"), "{}", problems(&d));
+}
+
+/// Only a slider reads a bound range; on another input it would be thrown away.
+#[test]
+fn a_bound_range_on_another_input_is_refused() {
+    let d = doc(r#"<input type="number" r-model="n" :max="hi" />"#, "let n = signal(1);\nlet hi = signal(9);");
+    assert!(problems(&d).contains("reads a bound range"), "{}", problems(&d));
+}
+
+/// A slider inside `r-for` writes through the row's place (Mava's MS-021): a
+/// tap and a drag worked on `it.v` where the handler once named `it`, which
+/// does not exist when the handler runs.
+#[test]
+fn a_slider_in_a_row_writes_through_the_loop_variable() {
+    let mut d = doc(
+        r#"<view r-for="it in items" r-key="it.id"><input type="slider" min="0" max="1" step="any" r-model="it.v" :max="it.top" /></view>"#,
+        "let items = signal([{ id: \"a\", v: 0.5, top: 1 }, { id: \"b\", v: 0.5, top: 10 }]);\n\
+         let probe = signal(0.0);\n\
+         fn first(): float { return items[0].v; }\n\
+         fn second(): float { return items[1].v; }",
+    );
+    assert!(!problems(&d).contains("level: Error"), "{}", problems(&d));
+    let tap = |d: &Document, row: usize| {
+        let mut found = Vec::new();
+        fn walk(n: &Node, out: &mut Vec<String>) {
+            if n.access.role == rux_layout::AccessRole::Slider {
+                out.push(n.on_tap.clone().expect("a tap handler"));
+            }
+            for c in &n.children {
+                walk(c, out);
+            }
+        }
+        walk(&d.root, &mut found);
+        found[row].clone()
+    };
+    let (a, b) = (tap(&d, 0), tap(&d, 1));
+    d.apply_handler_with_event(&a, None, &pointer(10.0 + 0.25 * 200.0, 220.0, None));
+    d.apply_handler_with_event(&b, None, &pointer(10.0 + 0.5 * 200.0, 220.0, None));
+    assert!(!problems(&d).contains("not defined"), "{}", problems(&d));
+    assert_eq!(show_fn(&mut d, "first()"), 0.25);
+    assert_eq!(show_fn(&mut d, "second()"), 5.0, "the second row's own range, 0 to 10");
+}
+
+fn show_fn(doc: &mut Document, call: &str) -> f64 {
+    doc.apply_handler(&format!("probe = {call};"));
+    number(doc, "probe")
+}

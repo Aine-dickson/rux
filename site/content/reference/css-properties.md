@@ -8,7 +8,7 @@ weight = 4
 
 Every property below is one the runtime interprets, and the list is written by the runtime: a property is on this page exactly when the runtime honors it, and is described in the words the editor shows on hover. Anything else is parsed, ignored and reported once on stderr. [Honored CSS](/reference/css/) says how each one behaves in detail, and [where Rux differs from CSS](/reference/css-differences/) lists the places Rux behaves differently and what to write there.
 
-251 properties and 28 pseudo-classes, as of `rux 0.9.0-dev`.
+253 properties and 28 pseudo-classes, as of `rux 0.9.0-dev`.
 
 ## Properties
 
@@ -265,6 +265,8 @@ Every property below is one the runtime interprets, and the list is written by t
 | `stroke-width` | **how thick the outline is.** On `<path>`. Animatable, so a line can thicken on hover.For example `.mark { stroke-width: 2; }` |  | yes |
 | `stroke-linecap` | **the shape of a line's ends.** `butt` (the default), `round` or `square`.For example `.mark { stroke-linecap: round; }` | `butt` `round` `square` |  |
 | `stroke-linejoin` | **the shape where two segments meet.** `miter` (the default), `round` or `bevel`.For example `.mark { stroke-linejoin: round; }` | `miter` `round` `bevel` |  |
+| `stroke-dasharray` | **dashes and gaps along a line.** On `<path>`: `none` (a solid line, the default) or lengths for a dash, a gap, a dash and so on, repeated: `4 4`, `6px, 2px`. An odd number of lengths repeats as an even number would. Up to eight are kept. With `stroke-linecap: round`, a `0` dash is a dot.For example `.trace { stroke-dasharray: 4 4; }` |  |  |
+| `stroke-dashoffset` | **where the dash pattern starts.** On `<path>`: how far along the pattern the line begins, in px.For example `.trace { stroke-dashoffset: 2px; }` |  |  |
 
 ## Pseudo-classes
 

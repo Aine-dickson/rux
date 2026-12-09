@@ -46,6 +46,7 @@ impl<'u> Printer<'u> {
                     | "SwipeEvent"
                     | "ScrollEvent"
                     | "GestureEvent"
+                    | "WheelEvent"
                     | "SelectEvent"
                     | "InputEvent"
                     | "TextMark"

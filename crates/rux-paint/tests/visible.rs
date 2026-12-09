@@ -171,6 +171,7 @@ fn blur_and_stroke_reach_past_their_boxes() {
                 stroke_width: stroke,
                 cap: LineCap::Butt,
                 join: LineJoin::Miter,
+                dash: Default::default(),
             },
         })
     };

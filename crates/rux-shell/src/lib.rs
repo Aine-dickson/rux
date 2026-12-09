@@ -5141,6 +5141,29 @@ impl App {
         true
     }
 
+    /// Run `@wheel` for a turn of `(dx, dy)` logical px (positive down and
+    /// right, as a browser has them) at the pointer: the nearest element above
+    /// it that declared the event. Whether the handler took the wheel, by
+    /// answering `false`.
+    fn fire_wheel(&mut self, dx: f32, dy: f32) -> bool {
+        let scale = self.scale();
+        let (fx, fy) = ((self.pointer.0 / scale) as f32, (self.pointer.1 / scale) as f32);
+        let Some(region) = rux_layout::wheel_at(&self.hits, fx, fy) else { return false };
+        let Some((_, body)) = region.gestures.iter().find(|(g, _)| *g == rux_layout::Gesture::Wheel).cloned() else {
+            return false;
+        };
+        let (origin, size, instance) = ((region.x, region.y), (region.width, region.height), region.instance.clone());
+        let mut event = self.pointer_event(fx, fy, origin, size, 0);
+        if let rux_reactive::Value::Map(fields) = &mut event {
+            fields.push(("deltaX".to_string(), rux_reactive::Value::Number(dx as f64)));
+            fields.push(("deltaY".to_string(), rux_reactive::Value::Number(dy as f64)));
+        }
+        let took = self.document.dispatch_key(&body, instance.as_deref(), &event);
+        self.request_redraw();
+        self.adopt_element_requests();
+        took
+    }
+
     /// A middle or right button went down: `@press` with `event.button`, and
     /// for the right button `@contextmenu` where the platform opens its menus
     /// on the press (everywhere but Windows, which waits for the release).
@@ -5318,6 +5341,13 @@ impl App {
             ("height".to_string(), Value::Number(size.1 as f64)),
             // 0 primary, 1 middle, 2 secondary, as a browser numbers them.
             ("button".to_string(), Value::Number(button as f64)),
+            // The keys held at the moment of the event, as `@key` has them
+            // (Mava's MS-017): Shift-click to extend, Ctrl-click to toggle.
+            ("ctrl".to_string(), Value::Bool(self.ctrl_held)),
+            ("shift".to_string(), Value::Bool(self.shift_held)),
+            ("alt".to_string(), Value::Bool(self.alt_held)),
+            ("meta".to_string(), Value::Bool(self.meta_held)),
+            ("primary".to_string(), Value::Bool(if cfg!(target_os = "macos") { self.meta_held } else { self.ctrl_held })),
             ("touches".to_string(), Value::list(touches)),
         ])
     }
@@ -9658,6 +9688,7 @@ impl ApplicationHandler<RuxEvent> for App {
                         ((p.x / scale) as f32, (p.y / scale) as f32)
                     }
                 };
+                let (raw_dx, raw_dy) = (dx, dy);
                 // Shift+wheel scrolls horizontally, the platform convention for a
                 // wheel with only one axis.
                 let (dx, dy) = if self.shift_held && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
@@ -9667,6 +9698,11 @@ impl ApplicationHandler<RuxEvent> for App {
                     self.drop_scroll -= dy;
                     self.drop_scroll = self.open_panel().map_or(0.0, |(_, p)| p.scroll);
                     self.request_redraw();
+                    return;
+                }
+                // `@wheel` first: an element that answers `false` takes the
+                // wheel and the page does not also scroll (Mava's MS-019).
+                if self.fire_wheel(-raw_dx, -raw_dy) {
                     return;
                 }
                 self.scroll_wheel(-dx, -dy);

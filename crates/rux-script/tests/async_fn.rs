@@ -87,6 +87,7 @@ mod host {
             Value::Text(t) => Any::Str(t.clone()),
             Value::List(items) => Any::Array(items.iter().map(to_any).collect()),
             Value::Map(m) => Any::Map(m.iter().map(|(k, v)| (k.clone(), to_any(v))).collect()),
+            Value::Opaque(_) => Any::None,
         }
     }
 

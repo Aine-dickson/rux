@@ -769,3 +769,27 @@ fn a_percentage_translation_moves_by_the_box() {
     });
     assert_eq!(moved, Some((-50.0, 50.0)));
 }
+
+/// `@wheel` is a finished event with its own owner (Mava's MS-019): the
+/// innermost box that declared it takes the turn, a box inside it reaches
+/// it, and it starts no press, so a list that drags is not made the owner.
+#[test]
+fn wheel_has_its_own_owner_and_starts_no_press() {
+    let mut measure = |_: &TextContent, _: Option<f32>| (20.0, 10.0);
+    let sq = |n: f32| Node::new(Style { width: Some(Len::Px(n)), height: Some(Len::Px(n)), ..Default::default() });
+    let mut canvas = sq(100.0);
+    canvas.gestures = vec![(Gesture::Wheel, "zoom(event)".into())];
+    let mut inner = sq(20.0);
+    inner.gestures = vec![(Gesture::Wheel, "pan(event)".into())];
+    let plain = sq(30.0);
+    canvas.children.push(inner);
+    canvas.children.push(plain);
+    let out = layout(&on_screen(canvas), 200.0, 100.0, &mut measure);
+    let body = |h: Option<&HitRegion>| {
+        h.and_then(|h| h.gestures.iter().find(|(k, _)| *k == Gesture::Wheel).map(|(_, b)| b.clone()))
+    };
+    assert_eq!(body(wheel_at(&out.hits, 5.0, 5.0)).as_deref(), Some("pan(event)"));
+    assert_eq!(body(wheel_at(&out.hits, 5.0, 30.0)).as_deref(), Some("zoom(event)"), "a plain child reaches its parent's");
+    assert_eq!(body(wheel_at(&out.hits, 90.0, 90.0)).as_deref(), Some("zoom(event)"));
+    assert!(gesture_at(&out.hits, 5.0, 5.0).is_none(), "a wheel is not a press");
+}

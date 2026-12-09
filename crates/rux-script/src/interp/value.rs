@@ -255,8 +255,9 @@ impl V {
             V::Fn(_) => Value::Text("Fn(<closure>)".to_string()),
             V::Element(e) => Value::Text(format!("Element({})", e.facts.tag)),
             // The runtime's values are text and data: a resource kept in
-            // one (a component instance's state) is shown by its type.
-            V::Native(h) => Value::Text(format!("{}(..)", h.type_name())),
+            // one (a component instance's state) rides along unread and
+            // comes back whole (Mava's MS-015). It shows as its type.
+            V::Native(h) => Value::Opaque(rux_reactive::Opaque { label: h.type_name().to_string(), held: h.clone() }),
         }
     }
 
@@ -271,6 +272,10 @@ impl V {
             Value::Bool(b) => V::Bool(*b),
             Value::Number(n) => V::Float(*n),
             Value::Text(s) => V::str(s.as_str()),
+            Value::Opaque(o) => match Rc::clone(&o.held).downcast::<rux_native::Handle>() {
+                Ok(h) => V::Native(h),
+                Err(_) => V::str(format!("{o:?}")),
+            },
             Value::List(items) => converted::into(items),
             Value::Map(entries) => {
                 let shape = Shape::open(entries.iter().map(|(k, _)| k.as_str()));

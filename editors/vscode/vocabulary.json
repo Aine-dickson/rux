@@ -5,7 +5,7 @@
     { "name": "view", "detail": "a box; the generic container", "doc": "A generic box, the element most markup is made of. Defaults to `display: block`, so give it `display: flex` to lay its children out." },
     { "name": "text", "detail": "a run of text", "doc": "A run of text. A `<text>` inside a `<text>` is part of the same sentence, styled on its own (`Read the <text class=\"b\">terms</text>`), and `<image>` or `<path>` inside one sits in the line as a box, placed by `vertical-align`. Two `<text>` siblings still **stack**: they are two paragraphs. `role=\"heading\"` announces it as a heading." },
     { "name": "image", "detail": "an image from a file", "doc": "`src` resolves relative to the `.rux` file, not the working directory. PNG, JPEG, GIF and WebP. With no CSS size it lays out at its intrinsic pixel size." },
-    { "name": "path", "detail": "vector geometry from SVG path data", "doc": "`d` is SVG path data, in the element's own coordinates. Paint is CSS, not attributes: `fill`, `stroke`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `fill-rule`. With no CSS size it lays out at the size of its own geometry. `:d` binds an expression, and two paths with the same command sequence animate between one another under `transition: d`." },
+    { "name": "path", "detail": "vector geometry from SVG path data", "doc": "`d` is SVG path data, in the element's own coordinates. Paint is CSS, not attributes: `fill`, `stroke`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-dasharray`, `stroke-dashoffset`, `fill-rule`. With no CSS size it lays out at the size of its own geometry. `:d` binds an expression, and two paths with the same command sequence animate between one another under `transition: d`." },
     { "name": "icon", "detail": "one of Tabler's icons, drawn at the size you ask for", "doc": "`name` is which icon, `variant=\"filled\"` asks for the solid artwork, and `size` is how big to draw it: `1em` matches the text beside it. Paint is CSS and inherits, so an icon takes its colour from the text around it, and `fill`, `stroke` and `stroke-width` override that. Roughly four icons in five are outline only, so `filled` is not available for every name." },
     { "name": "button", "detail": "a tappable box, announced as a button", "doc": "A tappable box. `<view @tap>` is the same thing to the layout; `<button>` says so to the accessibility tree." },
     { "name": "input", "detail": "text field, textarea, select, checkbox or radio", "doc": "A text field by default. `type=\"textarea\"` is multiline, `type=\"select\"` a combo box, `type=\"checkbox\"` and `type=\"radio\"` carry live checked state. Bind it with `r-model`." },
@@ -23,6 +23,7 @@
     { "name": "@release", "detail": "the press came up", "doc": "Runs on release, whether or not the press stayed still enough to be a tap." },
     { "name": "@longpress", "detail": "the press rested", "doc": "Runs once, after the press has been held still for half a second." },
     { "name": "@contextmenu", "detail": "right-click, long press or the Menu key", "doc": "Runs when the secondary button is clicked on this element, when a finger rests on it, or when the Menu key or Shift+F10 is pressed with focus on it. `event.x` / `event.y` are relative to the element: open an anchored menu there. A long press on touch also fires `@longpress` first." },
+    { "name": "@wheel", "detail": "the wheel turned over this element", "doc": "Runs when the wheel, or a touchpad's two-finger scroll, turns with the pointer over this element or inside it. `event.x` / `event.y` are the pointer relative to the element, and `event.deltaX` / `event.deltaY` how far it turned in px, positive down and right. A handler that answers `false` takes the wheel: the page does not also scroll." },
     { "name": "@doubletap", "detail": "two taps in quick succession", "doc": "Runs after the second of two taps close together in time and place, a double-click or a double-tap. `@tap` has already run for both. A third tap starts again." },
     { "name": "@swipe", "detail": "a flick, with a direction", "doc": "Runs once at the end of a press that travelled far enough, fast enough. `event.direction` is `left`, `right`, `up` or `down`, and `event.totalX` / `event.totalY` are how far it came. A drag that ends as a flick fires this too." },
     { "name": "@drag", "detail": "the pointer is moving", "doc": "Runs at the start of a drag, on every move, and at the end. `event.phase` says which; `event.totalX` / `event.totalY` measure from where the press landed, `event.moveX` / `event.moveY` from the previous event. A `@drag` claims the finger, so the page under it does not scroll." },
@@ -387,7 +388,8 @@
     "font-variant-caps", "font-variant-numeric", "font-variant-ligatures", "font-variant-position", "font-variant-east-asian", "font-feature-settings",
     "font-variation-settings", "font-stretch", "font-width", "caret-color", "overflow-wrap", "word-wrap",
     "word-break", "vertical-align", "direction", "color-scheme", "visibility", "fill",
-    "fill-rule", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin"
+    "fill-rule", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-dasharray",
+    "stroke-dashoffset"
   ],
   "cssPropertyDocs": [
     { "name": "display", "detail": "how this box lays its children out", "doc": "`block` (the default), `flex`, `grid`, `inline` or `none`. **Rux defaults to `block`**, so a box does not lay its children out in a row until you say `display: flex`. Rux has no inline level for a box, so `inline-flex` is `flex`, `inline-grid` is `grid` and `inline-block` is `block`; a value with no layout here (`contents`, `table`) warns and is `block`.", "usage": ".row { display: flex; }" },
@@ -640,7 +642,9 @@
     { "name": "stroke", "detail": "the colour of the outline", "doc": "On `<path>`. Animatable.", "usage": ".mark { stroke: #1e1e2e; }" },
     { "name": "stroke-width", "detail": "how thick the outline is", "doc": "On `<path>`. Animatable, so a line can thicken on hover.", "usage": ".mark { stroke-width: 2; }" },
     { "name": "stroke-linecap", "detail": "the shape of a line's ends", "doc": "`butt` (the default), `round` or `square`.", "usage": ".mark { stroke-linecap: round; }" },
-    { "name": "stroke-linejoin", "detail": "the shape where two segments meet", "doc": "`miter` (the default), `round` or `bevel`.", "usage": ".mark { stroke-linejoin: round; }" }
+    { "name": "stroke-linejoin", "detail": "the shape where two segments meet", "doc": "`miter` (the default), `round` or `bevel`.", "usage": ".mark { stroke-linejoin: round; }" },
+    { "name": "stroke-dasharray", "detail": "dashes and gaps along a line", "doc": "On `<path>`: `none` (a solid line, the default) or lengths for a dash, a gap, a dash and so on, repeated: `4 4`, `6px, 2px`. An odd number of lengths repeats as an even number would. Up to eight are kept. With `stroke-linecap: round`, a `0` dash is a dot.", "usage": ".trace { stroke-dasharray: 4 4; }" },
+    { "name": "stroke-dashoffset", "detail": "where the dash pattern starts", "doc": "On `<path>`: how far along the pattern the line begins, in px.", "usage": ".trace { stroke-dashoffset: 2px; }" }
   ],
   "cssValues": {
     "display": ["block", "flex", "grid", "inline", "none", "inline-flex", "inline-grid", "inline-block", "flow-root"],

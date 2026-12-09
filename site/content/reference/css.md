@@ -264,7 +264,8 @@ cursor (every CSS keyword, on any box, inherited; `url()` skipped for the
                        keyword after it; `auto` is the arrow, also over text)
 touch-action (auto | none | pan-x | pan-y; who wins between a @drag and a
                        scroller, settled at the drag threshold; touch only)
-fill, fill-rule, stroke, stroke-width, stroke-linecap, stroke-linejoin
+fill, fill-rule, stroke, stroke-width, stroke-linecap, stroke-linejoin,
+stroke-dasharray, stroke-dashoffset
   (<path> only; see above)
 ```
 **Percentages need a box, and most of these are resolved before there is one.**

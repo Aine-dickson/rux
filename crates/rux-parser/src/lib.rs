@@ -110,7 +110,9 @@ const BOUND_ELEMENT: &[(&str, &[&str])] = &[
     ("image", &["src"]),
     ("path", &["d"]),
     ("icon", &["name", "size", "variant"]),
-    ("input", &["options", "disabled", "readonly", "required", "marks"]),
+    // `min`, `max` and `step` are a slider's range, which may be data; the
+    // runtime refuses them bound on any other kind of input.
+    ("input", &["options", "disabled", "readonly", "required", "marks", "min", "max", "step"]),
     ("button", &["disabled"]),
     ("audio", &["src", "controls", "autoplay", "loop", "muted"]),
     ("video", &["src", "poster", "controls", "autoplay", "loop", "muted"]),
