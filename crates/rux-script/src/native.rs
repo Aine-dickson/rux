@@ -247,7 +247,7 @@ pub fn event_types() -> Vec<(&'static str, String)> {
         // (Tracer's AW-050 and AW-051).
         (
             "InputEvent",
-            r#"{ value: string, kind: "type" | "paste" | "cut" | "undo" | "redo" | "insert" | "drop" | "autofill" }"#
+            r#"{ value: string, kind: "type" | "paste" | "cut" | "undo" | "redo" | "insert" | "drop" | "autofill", data: string }"#
                 .to_string(),
         ),
         // One of `:marks`' ranges, which is not an event but is named with

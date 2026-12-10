@@ -6249,6 +6249,10 @@ impl App {
     /// and outside one reaches the app's own undo, and Ctrl+S, which no field
     /// uses, reaches the app from anywhere (Mava Studio's MS-004).
     fn dispatch_key(&mut self, key: &Key, repeat: bool) {
+        // The `@input` of the key before this one runs first, so a burst of
+        // keys is seen in press order: key, its input, the next key (Mava's
+        // MS-028). Not from inside an edit, so the usual reason to queue holds.
+        self.flush_field_events();
         // Escape lets go of what is being dragged, and nothing is dropped.
         if matches!(key, Key::Named(NamedKey::Escape)) && self.dnd_cancel() {
             return;
@@ -6886,7 +6890,7 @@ impl App {
             }
             let written = self.document.value_in(&model, row.as_deref(), instance.as_deref());
             if written != old {
-                self.queue_input_event(field.on_input.as_deref(), &written, edit);
+                self.queue_input_event(field.on_input.as_deref(), &written, edit, &inserted_text(&shown, &value));
             }
             self.typed_draft = Some((value.clone(), written));
             self.document.set_draft(Some(value.clone()));
@@ -6894,7 +6898,7 @@ impl App {
         }
         self.document.apply_edit_in(&model, row.as_deref(), instance.as_deref(), &value);
         if value != old {
-            self.queue_input_event(field.on_input.as_deref(), &value, edit);
+            self.queue_input_event(field.on_input.as_deref(), &value, edit, &inserted_text(&shown, &value));
         }
         Some((value, caret))
     }
@@ -6929,12 +6933,13 @@ impl App {
     /// event also says what kind of edit it was: `event.kind`, so an app
     /// keeping its own undo can leave the field's own undos out of it
     /// (Tracer's AW-050).
-    fn queue_input_event(&mut self, body: Option<&str>, value: &str, kind: &str) {
+    fn queue_input_event(&mut self, body: Option<&str>, value: &str, kind: &str, data: &str) {
         let before = self.field_events.len();
         self.queue_field_event(body, value);
         if self.field_events.len() > before {
             if let Some((_, _, rux_reactive::Value::Map(fields))) = self.field_events.back_mut() {
                 fields.push(("kind".to_string(), rux_reactive::Value::Text(kind.to_string())));
+                fields.push(("data".to_string(), rux_reactive::Value::Text(data.to_string())));
             }
         }
     }
@@ -12122,6 +12127,23 @@ fn floor_char_boundary(s: &str, mut index: usize) -> usize {
     index
 }
 
+/// The text an edit put in: what `after` has between the part it still shares
+/// with the start of `before` and the part it shares with the end, as the
+/// browser's `InputEvent.data`. Empty for a deletion, a cut or an undo that
+/// only removed text.
+fn inserted_text(before: &str, after: &str) -> String {
+    let head = before.chars().zip(after.chars()).take_while(|(a, b)| a == b).count();
+    let tail = before
+        .chars()
+        .rev()
+        .zip(after.chars().rev())
+        .take(before.chars().count().min(after.chars().count()) - head)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let n = after.chars().count();
+    after.chars().skip(head).take(n - head - tail).collect()
+}
+
 /// What a number, date, date-time or time field's text writes to its signal, if it is one
 /// yet: a number, or a date inside the field's `min` and `max`, written back
 /// the way HTML writes one. `decimal` is the person's decimal separator.
@@ -12446,7 +12468,19 @@ mod dev_auth_tests {
 
 #[cfg(test)]
 mod saved_text_tests {
-    use super::{kept_across_a_kill, Field, InputKind};
+    use super::{inserted_text, kept_across_a_kill, Field, InputKind};
+
+    /// `@input`'s `data` is the text an edit put in, whatever the old text was.
+    #[test]
+    fn inserted_text_is_what_the_edit_added() {
+        assert_eq!(inserted_text("HELL", "HELLO"), "O");
+        assert_eq!(inserted_text("", "LL"), "LL");
+        assert_eq!(inserted_text("LL", "LLL"), "L");
+        assert_eq!(inserted_text("abcd", "abXYcd"), "XY");
+        assert_eq!(inserted_text("abcd", "abd"), "");
+        assert_eq!(inserted_text("aa", "a"), "");
+        assert_eq!(inserted_text("héllo", "hélXlo"), "X");
+    }
 
     /// What an app keeps of a field while the platform holds it on disk
     /// (watchlist #30): ordinary text yes; a password, a card, a one-time

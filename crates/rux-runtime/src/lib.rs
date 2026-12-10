@@ -1356,7 +1356,7 @@ fn event_type(el: &rux_parser::Element, name: &str, tags: &TagProps) -> rux_scri
             if name == "input" && typed && value == "string" {
                 "InputEvent".to_string()
             } else if name == "input" && typed {
-                format!("{{ value: {value}, kind: {INPUT_KINDS} }}")
+                format!("{{ value: {value}, kind: {INPUT_KINDS}, data: string }}")
             } else {
                 format!("{{ value: {value} }}")
             }

@@ -292,5 +292,15 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Reproduction:** a focused text field with `r-model="v"`, `@key` logging and `@input` logging and clearing `v = ""`; send `HELLO{ENTER}` with a few ms between keys.
 - **Mava workaround:** none (owner decision 2026-12-10: wait for Rux). The editor inserts `event.value` and clears the field; a burst of keys can repeat or reorder characters.
 - **Suggested fix:** `InputEvent` gets `data`, the text the edit inserted (as the browser's `InputEvent.data`), and `@key` and `@input` of one key press are delivered in press order (key, then its input, before the next key).
+- **Status:** built on `build/v0.10` (2026-12-10). `InputEvent` has `data`, the text the edit put in (what lies between the start and the end the old and new text share; empty for a deletion), unit-tested. The shell runs the pending `@input` before it runs the next key's `@key`, so keys arrive in press order. **Not driven in a window:** the agent environment cannot give the Rux window the foreground, so SendKeys bursts (`HELLO{ENTER}  world`) were not run. Please re-run Mava's burst; probe in `rux-harness/ms028`.
+
+## MS-029 A `white-space: pre` text with leading spaces wraps after them when its absolute parent has no width
+
+- **Found:** 2026-12-10, Mava (the code editor's rows), `build/v0.10` at `ce16de4`, Windows.
+- **Mava record:** L-036.
+- **Limit:** a row of the editor is an absolutely placed `<view>` with no `width`, holding an absolutely placed `<text>` with `white-space: pre` and `left` set. A text that starts with spaces (`"  param {"`) is drawn on two lines: the leading spaces alone, then the rest one space short. The row appears blank and its text shows one row lower. A text with no leading spaces in the same place does not wrap. `pre` should keep the line whole whatever the box.
+- **Reproduction:** `<view style="position:absolute; top:0"><text style="position:absolute; left:40px; white-space:pre; font-family:monospace">  param {</text></view>`.
+- **Mava workaround:** none needed beyond a definite `width` on the row (the editor sets it from the longest line), which is how a code row is sized anyway. Recorded because `pre` should not wrap.
+- **Suggested fix:** do not offer a break opportunity inside a `pre` text; or measure an absolute box with no width by its content.
 - **Status:** open.
 
