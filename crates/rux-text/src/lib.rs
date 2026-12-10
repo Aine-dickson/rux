@@ -790,7 +790,20 @@ impl TextEngine {
         let off = shift(text, style);
         let cursor = Cursor::from_byte_index(&layout, index.min(text.len()) + off, Affinity::Downstream);
         let bounds = cursor.geometry(&layout, CARET_WIDTH);
-        (bounds.x0 as f32, bounds.y0 as f32, (bounds.y1 - bounds.y0) as f32)
+        // parley's `y` comes from its own line pitch, ours from the lines as
+        // drawn (leading trimmed), so the two part ways by a little more with
+        // every line. Take only `x` and the line from parley, and the line's
+        // top and height from `lines`, as `selection_rects` does.
+        let lines = Self::lines(&layout, text, style);
+        let at = layout
+            .lines()
+            .take_while(|l| l.metrics().block_min_coord <= bounds.y0 as f32 + 0.5)
+            .count()
+            .saturating_sub(1);
+        match lines.get(at) {
+            Some(line) => (bounds.x0 as f32, line.top, line.height),
+            None => (bounds.x0 as f32, bounds.y0 as f32, (bounds.y1 - bounds.y0) as f32),
+        }
     }
 
     /// The height of each line, in order, under our leading-trim convention:

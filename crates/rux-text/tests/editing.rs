@@ -94,3 +94,21 @@ fn the_line_or_paragraph_under_a_point() {
     assert_eq!(p_start, 0);
     assert!(p_end >= 37 && p_end <= 38, "the whole first paragraph: {p_end}");
 }
+
+/// With no `line-height`, lines are drawn `ascent + descent` tall, so the
+/// caret on line N sits at the sum of the lines above it, not at parley's own
+/// line pitch (MS-023).
+#[test]
+fn the_caret_follows_the_drawn_lines_down_a_long_text() {
+    let mut te = TextEngine::new();
+    let s = TextStyle { family: Some("monospace"), ..style() };
+    let text = (0..150).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+    let (_, y0, h0) = te.caret_geometry(&text, &s, Some(400.0), 0);
+    let (_, y1, _) = te.caret_geometry(&text, &s, Some(400.0), "line 0\n".len());
+    let step = y1 - y0;
+    let last = text.rfind('\n').unwrap() + 1;
+    let (_, y, h) = te.caret_geometry(&text, &s, Some(400.0), last);
+    assert!((h - h0).abs() < 0.01, "same height on every line: {h} vs {h0}");
+    assert!((step - h0).abs() < 0.01, "a line is as tall as its caret: {step} vs {h0}");
+    assert!((y - 149.0 * step).abs() < 0.5, "line 149 starts at 149 lines: {y} vs {}", 149.0 * step);
+}

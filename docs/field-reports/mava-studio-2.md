@@ -144,3 +144,110 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Mava workaround:** none; icons are checked in a `--release` build, which takes minutes.
 - **Suggested fix:** a dev build installs the icon set too: embed the names the project names at generation time (as `embed_files` already does for Android dev builds) or, since a dev build hot reloads, the full set, with the cost said in the build output.
 - **Status:** fixed on `build/v0.9` (2026-11-06). A dev build embeds the full icon set and says so in the build output, since a hot reload can name any icon; `--release` still embeds only the ones used. Covered by a wrapper test, and driven: a project with `native/` and `<icon name="heart">`, `rux build`, the exe draws it (the cold build took 10 minutes).
+
+## MS-015 A component's local alias of a native resource loses its native methods
+
+- **Found:** 2026-12-08, Mava, `build/v0.9` at `e8fdcdd`.
+- **Mava record:** L-019.
+- **Limit:** in a component, `let studio = session.studio;` (a native resource exported by a store) then `studio.setEditing("compact")` fails at run time: "there is no function `setEditing` taking 2 arguments". The receiver is counted, so the call is looked up as a script function; the alias is not treated as the native value. `rux check` passes. The same alias at document level and `const studio = session.studio;` in a store work, and `session.studio.setEditing("compact")` works in the component. This looks like the MS-008 receiver rule not covering a component-local alias.
+- **Reproduction:** a native resource with `set_editing(&self, name: String)` exported by a store; a component aliasing it with `let` and calling the method from `@tap`.
+- **Mava workaround:** components write `session.studio.x(...)` and keep no alias.
+- **Suggested fix:** resolve a call on a local that holds a native value the way a document-level or store-level one is resolved; or have `rux check` refuse the alias.
+- **Status:** fixed on `build/v0.10` (2026-12-09, `7908be6`). The cause was not the receiver rule: a component's state is kept as the runtime's `Value`, which had no place for a resource, so `let studio = session.studio;` stored the text `Studio(..)` and the call went to the script's functions with a string. `Value::Opaque` now carries the resource through a component's state and back whole. Test: `crates/rux-runtime/tests/component_native_alias.rs` (a `let` alias read in `mounted` and in a `fn`).
+
+## MS-016 `rux check` does not see a prop type whose nested named types are not imported
+
+- **Found:** 2026-12-08, Mava, `build/v0.9` at `e8fdcdd`.
+- **Mava record:** L-020.
+- **Limit:** `prop view: View;` with only `use type native::mava::View;` passes `rux check`, but at run time the value is refused ("was given a map for `:view`, which is not the `View` `prop view` takes") because the nested named types inside `View` (`Row`, `Layer`, ...) are not known to the component. The message does not name the missing type.
+- **Reproduction:** a native record with a field of another native record type; import only the outer type in a component; pass a value.
+- **Mava workaround:** every component importing `View` also imports every type it contains.
+- **Suggested fix:** resolve a type's nested names from where it was declared, or have `rux check` report the missing import, and name the type in the run-time message.
+- **Status:** fixed on `build/v0.10` (observed by Mava 2026-12-08 at `152d068`: a component importing only `View` takes the value; most likely `5b9d13b`). Mava's extra imports are gone.
+
+## MS-017 Pointer events carry no modifier keys, and a key handler sees no key release
+
+- **Found:** 2026-12-09, Mava, `build/v0.10` at `152d068`.
+- **Mava record:** L-021.
+- **Limit:** the `event` of `@tap`, `@press` and `@drag` has no `shift`, `ctrl`, `alt` or `meta` field. `@key` has `shift` and `primary`, but only when a key goes down; no event reports a release, so an app cannot track "Shift is held" itself. A canvas cannot extend a selection with Shift-click or Ctrl-click, toggle with Ctrl-click, or constrain a drag to an axis with Shift.
+- **Reproduction:** `@tap="show(event.shift)"` on a view.
+- **Mava workaround:** none. Mava holds a multi-selection in its core and reaches it by Ctrl+A and by paste; click-to-extend waits.
+- **Suggested fix:** modifier flags (`shift`, `ctrl`, `alt`, `meta`, with `primary` as on `@key`) on every pointer event, read at the moment of the event. A key-release event would also help but is not needed for this.
+- **Status:** fixed on `build/v0.10` (2026-12-09, `7908be6`). Every pointer event (`@tap`, `@press`, `@release`, `@longpress`, `@drag`, `@swipe`, `@contextmenu`, `@doubletap`, the gesture and drop events) has `ctrl`, `shift`, `alt`, `meta` and `primary`, read when the event is made, typed `bool` in every event type. No key-release event was added. Test: `a_pointer_event_has_the_modifier_keys` (typing); the shell fills them in `pointer_event`, **not driven in a window** (Shift-click on a held key).
+
+## MS-018 `stroke-dasharray` is not a `<path>` property
+
+- **Found:** 2026-12-09, Mava, `build/v0.10` at `152d068`.
+- **Mava record:** L-023.
+- **Limit:** a `<path>` cannot be dashed. The documented paint properties are `fill`, `fill-rule`, `stroke`, `stroke-width`, `stroke-linecap` and `stroke-linejoin`. `stroke-dasharray` in a path's `style` is accepted without a warning and the line is drawn solid. Mava draws Prismal simulations as paths, and Prismal expresses traces, dashed and dotted lines and invalid states as dash patterns.
+- **Reproduction:** `<path d="M 0 0 L 100 0" style="stroke: #000; stroke-width: 2px; stroke-dasharray: 4 4" />`.
+- **Mava workaround:** none; the pattern is passed through and draws solid.
+- **Suggested fix:** `stroke-dasharray` and `stroke-dashoffset` on `<path>`, or at least a warning for a stroke property Rux does not draw.
+- **Status:** fixed on `build/v0.10` (2026-12-09, `7908be6`). `stroke-dasharray` (`none`, or up to eight lengths, commas or spaces; an odd count repeats as in SVG; a negative length or all zeros is solid) and `stroke-dashoffset` on `<path>`, drawn with the stroke's dashes. A value that is not a length warns as any bad declaration does. Tests: `dashed_path_tests` in `rux-style`. **Not driven in a window**: the dash is handed to Vello's stroke, not looked at. Like the other stroke properties, it is not inherited by children.
+
+## MS-019 An element cannot receive wheel events
+
+- **Found:** 2026-12-09, Mava, `build/v0.10` at `152d068`.
+- **Mava record:** L-024.
+- **Limit:** there is no wheel handler. A canvas that zooms about the pointer (Prismal's spatial views do, and so would a page canvas) cannot hear a wheel step unless the element scrolls, and then only as `@scroll`, which reports an offset and no pointer position.
+- **Reproduction:** `@wheel="zoom(event)"` on a view.
+- **Mava workaround:** none; wheel zoom of a simulation waits.
+- **Suggested fix:** `@wheel` with `x`, `y` (relative to the element, as other pointer events), `deltaX`, `deltaY`, and a way to say the element handled it so the page does not also scroll.
+- **Status:** fixed on `build/v0.10` (2026-12-09, `7908be6`). `@wheel` hands a `WheelEvent`: the pointer fields and `deltaX`, `deltaY` (logical px, positive down and right). It goes to the nearest element above the pointer that wrote it; a handler that answers `false` takes the wheel and the page does not also scroll (the `@key` rule), any other answer lets it scroll too. Tests: `wheel_has_its_own_owner_and_starts_no_press` (`rux-layout`), `wheel_is_an_event_with_a_delta` (`rux-runtime`). **Not driven in a window**, and not on Android or the web; a held key, a line-based wheel and a touchpad's pixel deltas are all turned into px.
+
+## MS-020 A slider's `min`, `max` and `step` cannot be bound
+
+- **Found:** 2026-12-09, Mava, `build/v0.10` at `152d068`.
+- **Mava record:** L-026.
+- **Limit:** `min`, `max` and `step` of `<input type="slider">` are read once, as written, and `rux check` refuses a bound form (`:min`). A slider whose range is data (a Slider node of a document, one per node, drawn from a list) cannot be built.
+- **Reproduction:** `<input type="slider" :min="it.min" :max="it.max" r-model="it.value" />` in an `r-for`.
+- **Mava workaround:** a fixed 0 to 1 slider, with the host mapping the fraction to the real range and step.
+- **Suggested fix:** bound `min`, `max` and `step`, re-read when they change, the value clamped to the new range.
+- **Status:** fixed on `build/v0.10` (2026-12-09, `7908be6`). `:min`, `:max` and `:step` on `<input type="slider">` take expressions and are read again when what they read changes; on any other input they are refused. Where the range moves away from the value, the signal is left as it is and the thumb is drawn at the end it is past (the suggestion to clamp the value was not taken: a build must not write a signal). Tests in `new_controls.rs`. Not driven in a window.
+
+## MS-021 A slider bound with `r-model` to a loop variable fails when it is used
+
+- **Found:** 2026-12-09, Mava (the F12 preview window), `build/v0.10` at `152d068`.
+- **Mava record:** L-027.
+- **Limit:** a slider inside `r-for`, `r-model="it.fraction"`, draws and passes `rux check`, but any tap or drag on it raises "expression `if event?.x != none { let __before = it.fraction; ...` failed: `it` is not defined". The generated handler of the slider's own `r-model` write-through lacks the loop variable. `05-as-built.md` ("The loop variable writes through, too") says a slider's value is among the things that work. A checkbox may be fine; the slider is the one with a drag handler.
+- **Reproduction:** `<view r-for="it in items" r-key="it.id"><input type="slider" min="0" max="1" step="any" r-model="it.v" /></view>` with `let items = signal([{ id: "a", v: 0.5 }])`; tap the track.
+- **Mava workaround:** none; with `:value` unbound (MS-020) the sliders of a list cannot be moved.
+- **Suggested fix:** give the slider's write-through handler the row's place, as the checkbox's has.
+- **Status:** fixed on `build/v0.10` (2026-12-09, `7908be6`). The tap's and the drag's handlers read and wrote the model as written (`it.v`) in three places and only the assignment went through the row's place; all four now use it (`model_target`). Test: `a_slider_in_a_row_writes_through_the_loop_variable` (two rows, each with its own bound `:max`). Not driven in a window.
+
+## MS-022 A window's size and position cannot be read or set
+
+- **Found:** 2026-12-09, Mava (keeping UI state between runs), `build/v0.10` at `7908be6`.
+- **Mava record:** L-028.
+- **Limit:** a desktop app that reopens as it was left cannot keep its window geometry. `[window]` is read once; the script has `window.maximized` and the maximize, restore and minimize calls, and nothing that reads the size or position, sets them, or reports a resize or move. A window opened with `window.open` is the same: `width` and `height` are taken once.
+- **Reproduction:** resize and move the window, close the app, start it again: the size is the `rux.toml` one, the place the system's default.
+- **Mava workaround:** none; the layout inside the window is kept in `settings`, the window's geometry is not.
+- **Suggested fix:** a `window.size` and `window.position` (signals, logical px, following the window as `window.maximized` does) and `window.resizeTo(w, h)` and `window.moveTo(x, y)`; or a `[window] remember = true` that keeps the geometry per app id with the settings and clamps it to the screens that exist.
+- **Status:** open.
+
+
+## MS-023 A text field's caret drifts from its text when `line-height` is not set
+
+- **Found:** 2026-12-10, Mava (the F14 source editor), `build/v0.10` at `7908be6`.
+- **Mava record:** L-030.
+- **Limit:** in a textarea with no `line-height`, `rux-text` draws each line `ascent + descent` tall (`lines` and `line_box`), but `caret_geometry` takes the caret from parley's `Cursor::geometry`, whose lines use parley's default line height. The difference is per line, so the caret drifts below the text as the line number grows (a screenful at line 169 of a 200-line program), and its height is the parley line height, not the glyph height.
+- **Reproduction:** a `type="textarea"`, `font-family: monospace; font-size: 13px`, no `line-height`, 100+ lines; click in the last line and type.
+- **Mava workaround:** an explicit `line-height: 20px` on the field, so the drawn lines and parley agree.
+- **Suggested fix:** take the caret and the selection rectangles from the same `LineBox` list `draw` uses, or push the leading-trim height into parley as `LineHeight::Absolute` when the style has none. A test with 100 lines checking that the caret `y` equals the sum of the drawn line heights.
+- **Status:** fixed on `build/v0.10` (2026-12-10, uncommitted). The cause was as read: the test with 150 lines put the caret 40px above where the drawn line is (line 149). `caret_geometry` now takes `x` and the line from parley and the line's top and height from the lines as drawn, as `selection_rects` does, so the caret is a drawn line tall. Test: `the_caret_follows_the_drawn_lines_down_a_long_text`. Not driven in a window.
+
+## MS-024 Rux has no primitives for a code editor (line numbers, folding, virtualized text)
+
+- **Found:** 2026-12-10, Mava (the F14 source editor), `build/v0.10` at `7908be6`.
+- **Mava record:** L-031.
+- **Need:** a general code editor for the Studio: line numbers, block folding, a caret that follows the text, large files, later find, bracket matching and token colouring.
+- **Limit:** a textarea shapes its whole string as one layout and offers `:marks` only. Missing: a gutter; hidden ranges; the scroll offset and visible line range as readable values; per-line geometry; drawing the text a line at a time. A gutter or fold beside the field cannot stay aligned (MS-023), and the cost of a keystroke grows with the file, not with the viewport. Monaco does not depend on a textarea either: it draws its own lines from a fixed line height, keeps a hidden textarea only for key, IME and clipboard input, and keeps folds as hidden ranges in a document-line to display-line map that the text, gutter, caret and scrollbar all read.
+- **Needed (smallest first):**
+  1. Shape and draw one line of styled text at a position, with the app caching what it keeps.
+  2. Per-line geometry and hit testing: top and height of a line, wrapped rows included; pixel to character and back.
+  3. A scroll surface that reports its offset and visible range, so the app supplies only the visible lines.
+  4. App-drawn layers (gutter, caret, selection, squiggles, minimap) in the same scene and coordinate space.
+  5. A text-input capture mode (IME, clipboard, key events, accessibility text) for a control that draws nothing itself.
+  6. Optionally, a code-editor control built on these.
+- **Mava workaround:** none. The model (rope, fold map, decorations, Prismal diagnostics) would live in Mava's native crate.
+- **Status:** open.
