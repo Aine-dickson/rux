@@ -9654,6 +9654,8 @@ impl ApplicationHandler<RuxEvent> for App {
         }
         match event {
             WindowEvent::CloseRequested => self.close_requested(event_loop),
+            // `window.position` follows a move.
+            WindowEvent::Moved(_) => window_module::follow(id),
             WindowEvent::Resized(size) => {
                 window_module::follow(id);
                 if let Some(state) = self.state.as_ref() {

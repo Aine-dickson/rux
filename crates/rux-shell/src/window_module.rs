@@ -30,6 +30,9 @@ static CAN_OPEN: Signal<bool> = Signal::new();
 /// moves (see [`as_window`]).
 static MAXIMIZED: Signal<bool> = Signal::new();
 
+/// The same for `size` and `position`: moves when any window's geometry does.
+static GEOMETRY: Signal<bool> = Signal::new();
+
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 static WINDOWS: std::sync::Mutex<Option<std::collections::HashMap<WindowId, Open>>> = std::sync::Mutex::new(None);
 
@@ -38,6 +41,23 @@ static WINDOWS: std::sync::Mutex<Option<std::collections::HashMap<WindowId, Open
 struct Open {
     window: std::sync::Arc<winit::window::Window>,
     maximized: bool,
+    /// Logical px: the inside size, and the outer top left corner when the
+    /// system says where the window is.
+    size: (f64, f64),
+    position: Option<(f64, f64)>,
+}
+
+/// `window`'s geometry in logical px.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn geometry(window: &winit::window::Window) -> ((f64, f64), Option<(f64, f64)>) {
+    let scale = window.scale_factor();
+    let round = |n: f64| (n * 100.0).round() / 100.0;
+    let size = window.inner_size().to_logical::<f64>(scale);
+    let position = window.outer_position().ok().map(|p| {
+        let p = p.to_logical::<f64>(scale);
+        (p.x, p.y)
+    });
+    ((round(size.width), round(size.height)), position.map(|(x, y)| (round(x), round(y))))
 }
 
 thread_local! {
@@ -74,6 +94,10 @@ pub(crate) fn install_window() {
         );
     }
     calls.insert("maximized".to_string(), Call::sync(|_args: Vec<Any>| read_maximized()));
+    calls.insert("size".to_string(), Call::sync(|_args: Vec<Any>| read_geometry(false)));
+    calls.insert("position".to_string(), Call::sync(|_args: Vec<Any>| read_geometry(true)));
+    calls.insert("resizeTo".to_string(), Call::sync(|args| place(args, false)));
+    calls.insert("moveTo".to_string(), Call::sync(|args| place(args, true)));
     calls.insert("open".to_string(), Call::sync(open));
     calls.insert("Window.close".to_string(), Call::sync(|args| ask(args, true)));
     calls.insert("Window.focus".to_string(), Call::sync(|args| ask(args, false)));
@@ -85,6 +109,80 @@ pub(crate) fn install_window() {
     CAN_OPEN.set(cfg!(not(any(target_arch = "wasm32", target_os = "android"))));
     #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     MAXIMIZED.set(false);
+}
+
+/// `size` or `position` of the window the code runs in; `none` until it has
+/// one, and `none` for a position the system does not give.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn read_geometry(position: bool) -> Result<Any, Error> {
+    let now = CURRENT
+        .with(|c| c.get())
+        .and_then(|id| WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&id).map(|o| (o.size, o.position)));
+    let map = |a: &str, x: f64, b: &str, y: f64| {
+        Any::Map([(a.to_string(), Any::Float(x)), (b.to_string(), Any::Float(y))].into_iter().collect())
+    };
+    Ok(match now {
+        None => Any::None,
+        Some((size, _)) if !position => map("width", size.0, "height", size.1),
+        Some((_, Some(p))) => map("x", p.0, "y", p.1),
+        Some((_, None)) => Any::None,
+    })
+}
+
+/// The web and Android have one window of the page's or the system's own.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+fn read_geometry(_position: bool) -> Result<Any, Error> {
+    Ok(Any::None)
+}
+
+/// A number of logical px, finite, for `resizeTo` and `moveTo`.
+fn px(args: &[Any], at: usize, name: &str) -> Result<f64, Error> {
+    let n = match args.get(at) {
+        Some(Any::Int(i)) => *i as f64,
+        Some(Any::Float(f)) => *f,
+        _ => return Err(Error::new("type", format!("`{name}` is a number of pixels"))),
+    };
+    if n.is_finite() { Ok(n) } else { Err(Error::new("type", format!("`{name}` is a number of pixels"))) }
+}
+
+/// `window.resizeTo(w, h)` and `window.moveTo(x, y)`: logical px, on the
+/// window the code runs in. A size is at least 1 by 1.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn place(args: Vec<Any>, moving: bool) -> Result<Any, Error> {
+    let (a, b) = if moving { ("x", "y") } else { ("width", "height") };
+    let (a, b) = (px(&args, 0, a)?, px(&args, 1, b)?);
+    let Some(window) = CURRENT
+        .with(|c| c.get())
+        .and_then(|id| WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&id).map(|o| o.window.clone()))
+    else {
+        // `mounted` of the first document runs before its window exists, and
+        // that is where an app puts its window back as it was left: wait for
+        // the window and apply it then. A window an app opened has its own
+        // `width` and `height`, so only the first one waits.
+        PENDING.with(|p| {
+            let mut p = p.borrow_mut();
+            if moving { p.1 = Some((a, b)) } else { p.0 = Some((a.max(1.0), b.max(1.0))) }
+        });
+        return Ok(Any::None);
+    };
+    if moving {
+        window.set_outer_position(winit::dpi::LogicalPosition::new(a, b));
+    } else {
+        let _ = window.request_inner_size(winit::dpi::LogicalSize::new(a.max(1.0), b.max(1.0)));
+    }
+    Ok(Any::None)
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+thread_local! {
+    /// A size and a place asked for before any window existed.
+    static PENDING: std::cell::RefCell<(Option<(f64, f64)>, Option<(f64, f64)>)> =
+        const { std::cell::RefCell::new((None, None)) };
+}
+
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+fn place(_args: Vec<Any>, _moving: bool) -> Result<Any, Error> {
+    Err(Error::new("unsupported", "this build has no desktop window to resize or move"))
 }
 
 /// The window the running code belongs to, for the shell to note as the
@@ -491,10 +589,21 @@ fn read_maximized() -> Result<Any, Error> {
 /// A window the calls can act on, and the first value of its `maximized`.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn attach(window: &std::sync::Arc<winit::window::Window>) {
+    let (size, position) = PENDING.with(|p| {
+        let (size, position) = std::mem::take(&mut *p.borrow_mut());
+        if let Some((w, h)) = size {
+            let _ = window.request_inner_size(winit::dpi::LogicalSize::new(w, h));
+        }
+        if let Some((x, y)) = position {
+            window.set_outer_position(winit::dpi::LogicalPosition::new(x, y));
+        }
+        geometry(window)
+    });
     WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(
         window.id(),
-        Open { window: window.clone(), maximized: window.is_maximized() },
+        Open { window: window.clone(), maximized: window.is_maximized(), size, position },
     );
+    GEOMETRY.set(true);
     // Every document looks again: this window's value is new.
     MAXIMIZED.set(window.is_maximized());
 }
@@ -514,10 +623,14 @@ pub(crate) fn detach(id: WindowId) {
 /// Set window `id`'s `maximized` from the window, when it has changed.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn follow(id: WindowId) {
+    let mut geometry_moved = false;
     let moved = {
         let mut guard = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
         match guard.as_mut().and_then(|m| m.get_mut(&id)) {
             Some(open) => {
+                let (size, position) = geometry(&open.window);
+                geometry_moved = (open.size, open.position) != (size, position);
+                (open.size, open.position) = (size, position);
                 let now = open.window.is_maximized();
                 let moved = open.maximized != now;
                 open.maximized = now;
@@ -526,6 +639,9 @@ pub(crate) fn follow(id: WindowId) {
             None => None,
         }
     };
+    if geometry_moved {
+        GEOMETRY.set(true);
+    }
     if let Some(now) = moved {
         // Every document reads its own window's value again.
         MAXIMIZED.set(now);
@@ -539,6 +655,16 @@ pub(crate) fn follow(_id: WindowId) {}
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_size_and_a_place_are_numbers_of_pixels() {
+        let args = [Any::Int(800), Any::Float(600.5), Any::Str("wide".into()), Any::Float(f64::NAN)];
+        assert_eq!(px(&args, 0, "width").unwrap(), 800.0);
+        assert_eq!(px(&args, 1, "height").unwrap(), 600.5);
+        assert_eq!(px(&args, 2, "width").err().expect("text").kind, "type");
+        assert_eq!(px(&args, 3, "x").err().expect("NaN").kind, "type");
+        assert_eq!(px(&args, 4, "y").err().expect("missing").kind, "type");
+    }
 
     fn call(url: &str, options: &[(&str, Any)]) -> Result<Any, Error> {
         let map: BTreeMap<String, Any> = options.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();

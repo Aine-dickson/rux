@@ -565,6 +565,32 @@ pub fn window_interface() -> rux_native::Interface {
             f("restore"),
             f("toggleMaximize"),
             Item { name: "maximized".into(), kind: ItemKind::Signal("bool?".into()) },
+            // The window's size and place, in logical pixels, following the
+            // window as `maximized` does. `size` is the inside (what `[window]`
+            // `width` and `height` set); `position` is the top left corner of
+            // the window on the desktop. `none` until the window exists, and
+            // `position` stays `none` where the system gives none (Wayland).
+            // Typed `any`, as `location.position` is: a record here would make
+            // every native struct of just `x` and `y` ambiguous to
+            // `record_with`, and it would lose its declared field order.
+            Item { name: "size".into(), kind: ItemKind::Signal("any?".into()) },
+            Item { name: "position".into(), kind: ItemKind::Signal("any?".into()) },
+            Item {
+                name: "resizeTo".into(),
+                kind: ItemKind::Fn(Sig {
+                    params: vec![("width".into(), "number".into()), ("height".into(), "number".into())],
+                    result: "void".into(),
+                    is_async: false,
+                }),
+            },
+            Item {
+                name: "moveTo".into(),
+                kind: ItemKind::Fn(Sig {
+                    params: vec![("x".into(), "number".into()), ("y".into(), "number".into())],
+                    result: "void".into(),
+                    is_async: false,
+                }),
+            },
             // A window the app opened: `window.open(path, options)` gives one.
             Item { name: "Window".into(), kind: ItemKind::Resource },
             Item {

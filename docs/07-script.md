@@ -1878,7 +1878,7 @@ so the buttons in a title row need no `no-drag`. Pressing a drag region moves
 the window (on Windows it snaps to an edge as a native title bar does), and a
 second press close to the first maximizes it, or restores it.
 
-**`window`** needs no `use`, and has four calls and a value:
+**`window`** needs no `use`, and has six calls and three values:
 
 | | |
 |---|---|
@@ -1887,6 +1887,18 @@ second press close to the first maximizes it, or restores it.
 | `window.restore()` | brings it back from minimized or maximized |
 | `window.toggleMaximize()` | maximizes, or restores a maximized window |
 | `window.maximized` | `true` while maximized, `false` otherwise, `none` before the window opens; it follows the window however that changed, so a button can show the right glyph |
+| `window.size` | `{ width, height }`, the inside of the window in logical pixels (what `[window] width` and `height` set); `none` before the window opens. It follows the window however the size changed |
+| `window.position` | `{ x, y }`, the window's top left corner on the desktop in logical pixels; `none` before the window opens, and where the system does not say where a window is |
+| `window.resizeTo(width, height)` | sets the inside size, at least 1 by 1 |
+| `window.moveTo(x, y)` | moves the window's top left corner |
+
+`size` and `position` are what an app keeps to reopen its window as it was
+left: write them to `settings` in `unmounted`, and in `mounted` of the first
+document read them back and call `resizeTo` and `moveTo`. A call made in
+`mounted` takes effect when the window appears, so the first frame is already
+that size. The app is responsible for keeping the corner on a screen that still
+exists: Rux does not clamp it. A value read from `size` and `position` is a
+logical pixel, so it survives a change of display scale.
 
 Closing is `close()`, from "Closing the app" above. The calls act at once.
 Android and the web have no such window: the calls throw `unsupported`.

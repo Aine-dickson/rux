@@ -223,7 +223,7 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Reproduction:** resize and move the window, close the app, start it again: the size is the `rux.toml` one, the place the system's default.
 - **Mava workaround:** none; the layout inside the window is kept in `settings`, the window's geometry is not.
 - **Suggested fix:** a `window.size` and `window.position` (signals, logical px, following the window as `window.maximized` does) and `window.resizeTo(w, h)` and `window.moveTo(x, y)`; or a `[window] remember = true` that keeps the geometry per app id with the settings and clamps it to the screens that exist.
-- **Status:** open.
+- **Status:** fixed on `build/v0.10` (2026-12-10, uncommitted), as the first suggestion (owner chose). `window.size` (`{ width, height }`) and `window.position` (`{ x, y }`) are signals in logical px that follow the window (resize and move), `none` before the window exists; `window.resizeTo(w, h)` and `window.moveTo(x, y)` set them, and a call made before the window exists (in `mounted` of the first document) waits and is applied when it attaches. Rux does not clamp the corner to a screen: the app does. Not added: `[window] remember`. Tests: `window_geometry.rs` (checks) and `a_size_and_a_place_are_numbers_of_pixels`; **driven in a window** (probe `rux-harness/ms022`). Desktop only; Android and the web read `none` and throw `unsupported` from the calls.
 
 
 ## MS-023 A text field's caret drifts from its text when `line-height` is not set
