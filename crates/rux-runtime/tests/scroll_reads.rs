@@ -136,3 +136,19 @@ fn scroll_and_scrollend_are_kept_on_the_node_with_a_typed_event() {
     assert_eq!(events.end.as_deref(), Some("done = event.maxTop"));
     assert!(rux_runtime::take_warnings().is_empty(), "no complaint about the new events");
 }
+
+#[test]
+fn scroll_hands_the_viewport_size_too() {
+    let doc = Document::from_source(
+        "<template><screen>\
+           <view class=\"list\" @scroll=\"w = event.clientWidth; h = event.clientHeight\">\
+             <view class=\"row\"><text>one</text></view>\
+           </view>\
+         </screen></template>\n\
+         <style>\n.list { max-height: 50px; overflow-y: auto; }\n</style>\n\
+         <script>\nlet w = signal(0.0);\nlet h = signal(0.0);\n</script>",
+    )
+    .expect("loads");
+    assert!(doc.root.children[0].scroll_events().is_some());
+    assert!(rux_runtime::take_warnings().is_empty(), "clientWidth and clientHeight are in the typed event");
+}

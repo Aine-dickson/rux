@@ -235,7 +235,7 @@ pub fn event_types() -> Vec<(&'static str, String)> {
         ),
         // A scroller's `@scroll` and `@scrollend`: where it is scrolled to and
         // how far it can go, in logical pixels (Urbandrop's UD-014).
-        ("ScrollEvent", "{ scrollLeft: float, scrollTop: float, maxLeft: float, maxTop: float }".to_string()),
+        ("ScrollEvent", "{ scrollLeft: float, scrollTop: float, maxLeft: float, maxTop: float, clientWidth: float, clientHeight: float }".to_string()),
         (
             "SwipeEvent",
             format!("{{ {POINTER_FIELDS}, {TRAVEL_FIELDS}, direction: \"left\" | \"right\" | \"up\" | \"down\" }}"),

@@ -3145,8 +3145,12 @@ sees the old one.
 **`@scroll` and `@scrollend` hear a scroller.** `@scroll` runs at most once a
 frame while the offset moves, from a wheel, a drag, a fling, a snap glide or
 `scrollTo`; `@scrollend` runs once, after it has been still for 100 ms with
-nothing coasting or gliding. The handler's `event` is a `ScrollEvent`:
-`scrollLeft`, `scrollTop`, `maxLeft` and `maxTop`.
+nothing coasting or gliding. `@scroll` also runs once when the scroller first
+appears (with whatever offset it already has) and again whenever its box changes
+size, without a `@scrollend` after either, so a handler can work out which rows
+are in view without asking for the size. The handler's `event` is a
+`ScrollEvent`: `scrollLeft`, `scrollTop`, `maxLeft`, `maxTop`, and the box's
+`clientWidth` and `clientHeight`.
 
 ```rux
 <view class="row" @scroll="dot = round(event.scrollLeft / 220)">...</view>

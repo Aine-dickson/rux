@@ -2226,7 +2226,7 @@ struct App {
     /// For `@scroll` and `@scrollend`: the offset last reported for each
     /// scroller that has either, by its path, and when it last moved if it is
     /// yet to be reported at rest.
-    scroll_seen: HashMap<Vec<usize>, (Offset, Option<Instant>)>,
+    scroll_seen: HashMap<Vec<usize>, (Offset, Option<Instant>, (f32, f32))>,
     /// Where the finger last was during a touch drag, in logical px.
     touch: Option<(f32, f32)>,
     /// Recent finger positions with the time each arrived, for the lift
@@ -5006,7 +5006,7 @@ impl App {
         }
         let coasting = self.fling.is_some() || !self.glides.is_empty() || self.wheel_snap.is_some();
         let now = Instant::now();
-        let mut due: Vec<(String, Option<String>, Offset, Offset)> = Vec::new();
+        let mut due: Vec<(String, Option<String>, Offset, Offset, (f32, f32))> = Vec::new();
         let mut seen = std::mem::take(&mut self.scroll_seen);
         let mut live: Vec<Vec<usize>> = Vec::new();
         for r in &self.scrolls {
@@ -5018,28 +5018,41 @@ impl App {
             let here = self.offsets.get(r.id).copied().unwrap_or_default();
             let key = r.path.to_vec();
             live.push(key.clone());
-            let entry = seen.entry(key).or_insert((here, None));
+            let size = (r.width, r.height);
+            let first = !seen.contains_key(&key);
+            let entry = seen.entry(key).or_insert((here, None, size));
             if entry.0 != here {
                 entry.0 = here;
                 entry.1 = Some(now);
+                entry.2 = size;
                 if let Some(h) = &events.scroll {
-                    due.push((h.clone(), node.instance.clone(), here, r.max));
+                    due.push((h.clone(), node.instance.clone(), here, r.max, size));
+                }
+            } else if first || entry.2 != size {
+                // Seen for the first time, or its box changed size: `@scroll`
+                // runs once so a handler can learn the viewport. The scroller
+                // has not moved, so there is no `@scrollend` for it.
+                entry.2 = size;
+                if let Some(h) = &events.scroll {
+                    due.push((h.clone(), node.instance.clone(), here, r.max, size));
                 }
             } else if entry.1.is_some_and(|at| now.duration_since(at) >= SCROLL_REST) && !coasting {
                 entry.1 = None;
                 if let Some(h) = &events.end {
-                    due.push((h.clone(), node.instance.clone(), here, r.max));
+                    due.push((h.clone(), node.instance.clone(), here, r.max, size));
                 }
             }
         }
         seen.retain(|k, _| live.contains(k));
         self.scroll_seen = seen;
-        for (body, instance, at, max) in due {
+        for (body, instance, at, max, size) in due {
             let event = rux_reactive::Value::Map(vec![
                 ("scrollLeft".to_string(), rux_reactive::Value::Number(f64::from(at.x))),
                 ("scrollTop".to_string(), rux_reactive::Value::Number(f64::from(at.y))),
                 ("maxLeft".to_string(), rux_reactive::Value::Number(f64::from(max.x))),
                 ("maxTop".to_string(), rux_reactive::Value::Number(f64::from(max.y))),
+                ("clientWidth".to_string(), rux_reactive::Value::Number(f64::from(size.0))),
+                ("clientHeight".to_string(), rux_reactive::Value::Number(f64::from(size.1))),
             ]);
             if self.document.apply_handler_with_event(&body, instance.as_deref(), &event) {
                 self.request_redraw();
@@ -10402,7 +10415,7 @@ impl App {
             self.gesture_deadline,
             fling,
             self.wheel_snap.map(|(_, at)| at + WHEEL_SETTLE),
-            self.scroll_seen.values().filter_map(|(_, moved)| moved.map(|at| at + SCROLL_REST)).min(),
+            self.scroll_seen.values().filter_map(|(_, moved, _)| moved.map(|at| at + SCROLL_REST)).min(),
             bars,
         ]
         .into_iter()
