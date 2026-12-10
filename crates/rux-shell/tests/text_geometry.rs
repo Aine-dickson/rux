@@ -48,7 +48,7 @@ const PAGE: &str = r##"<template>
     let t = query("#tab")[0];
     let a = t.caretAt(1).x;
     let b = t.caretAt(2).x;
-    report = "" + (b - a > 3 * a) + " " + t.indexAt(b + 0.5, 2) + " " + t.indexAt(a + 2, 2);
+    report = "" + (b - a > 2 * a && b - a < 4 * a) + " " + t.indexAt(b + 0.5, 2) + " " + t.indexAt(a + 2, 2);
   }
   fn not_a_text() {
     let b = query("#box")[0];
@@ -131,7 +131,7 @@ fn an_element_with_no_text_says_so() {
 fn a_tab_is_as_wide_as_the_text_draws_it() {
     let mut doc = laid_out();
     assert!(doc.apply_handler("tabbed()"));
-    // The tab is several characters wide, and a point inside it lands on
-    // the nearer side of it.
+    // The tab after one character runs to the stop at four cells, so it is
+    // three cells wide, and a point inside it lands on the nearer side of it.
     assert_eq!(said(&doc), "true 2 1");
 }

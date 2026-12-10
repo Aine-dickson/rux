@@ -1188,7 +1188,10 @@ as a `:class` does.
 
 **`@input` says what kind of edit it was.** Its event is an `InputEvent`:
 `event.value`, and `event.kind`, one of `"type"`, `"undo"`, `"redo"`, `"paste"`,
-`"cut"`, `"insert"`, `"drop"` or `"autofill"`. A text field has its own undo
+`"cut"`, `"insert"`, `"drop"` or `"autofill"`, and `event.data`, the text the
+edit put in (found as what lies between the text kept at the start and the end;
+empty for a deletion). `@input` of one key press runs before the `@key` of the
+next, so a burst of keys arrives in press order. A text field has its own undo
 and redo (Ctrl+Z, and Ctrl+Y or Ctrl+Shift+Z), and `@key` on the field or
 around it sees a key first; both are described in [Script](/reference/script/#keys).
 

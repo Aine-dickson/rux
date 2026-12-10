@@ -574,7 +574,52 @@ impl TextEngine {
         stack(family, &self.symbols)
     }
 
+    /// A paragraph, with a tab as wide as `tab-size` makes it where it stands:
+    /// as in CSS, it runs to the next multiple of the tab size from the start
+    /// of the line, so the column after it does not depend on how many
+    /// characters came before (Mava's MS-027). Laid out once with every tab as
+    /// a plain space to find where each stands, then again with each tab's
+    /// own width.
     fn build(&mut self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Layout<RunId> {
+        let (layout, tabs) = self.build_with(text, style, max_width, None);
+        if tabs.is_empty() {
+            return layout;
+        }
+        let (space, tab_width) = self.tab_widths(style);
+        // Extra width each tab has been given so far, on the line it is on.
+        let (mut line_y, mut shift) = (f32::NAN, 0.0f32);
+        let mut spacings = Vec::with_capacity(tabs.len());
+        for &i in &tabs {
+            let at = Cursor::from_byte_index(&layout, i, Affinity::Downstream).geometry(&layout, 1.0);
+            if (at.y0 as f32 - line_y).abs() > 0.5 || line_y.is_nan() {
+                line_y = at.y0 as f32;
+                shift = 0.0;
+            }
+            let x = at.x0 as f32 + shift;
+            let spacing = if tab_width > 0.0 {
+                // The next stop past `x`; a hair of slack so a tab that starts
+                // on a stop, as float arithmetic sees it, still takes a whole one.
+                let stop = ((x + 0.01) / tab_width).floor() * tab_width + tab_width;
+                stop - x - space
+            } else {
+                -space
+            };
+            shift += spacing;
+            spacings.push(spacing);
+        }
+        self.build_with(text, style, max_width, Some(&spacings)).0
+    }
+
+    /// [`build`](Self::build)'s one pass: the layout, and where its tabs are
+    /// (byte indices). `tab_spacings` is the letter spacing for each tab in
+    /// turn; `None` shapes every tab as the space it stands in for.
+    fn build_with(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        max_width: Option<f32>,
+        tab_spacings: Option<&[f32]>,
+    ) -> (Layout<RunId>, Vec<usize>) {
         // `text-transform` changes letters, never where they are, so every
         // index into the text still holds for what is shaped.
         let shown = transformed(text, style);
@@ -590,8 +635,6 @@ impl TextEngine {
         let tabs: Vec<usize> = marked.match_indices('\t').map(|(i, _)| i).collect();
         let marked: Cow<str> = if tabs.is_empty() { marked } else { Cow::Owned(marked.replace('\t', " ")) };
         let text = &*marked;
-        // `tab-size`, worked out before the builder holds the contexts.
-        let tab = (!tabs.is_empty()).then(|| self.tab_spacing(style));
         let stack = self.stack(style.family);
         let mut builder = self.layout_cx.ranged_builder(&mut self.font_cx, text, 1.0, true);
         builder.push_default(StyleProperty::FontSize(style.font_size));
@@ -639,8 +682,8 @@ impl TextEngine {
         // Each tab as wide as `tab-size` says, by the space after it: shaping
         // gives a tab no width of its own worth keeping, and turning it into
         // spaces would move every index a caret or a selection is kept by.
-        if let Some(spacing) = tab {
-            for &i in &tabs {
+        if let Some(spacings) = tab_spacings {
+            for (&i, &spacing) in tabs.iter().zip(spacings) {
                 builder.push(StyleProperty::LetterSpacing(spacing), i..i + 1);
             }
         }
@@ -668,14 +711,13 @@ impl TextEngine {
             }
         }
         layout.break_all_lines(max_width);
-        layout
+        (layout, tabs)
     }
 
-    /// The letter spacing that makes a tab `tab-size` wide: the size, as
-    /// spaces of this font or a length, less the space it is shaped as.
-    /// Measured between two letters, as a space alone at the end of a line
-    /// hangs and measures nothing.
-    fn tab_spacing(&mut self, style: &TextStyle) -> f32 {
+    /// The width of a space in this font, and the width `tab-size` stands for:
+    /// the size as spaces of this font, or a length. Measured between two
+    /// letters, as a space alone at the end of a line hangs and measures nothing.
+    fn tab_widths(&mut self, style: &TextStyle) -> (f32, f32) {
         let stack = self.stack(style.family);
         let mut width = |s: &str| {
             let mut b = self.layout_cx.ranged_builder(&mut self.font_cx, s, 1.0, true);
@@ -696,7 +738,7 @@ impl TextEngine {
             TabSize::Spaces(n) => n * space,
             TabSize::Px(px) => px,
         };
-        want - space
+        (space, want)
     }
 
     /// What a look changes in shaping: font features, variations and width.

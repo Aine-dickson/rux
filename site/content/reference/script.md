@@ -1084,7 +1084,9 @@ A template is checked against the script it binds to.
   `start`, `end`, `caret`). A text field's `@input` hands over an
   `InputEvent`: `value`, and `kind`, the sort of edit, one of `"type"`,
   `"paste"`, `"cut"`, `"undo"`, `"redo"`, `"insert"`, `"drop"` or
-  `"autofill"`. A field's `@change`, `@focus` and `@blur` hand over
+  `"autofill"`, and `data`, the text the edit put in (empty for a deletion).
+  The `@input` of a key runs before the `@key` of the key after it, however
+  fast the keys come. A field's `@change`, `@focus` and `@blur` hand over
   `event.value`: a `float` from a number field bound with `r-model`, `any`
   from a checkbox, switch or slider, a `File` (or `File[]` with `multiple`)
   from a file input, and text from the others. An `<audio>` or `<video>`

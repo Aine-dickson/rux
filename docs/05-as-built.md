@@ -1056,10 +1056,10 @@ font (shorthand: `italic 600 1rem/1.5 Inter, sans-serif`; what is left out is
 letter-spacing, word-spacing, line-height
 white-space (normal|nowrap|pre|pre-wrap|pre-line)
 tab-size (a number of spaces, 8 by default as in CSS, or a
-                       length; how wide a tab kept by pre or pre-wrap is.
-                       Each tab is that wide, not to the next tab stop as in
-                       CSS, so columns of tabs line up only in a monospace
-                       font; inherited)
+                       length; the tab stops of a tab kept by pre or
+                       pre-wrap. A tab runs to the next multiple of that
+                       width from the start of the line, as in CSS, so
+                       columns of tabs line up in any font; inherited)
 resize (none|both|horizontal|vertical, and block and inline as
                        vertical and horizontal; on a scroller, as CSS has it
                        on a box whose overflow is not visible, which in Rux is

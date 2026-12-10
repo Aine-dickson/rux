@@ -44,9 +44,9 @@ fn a_transform_is_shaped() {
     assert_eq!(upper, te.measure("RUX", &style(None), None).0);
 }
 
-/// `tab-size`: a tab is as wide as that many spaces, 8 with none written as
-/// in CSS, or as the length given; and the text keeps its tab, so a caret's
-/// index is still the one it was.
+/// `tab-size`: a tab runs to the next multiple of that many spaces from the
+/// start of the line, 8 with none written as in CSS, or of the length given;
+/// and the text keeps its tab, so a caret's index is still the one it was.
 #[test]
 fn a_tab_is_tab_size_wide() {
     let mut te = TextEngine::new();
@@ -54,7 +54,20 @@ fn a_tab_is_tab_size_wide() {
     let four = TextLook { tab_size: Some(rux_layout::TabSize::Spaces(4.0)), ..Default::default() };
     let px = TextLook { tab_size: Some(rux_layout::TabSize::Px(40.0)), ..Default::default() };
     let near = |a: f32, b: f32| (a - b).abs() <= 2.0;
-    assert!(near(w(&mut te, "a\tb", Some(&four)), w(&mut te, "a    b", None)), "4 spaces");
-    assert!(near(w(&mut te, "a\tb", None), w(&mut te, "a        b", None)), "8 by default");
-    assert!(near(w(&mut te, "a\tb", Some(&px)), w(&mut te, "ab", None) + 40.0), "a length");
+    // A tab runs to the next stop, so what follows it stands at the same place
+    // whatever came before. Stops are in spaces of the font, which is not a
+    // letter's width.
+    let xx = w(&mut te, "xx", None);
+    let (s4, s8) = (w(&mut te, "x    x", None) - xx, w(&mut te, "x        x", None) - xx);
+    let b = w(&mut te, "b", None);
+    assert!(near(w(&mut te, "a\tb", Some(&four)), s4 + b), "to the stop at 4");
+    assert!(near(w(&mut te, "m\tb", Some(&four)), s4 + b), "a wider letter, the same stop");
+    assert!(near(w(&mut te, "ab\tb", Some(&four)), s8 + b), "past the first stop, the next");
+    assert!(near(w(&mut te, "a\tb", None), s8 + b), "8 by default");
+    assert!(near(w(&mut te, "x\tb", Some(&px)), 40.0 + b), "a length");
+    assert!(near(w(&mut te, "a\tb\tc", Some(&four)), s8 + w(&mut te, "c", None)), "two tabs");
+    // Past the first stop the next one is taken: a line longer than a tab is
+    // not stretched to the same width.
+    let long = w(&mut te, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", None);
+    assert!(w(&mut te, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\tb", Some(&four)) > long + b, "a tab after a long run still has width");
 }

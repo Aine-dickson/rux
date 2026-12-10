@@ -279,7 +279,7 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Reproduction:** a `<text>` with `font-family: monospace; white-space: pre; tab-size: 4` holding `a\tb` and `abc\tb`; the `b` should stand in the same column.
 - **Mava workaround:** none needed: the editor expands tabs to spaces in the rows it draws (a column map in Rust), so it does not depend on `tab-size`. Recorded because the behaviour differs from CSS and `el.caretAt` follows it.
 - **Suggested fix:** advance to the next multiple of `tab-size` cells from the start of the line (the CSS rule), or document the fixed width in the reference.
-- **Status:** open.
+- **Status:** fixed on `build/v0.10` (2026-12-10). A tab runs to the next multiple of `tab-size` from the start of the line, as in CSS: the text is laid out once to find where each tab stands, then again with each tab's own width (`rux-text`). Unit-tested for one and two tabs, a wider letter before the tab, a tab on a stop, and a length. Not driven in a window; a centred or right-aligned text counts stops from the text's own origin; `text-indent` is not counted.
 
 ## MS-028 A text field's `@input` carries the whole value, and a typed character can arrive after the next key
 
