@@ -9121,6 +9121,7 @@ impl App {
             &window,
             self.proxy.clone(),
         );
+        window_module::apply_pending_size(&window);
         #[cfg(windows)]
         if self.overlay_active() {
             caption::attach(&window);

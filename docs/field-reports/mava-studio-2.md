@@ -250,4 +250,47 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
   5. A text-input capture mode (IME, clipboard, key events, accessibility text) for a control that draws nothing itself.
   6. Optionally, a code-editor control built on these.
 - **Mava workaround:** none. The model (rope, fold map, decorations, Prismal diagnostics) would live in Mava's native crate.
+- **Status:** in progress on `build/v0.10` (2026-12-10, uncommitted). Owner's decision: no code-editor control (item 6 declined); items 1, 4 and 5 are met by what exists (visible-range `r-for` of absolutely placed `<text>` rows, `<path>` layers, and a transparent focused textarea for input: driven, keys and `@input` arrive); item 3 built as `clientWidth`/`clientHeight` on `@scroll` plus an initial and a resize `@scroll`; item 2 built as `el.indexAt`, `el.rectsOf`, `el.caretAt` on a `<text>` handle (characters, from the element's corner, wrapped rows and tabs included; read from the frame on screen, so not in `mounted`), driven on desktop, the web and the Android emulator. IME and paste through the hidden field not yet driven.
+
+## MS-025 `window.resizeTo` in `mounted` grows the window by the title row's height under `title-bar = "overlay"`
+
+- **Found:** 2026-12-10, Mava (keeping the main window's geometry, following MS-022), `build/v0.10` at `ce16de4`, Windows.
+- **Mava record:** L-032.
+- **Limit:** the app writes `window.size` to `settings` when it closes and calls `window.resizeTo(w, h)` with it in `mounted` of the first document. The window comes back `h` plus the height of the title row taller (30 logical px here), so each restart grows it by that amount. Cause read from the code, not confirmed by a test: a call in `mounted` is held in `PENDING` and applied in `window_module::attach` with `request_inner_size`, and `caption::attach` then grows the window by the caption height "so the app has the size it asked for, below the row", which adds the row on top of the size just requested. Width and position are right.
+- **Reproduction:** `[window] title-bar = "overlay"`; `mounted { window.resizeTo(1085, 659); }`; close the app after reading `window.size` into `settings`, start it again: `window.size.height` reads 689, and 719 on the next run.
+- **Mava workaround:** none (owner rule: no workaround for a Rux limit). The Studio's restore code is written and held on `feat/window-geometry`, not merged.
+- **Suggested fix:** make `size` and `resizeTo` mean the same height under the overlay: either the size requested before `caption::attach` is the size of the client area below the row afterwards, or the pending size is applied after `attach`. A test that `resizeTo(w, h)` in `mounted` leaves `window.size` equal to `{ width: w, height: h }` with and without the overlay.
+- **Status:** fixed on `build/v0.10` (2026-12-10, uncommitted until the commit that carries this line). The pending size is now applied (`window_module::apply_pending_size`) before `caption::attach`, which keeps the client area at the size it finds. Driven on Windows at 1.5x with `resizeTo(900, 500)` in `mounted`: the client area measured 1350 by 750 physical px with and without `title-bar = "overlay"`. No automated test: the size is the OS window's, so only a real window shows it.
+
+## MS-026 An app cannot ask which screens exist, so it cannot keep a restored window on one
+
+- **Found:** 2026-12-10, Mava (keeping the main window's geometry), `build/v0.10` at `ce16de4`.
+- **Mava record:** L-033.
+- **Limit:** `window.position` and `moveTo` take desktop coordinates, and the guide leaves the clamp to the app ("Rux does not clamp the corner to a screen: the app does"). The script has no value that lists the screens, their size, position or scale, or says which one the window is on. After a display is unplugged or the scale changes, a saved position may be off every screen.
+- **Mava workaround:** a conservative test only: the place is restored when the corner is not above the desktop and not more than the width of the window to the left of it, and below fixed upper bounds; otherwise the system places the window. This accepts a place on a screen that is gone and rejects a legitimate one on a monitor to the left or above the main one.
+- **Suggested fix:** `window.screens` (a list of `{ x, y, width, height, scale, primary }` in logical px) and `window.screen` for the one the window is on; or `[window] remember = true`, which Rux would clamp itself (the second suggestion of MS-022).
 - **Status:** open.
+
+## MS-027 `tab-size` is a fixed width per tab, not a tab stop as in CSS
+
+- **Found:** 2026-12-10, Mava (the code editor spike), `build/v0.10` at `ce16de4`, Windows.
+- **Mava record:** L-034.
+- **Limit:** in a `<text>` with `white-space: pre` and `tab-size: 4`, a tab is drawn as four cell widths wherever it stands. CSS advances to the next multiple of the tab size, so the column after a tab depends on how many characters came before it. Seen with lines `line 0<tab>let` and `line 10<tab>let`: `let` starts at column 10 and column 11, where CSS gives 8 and 8. A code editor that maps a character column to a place on screen with the cell width and the tab stops of every other editor is off by up to three cells on a line with a tab.
+- **Reproduction:** a `<text>` with `font-family: monospace; white-space: pre; tab-size: 4` holding `a\tb` and `abc\tb`; the `b` should stand in the same column.
+- **Mava workaround:** none needed: the editor expands tabs to spaces in the rows it draws (a column map in Rust), so it does not depend on `tab-size`. Recorded because the behaviour differs from CSS and `el.caretAt` follows it.
+- **Suggested fix:** advance to the next multiple of `tab-size` cells from the start of the line (the CSS rule), or document the fixed width in the reference.
+- **Status:** open.
+
+## MS-028 A text field's `@input` carries the whole value, and a typed character can arrive after the next key
+
+- **Found:** 2026-12-10, Mava (the code editor, input through a transparent focused field), `build/v0.10` at `ce16de4`, Windows.
+- **Mava record:** L-035.
+- **Limit:** the code editor takes typing from a focused `<input type="text">` bound with `r-model`, as the spike planned. Two things make that unreliable in a burst:
+  1. `@input` hands over `event.value`, the whole text of the field, not the characters just inserted. The handler clears the bound value, but the clear reaches the field a frame later, so a key typed in that frame arrives with the old text still in `event.value` (typing `HELLO` fast gave `HELLLO`: the second `L` event carried `LL`).
+  2. A typed character's `@input` can arrive after the `@key` of the key pressed next. `HELLO{ENTER}  world` typed with SendKeys put the Enter before the `O` (`HELL`, new line, `O  world`), because `@key` is delivered at key-down and `@input` a little later.
+  At human speed one key a few hundred milliseconds apart is correct; the faults appear when keys are a few milliseconds apart (SendKeys, key repeat, a fast typist, a paste followed at once by a key).
+- **Reproduction:** a focused text field with `r-model="v"`, `@key` logging and `@input` logging and clearing `v = ""`; send `HELLO{ENTER}` with a few ms between keys.
+- **Mava workaround:** none (owner decision 2026-12-10: wait for Rux). The editor inserts `event.value` and clears the field; a burst of keys can repeat or reorder characters.
+- **Suggested fix:** `InputEvent` gets `data`, the text the edit inserted (as the browser's `InputEvent.data`), and `@key` and `@input` of one key press are delivered in press order (key, then its input, before the next key).
+- **Status:** open.
+

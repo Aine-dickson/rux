@@ -586,12 +586,30 @@ fn read_maximized() -> Result<Any, Error> {
     MAXIMIZED.__read()
 }
 
+/// Apply a size asked for before the window existed. Called before the
+/// caption row is taken over (`title-bar = "overlay"`), which keeps the client
+/// area the size it finds: asking after it would add the row on top of the size.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn apply_pending_size(window: &std::sync::Arc<winit::window::Window>) {
+    PENDING.with(|p| {
+        if let Some((w, h)) = p.borrow_mut().0.take() {
+            let _ = window.request_inner_size(winit::dpi::LogicalSize::new(w, h));
+        }
+    });
+}
+
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "the web opens its one window elsewhere"))]
+pub(crate) fn apply_pending_size(_window: &std::sync::Arc<winit::window::Window>) {}
+
 /// A window the calls can act on, and the first value of its `maximized`.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn attach(window: &std::sync::Arc<winit::window::Window>) {
     let (size, position) = PENDING.with(|p| {
         let (size, position) = std::mem::take(&mut *p.borrow_mut());
         if let Some((w, h)) = size {
+            // Normally already applied by `apply_pending_size`; this covers
+            // a call that came after it.
             let _ = window.request_inner_size(winit::dpi::LogicalSize::new(w, h));
         }
         if let Some((x, y)) = position {
