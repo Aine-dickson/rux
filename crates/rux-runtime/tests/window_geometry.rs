@@ -25,3 +25,17 @@ fn a_document_reads_and_sets_the_windows_geometry() {
     let doc = Document::from_source(&src).expect("loads");
     assert_eq!(problems(&doc), "", "no complaint");
 }
+
+#[test]
+fn a_document_reads_the_screens() {
+    let src = source(
+        "<text>{{ window.screen?.width }} {{ window.screens?.length }}</text>",
+        "fn inside() {\n\
+           let screens = window.screens;\n\
+           let one = window.screen;\n\
+           if screens != none && one != none { let n = screens.length; let w = one.width; let p = one.primary; }\n\
+         }",
+    );
+    let doc = Document::from_source(&src).expect("loads");
+    assert_eq!(problems(&doc), "", "no complaint");
+}

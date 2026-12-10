@@ -1880,7 +1880,7 @@ so the buttons in a title row need no `no-drag`. Pressing a drag region moves
 the window (on Windows it snaps to an edge as a native title bar does), and a
 second press close to the first maximizes it, or restores it.
 
-**`window`** needs no `use`, and has six calls and three values:
+**`window`** needs no `use`, and has six calls and five values:
 
 | | |
 |---|---|
@@ -1893,13 +1893,15 @@ second press close to the first maximizes it, or restores it.
 | `window.position` | `{ x, y }`, the window's top left corner on the desktop in logical pixels; `none` before the window opens, and where the system does not say where a window is |
 | `window.resizeTo(width, height)` | sets the inside size, at least 1 by 1 |
 | `window.moveTo(x, y)` | moves the window's top left corner |
+| `window.screens` | the screens the system has, a list of `{ x, y, width, height, scale, primary }`. `x`, `y`, `width` and `height` are logical pixels at the window's own scale, so `x` and `y` are in the space `position` is in and the two compare directly; `scale` is the screen's own. The size is the whole screen: a taskbar is not taken out of it. `none` before the window opens. The web and Android have one screen, the page or the display, at `0, 0` |
+| `window.screen` | the entry of `screens` the window's middle is on (the one the system puts the window on when it is off all of them); `none` before the window opens |
 
 `size` and `position` are what an app keeps to reopen its window as it was
 left: write them to `settings` in `unmounted`, and in `mounted` of the first
 document read them back and call `resizeTo` and `moveTo`. A call made in
 `mounted` takes effect when the window appears, so the first frame is already
 that size. The app is responsible for keeping the corner on a screen that still
-exists: Rux does not clamp it. A value read from `size` and `position` is a
+exists: Rux does not clamp it, and `window.screens` says which ones there are. A value read from `size` and `position` is a
 logical pixel, so it survives a change of display scale.
 
 Closing is `close()`, from "Closing the app" above. The calls act at once.

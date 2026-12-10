@@ -9702,6 +9702,12 @@ impl ApplicationHandler<RuxEvent> for App {
             WindowEvent::Moved(_) => window_module::follow(id),
             WindowEvent::Resized(size) => {
                 window_module::follow(id);
+                // The one display of the web and Android, for `window.screens`.
+                #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+                if let Some(state) = self.state.as_ref() {
+                    let scale = state.window.scale_factor();
+                    window_module::set_display(size.width as f64 / scale, size.height as f64 / scale, scale);
+                }
                 if let Some(state) = self.state.as_ref() {
                     caption::set_metrics(&state.window, state.window.scale_factor());
                 }

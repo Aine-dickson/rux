@@ -96,6 +96,8 @@ pub(crate) fn install_window() {
     calls.insert("maximized".to_string(), Call::sync(|_args: Vec<Any>| read_maximized()));
     calls.insert("size".to_string(), Call::sync(|_args: Vec<Any>| read_geometry(false)));
     calls.insert("position".to_string(), Call::sync(|_args: Vec<Any>| read_geometry(true)));
+    calls.insert("screens".to_string(), Call::sync(|_args: Vec<Any>| read_screens(false)));
+    calls.insert("screen".to_string(), Call::sync(|_args: Vec<Any>| read_screens(true)));
     calls.insert("resizeTo".to_string(), Call::sync(|args| place(args, false)));
     calls.insert("moveTo".to_string(), Call::sync(|args| place(args, true)));
     calls.insert("open".to_string(), Call::sync(open));
@@ -133,6 +135,135 @@ fn read_geometry(position: bool) -> Result<Any, Error> {
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 fn read_geometry(_position: bool) -> Result<Any, Error> {
     Ok(Any::None)
+}
+
+/// One screen, in physical px on the desktop.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Screen {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+    pub primary: bool,
+}
+
+/// The index of the screen that holds the point, or `None` when it is off all
+/// of them. Edges: left and top are in, right and bottom are out.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn screen_at(screens: &[Screen], x: i32, y: i32) -> Option<usize> {
+    screens.iter().position(|s| {
+        x >= s.x && y >= s.y && i64::from(x) < i64::from(s.x) + i64::from(s.width) && i64::from(y) < i64::from(s.y) + i64::from(s.height)
+    })
+}
+
+/// Whether a window rectangle (physical px) shows at least `min` px both ways
+/// on some screen: what decides that a saved place is still a place a person
+/// can reach.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[allow(dead_code, reason = "used by `[window] remember`, the next commit")]
+pub(crate) fn reachable(screens: &[Screen], x: i32, y: i32, width: u32, height: u32, min: i32) -> bool {
+    screens.iter().any(|s| {
+        let left = i64::from(x.max(s.x));
+        let top = i64::from(y.max(s.y));
+        let right = (i64::from(x) + i64::from(width)).min(i64::from(s.x) + i64::from(s.width));
+        let bottom = (i64::from(y) + i64::from(height)).min(i64::from(s.y) + i64::from(s.height));
+        right - left >= i64::from(min) && bottom - top >= i64::from(min)
+    })
+}
+
+/// The screens the system has, in physical px.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn screens_of(window: &winit::window::Window) -> Vec<Screen> {
+    let primary = window.primary_monitor();
+    window
+        .available_monitors()
+        .map(|m| Screen {
+            x: m.position().x,
+            y: m.position().y,
+            width: m.size().width,
+            height: m.size().height,
+            scale: m.scale_factor(),
+            primary: primary.as_ref() == Some(&m),
+        })
+        .collect()
+}
+
+/// A screen as script holds it. Logical px at the window's own scale, so `x`
+/// and `y` are in the space `window.position` is in and the two compare
+/// directly; `scale` is the screen's own.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn screen_value(s: &Screen, window_scale: f64) -> Any {
+    let round = |n: f64| (n * 100.0).round() / 100.0;
+    let l = |n: f64| Any::Float(round(n / window_scale));
+    Any::Map(
+        [
+            ("x".to_string(), l(f64::from(s.x))),
+            ("y".to_string(), l(f64::from(s.y))),
+            ("width".to_string(), l(f64::from(s.width))),
+            ("height".to_string(), l(f64::from(s.height))),
+            ("scale".to_string(), Any::Float(round(s.scale))),
+            ("primary".to_string(), Any::Bool(s.primary)),
+        ]
+        .into_iter()
+        .collect(),
+    )
+}
+
+/// `screens`, or with `one` `screen`: the one the window's middle is on (the
+/// nearest to it when the window sits off every screen). `none` until the
+/// window exists.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn read_screens(one: bool) -> Result<Any, Error> {
+    let window = CURRENT
+        .with(|c| c.get())
+        .and_then(|id| WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&id).map(|o| o.window.clone()));
+    let Some(window) = window else { return Ok(Any::None) };
+    let screens = screens_of(&window);
+    let scale = window.scale_factor();
+    if !one {
+        return Ok(Any::Array(screens.iter().map(|s| screen_value(s, scale)).collect()));
+    }
+    let size = window.outer_size();
+    let at = window.outer_position().ok().and_then(|p| {
+        let (cx, cy) = (p.x + (size.width / 2) as i32, p.y + (size.height / 2) as i32);
+        screen_at(&screens, cx, cy)
+    });
+    let current = window.current_monitor().and_then(|m| screens.iter().position(|s| (s.x, s.y) == (m.position().x, m.position().y)));
+    Ok(at.or(current).map_or(Any::None, |i| screen_value(&screens[i], scale)))
+}
+
+/// The web and Android have one screen, the display or the page; the shell
+/// says how big in [`set_display`].
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+fn read_screens(one: bool) -> Result<Any, Error> {
+    let Some((w, h, scale)) = *DISPLAY.lock().unwrap_or_else(|e| e.into_inner()) else { return Ok(Any::None) };
+    let screen = Any::Map(
+        [
+            ("x".to_string(), Any::Float(0.0)),
+            ("y".to_string(), Any::Float(0.0)),
+            ("width".to_string(), Any::Float(w)),
+            ("height".to_string(), Any::Float(h)),
+            ("scale".to_string(), Any::Float(scale)),
+            ("primary".to_string(), Any::Bool(true)),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    Ok(if one { screen } else { Any::Array(vec![screen]) })
+}
+
+/// The display's size in logical px and its scale, on the web and Android.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+static DISPLAY: std::sync::Mutex<Option<(f64, f64, f64)>> = std::sync::Mutex::new(None);
+
+/// Tell `window.screens` how big the one display is.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+#[allow(dead_code, reason = "called from the shell's resize handling, which differs by target")]
+pub(crate) fn set_display(width: f64, height: f64, scale: f64) {
+    *DISPLAY.lock().unwrap_or_else(|e| e.into_inner()) = Some((width, height, scale));
+    GEOMETRY.set(true);
 }
 
 /// A number of logical px, finite, for `resizeTo` and `moveTo`.
@@ -737,5 +868,39 @@ mod tests {
         remote.handle.fail("no".into());
         assert!(!remote.handle.open.load(std::sync::atomic::Ordering::Acquire));
         assert_eq!(error_of(vec![Any::Resource(rux_runtime::native::Handle::from_arc(remote.handle.clone()))]).unwrap(), Any::Str("no".into()));
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[cfg(test)]
+mod screen_tests {
+    use super::{reachable, screen_at, Screen};
+
+    fn screen(x: i32, y: i32, w: u32, h: u32) -> Screen {
+        Screen { x, y, width: w, height: h, scale: 1.0, primary: x == 0 }
+    }
+
+    #[test]
+    fn a_point_is_on_the_screen_that_holds_it() {
+        let two = [screen(0, 0, 1920, 1080), screen(-1280, 0, 1280, 1024)];
+        assert_eq!(screen_at(&two, 10, 10), Some(0));
+        assert_eq!(screen_at(&two, -5, 500), Some(1));
+        assert_eq!(screen_at(&two, 1920, 10), None, "the right edge is out");
+        assert_eq!(screen_at(&two, 0, 1080), None, "the bottom edge is out");
+        assert_eq!(screen_at(&two, -1280, 0), Some(1), "the left edge is in");
+    }
+
+    #[test]
+    fn a_window_is_reachable_while_enough_of_it_shows() {
+        let one = [screen(0, 0, 1920, 1080)];
+        assert!(reachable(&one, 100, 100, 800, 600, 100));
+        assert!(reachable(&one, 1850, 100, 800, 600, 50), "70 px show");
+        assert!(!reachable(&one, 1850, 100, 800, 600, 100), "only 70 px show");
+        assert!(!reachable(&one, 2400, 100, 800, 600, 100), "off to the right");
+        assert!(!reachable(&one, 100, -700, 800, 600, 100), "above the desktop");
+        // A place on a monitor that is still there is kept, though it is left of the main one.
+        let two = [screen(0, 0, 1920, 1080), screen(-1280, 0, 1280, 1024)];
+        assert!(reachable(&two, -1200, 100, 800, 600, 100));
+        assert!(!reachable(&one, -1200, 100, 800, 600, 100), "the same place with the monitor gone");
     }
 }

@@ -575,6 +575,13 @@ pub fn window_interface() -> rux_native::Interface {
             // `record_with`, and it would lose its declared field order.
             Item { name: "size".into(), kind: ItemKind::Signal("any?".into()) },
             Item { name: "position".into(), kind: ItemKind::Signal("any?".into()) },
+            // The screens the system has: a list of `{ x, y, width, height,
+            // scale, primary }` in logical px, `x` and `y` in the space
+            // `position` is in; and `screen`, the one the window's middle is
+            // on. The web and Android have one. `none` until the window
+            // exists (Mava's MS-026).
+            Item { name: "screens".into(), kind: ItemKind::Signal("any?".into()) },
+            Item { name: "screen".into(), kind: ItemKind::Signal("any?".into()) },
             Item {
                 name: "resizeTo".into(),
                 kind: ItemKind::Fn(Sig {
