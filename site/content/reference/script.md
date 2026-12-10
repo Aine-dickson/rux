@@ -3182,8 +3182,8 @@ state, and the next build produces the tree it would have produced anyway.
 | `el.play()`, `el.pause()` | Starts or pauses an `<audio>` or `<video>` |
 
 **Where a text's characters are** is read, not acted on, from the frame on
-screen, as `el.x` is (so it is `none` before the first frame and for a hidden
-element). It is how an editor drawn from absolutely placed `<text>` rows puts a
+screen, as `el.x` is (so before the first frame and for a hidden element they
+read `0`, `[]` and a caret at `0, 0`, and not `none`). It is how an editor drawn from absolutely placed `<text>` rows puts a
 caret, a selection and a squiggle on the right characters, and how a tap
 becomes a position in the line:
 

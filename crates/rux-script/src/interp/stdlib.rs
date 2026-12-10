@@ -230,9 +230,15 @@ fn scroll_to(path: Vec<usize>, argv: &[V]) -> R<Option<V>> {
 #[inline(never)]
 fn text_geometry(el: &ElementHandle, name: &str, argv: &[V]) -> R<Option<V>> {
     let Some(probe) = &el.facts.text else {
-        // Nothing laid out yet, or hidden: no answer, as a missing box is.
+        // Nothing laid out (`rux check` has no frame) or hidden: zeros of the
+        // right shape, so `caretAt(i).x` is a number there and not a failure.
         if el.facts.bounds.is_none() {
-            return Ok(Some(V::None));
+            let zero = |pairs: &[&str]| V::Map(Rc::new(pairs.iter().map(|k| ((*k).into(), V::Float(0.0))).collect()));
+            return Ok(Some(match name {
+                "indexAt" => V::Int(0),
+                "rectsOf" => V::array(Vec::new()),
+                _ => zero(&["x", "y", "height"]),
+            }));
         }
         return fail(format!("{name} reads a text, and this {} has none of its own", el.facts.tag));
     };
