@@ -180,8 +180,8 @@ pub(crate) mod store {
         *DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
     }
 
-    /// Read only by Windows' [`data_dir`](super::data_dir).
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// Read by [`data_dir`](super::data_dir).
+    #[cfg_attr(any(target_os = "android", target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn file_path() -> Option<PathBuf> {
         file()
     }
@@ -308,7 +308,7 @@ pub(crate) fn image_cache_dir() -> Option<std::path::PathBuf> {
 
 /// The app's own data folder, where `settings.json` lives and `secrets.json`
 /// goes beside it.
-#[cfg(windows)]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn data_dir() -> Option<std::path::PathBuf> {
     store::file_path().and_then(|f| f.parent().map(std::path::Path::to_path_buf))
 }

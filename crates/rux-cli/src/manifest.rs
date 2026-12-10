@@ -262,6 +262,10 @@ pub struct Window {
     /// `title-bar = "overlay"`: the system's frame and buttons stay and the
     /// app's content extends into the title row beside them.
     pub title_overlay: bool,
+    /// `remember = true`: the shell keeps the window's size, place and
+    /// maximized state when it closes and puts the window back as it was at
+    /// the next start, kept on a screen that is still there.
+    pub remember: bool,
 }
 
 /// The launcher icon, as two layers.
@@ -585,6 +589,7 @@ impl Manifest {
             maximized: self.window.maximized,
             frameless: self.window.frameless,
             title_overlay: self.window.title_overlay,
+            remember: self.window.remember,
         }
     }
 
@@ -901,8 +906,8 @@ fn check_notification_tables(
 }
 
 fn read_window(table: &toml::Table) -> Result<Window, String> {
-    const KEYS: [&str; 7] =
-        ["width", "height", "min-width", "min-height", "maximized", "decorations", "title-bar"];
+    const KEYS: [&str; 8] =
+        ["width", "height", "min-width", "min-height", "maximized", "decorations", "title-bar", "remember"];
     for key in table.keys() {
         if KEYS.contains(&key.as_str()) {
             continue;
@@ -953,6 +958,11 @@ fn read_window(table: &toml::Table) -> Result<Window, String> {
             Some(toml::Value::String(s)) if s == "system" => false,
             Some(toml::Value::String(s)) if s == "overlay" => true,
             Some(_) => return Err("[window] `title-bar` must be \"system\" or \"overlay\"".into()),
+        },
+        remember: match table.get("remember") {
+            None => false,
+            Some(toml::Value::Boolean(b)) => *b,
+            Some(_) => return Err("[window] `remember` must be true or false".into()),
         },
     };
     if window.title_overlay && window.frameless {
@@ -1247,6 +1257,17 @@ entry = "Cargo.toml"
         let settings = parse(&text).unwrap().window_settings();
         assert_eq!(settings.title.as_deref(), Some("Task List"));
         assert!(!settings.frameless);
+    }
+
+    /// `remember = true` asks the shell to keep the window across runs (Mava's MS-026).
+    #[test]
+    fn remember_is_a_flag_the_shell_gets() {
+        let on = format!("{MINIMAL}\n[window]\nremember = true\n");
+        let manifest = parse(&on).unwrap();
+        assert!(manifest.window.remember && manifest.window_settings().remember);
+        assert!(!parse(MINIMAL).unwrap().window.remember);
+        let bad = format!("{MINIMAL}\n[window]\nremember = \"yes\"\n");
+        assert!(parse(&bad).unwrap_err().contains("remember"));
     }
 
     /// `decorations = false` is a window with no frame (Mava Studio's MS-012).

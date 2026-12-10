@@ -926,7 +926,7 @@ fn window_settings(manifest: &Manifest) -> String {
     format!(
         "rux_shell::WindowSettings {{ title: Some({}.into()), width: {:?}, height: {:?}, \
          min_width: {:?}, min_height: {:?}, maximized: {}, frameless: {}, \
-         title_overlay: {} }}",
+         title_overlay: {}, remember: {} }}",
         literal(&manifest.name),
         w.width,
         w.height,
@@ -935,6 +935,7 @@ fn window_settings(manifest: &Manifest) -> String {
         w.maximized,
         w.frameless,
         w.title_overlay,
+        w.remember,
     )
 }
 

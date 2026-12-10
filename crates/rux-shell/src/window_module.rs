@@ -45,6 +45,35 @@ struct Open {
     /// system says where the window is.
     size: (f64, f64),
     position: Option<(f64, f64)>,
+    /// How the window last stood when it was neither maximized, minimized nor
+    /// fullscreen: what `[window] remember` keeps, since a maximized window
+    /// is put back to its own size and place first.
+    normal: Option<crate::window_memory::Saved>,
+}
+
+/// How `window` stands now, if it is in its ordinary state: not maximized,
+/// minimized or fullscreen, which report a place that is not the window's own.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn normal_of(window: &winit::window::Window) -> Option<crate::window_memory::Saved> {
+    if window.is_maximized() || window.is_minimized() == Some(true) || window.fullscreen().is_some() {
+        return None;
+    }
+    let p = window.outer_position().ok()?;
+    let ((width, height), _) = geometry(window);
+    Some(crate::window_memory::Saved { x: p.x, y: p.y, width, height, maximized: false })
+}
+
+/// What `[window] remember` keeps of window `id`: its last ordinary place and
+/// size, and whether it is maximized now. A window that has been maximized
+/// since it opened never showed an ordinary place, so there is none to give:
+/// the caller keeps the one it had, and only the maximized state is new.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn remembered(id: WindowId) -> Option<(Option<crate::window_memory::Saved>, bool)> {
+    let guard = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    let open = guard.as_ref()?.get(&id)?;
+    let maximized = open.window.is_maximized();
+    let base = open.normal.or_else(|| normal_of(&open.window));
+    Some((base.map(|b| crate::window_memory::Saved { maximized, ..b }), maximized))
 }
 
 /// `window`'s geometry in logical px.
@@ -162,7 +191,6 @@ pub(crate) fn screen_at(screens: &[Screen], x: i32, y: i32) -> Option<usize> {
 /// on some screen: what decides that a saved place is still a place a person
 /// can reach.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-#[allow(dead_code, reason = "used by `[window] remember`, the next commit")]
 pub(crate) fn reachable(screens: &[Screen], x: i32, y: i32, width: u32, height: u32, min: i32) -> bool {
     screens.iter().any(|s| {
         let left = i64::from(x.max(s.x));
@@ -176,9 +204,16 @@ pub(crate) fn reachable(screens: &[Screen], x: i32, y: i32, width: u32, height: 
 /// The screens the system has, in physical px.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn screens_of(window: &winit::window::Window) -> Vec<Screen> {
-    let primary = window.primary_monitor();
-    window
-        .available_monitors()
+    screens_from(window.available_monitors(), window.primary_monitor())
+}
+
+/// The same from any list of monitors, the event loop's before a window exists.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn screens_from(
+    monitors: impl Iterator<Item = winit::monitor::MonitorHandle>,
+    primary: Option<winit::monitor::MonitorHandle>,
+) -> Vec<Screen> {
+    monitors
         .map(|m| Screen {
             x: m.position().x,
             y: m.position().y,
@@ -267,6 +302,7 @@ pub(crate) fn set_display(width: f64, height: f64, scale: f64) {
 }
 
 /// A number of logical px, finite, for `resizeTo` and `moveTo`.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn px(args: &[Any], at: usize, name: &str) -> Result<f64, Error> {
     let n = match args.get(at) {
         Some(Any::Int(i)) => *i as f64,
@@ -750,7 +786,7 @@ pub(crate) fn attach(window: &std::sync::Arc<winit::window::Window>) {
     });
     WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(
         window.id(),
-        Open { window: window.clone(), maximized: window.is_maximized(), size, position },
+        Open { window: window.clone(), maximized: window.is_maximized(), size, position, normal: normal_of(window) },
     );
     GEOMETRY.set(true);
     // Every document looks again: this window's value is new.
@@ -780,6 +816,9 @@ pub(crate) fn follow(id: WindowId) {
                 let (size, position) = geometry(&open.window);
                 geometry_moved = (open.size, open.position) != (size, position);
                 (open.size, open.position) = (size, position);
+                if let Some(n) = normal_of(&open.window) {
+                    open.normal = Some(n);
+                }
                 let now = open.window.is_maximized();
                 let moved = open.maximized != now;
                 open.maximized = now;

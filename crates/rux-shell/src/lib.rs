@@ -56,6 +56,8 @@ mod dnd;
 mod dnd_session;
 mod two_finger;
 mod slides;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod window_memory;
 mod window_module;
 
 pub use notifications::{set_background, set_channels};
@@ -9070,7 +9072,7 @@ impl App {
         // manifest, since it was asked for on this run; everything else at the
         // manifest's size, or the size this shell has always used.
         let settings = &self.window_settings;
-        let (open_w, open_h, shrunk) = match self.preview {
+        let (mut open_w, mut open_h, mut shrunk) = match self.preview {
             Some(profile) => {
                 let (w, h) = Self::preview_size(event_loop, profile);
                 (w, h, false)
@@ -9081,6 +9083,24 @@ impl App {
                 (w, h, w < want.0 || h < want.1)
             }
         };
+        // `[window] remember`: the window as the last run left it, on the
+        // screens there are now (Mava's MS-026).
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        let restore = (settings.remember && self.preview.is_none())
+            .then(window_memory::load)
+            .flatten()
+            .map(|saved| {
+                let screens = window_module::screens_from(event_loop.available_monitors(), event_loop.primary_monitor());
+                window_memory::plan(&saved, &screens)
+            });
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        if let Some(r) = &restore {
+            let (w, h) = Self::fit_to_monitor(event_loop, r.width, r.height);
+            (open_w, open_h) = (w, h);
+            // No place to keep: the system places it, unless it was cut down
+            // to fit and must be centred as any such window is.
+            shrunk = r.position.is_none() && (w < r.width || h < r.height);
+        }
         let mut attributes = Window::default_attributes()
             .with_title(title)
             .with_visible(false)
@@ -9097,7 +9117,15 @@ impl App {
                     settings.min_height.unwrap_or(0.0),
                 ));
             }
-            attributes = attributes.with_maximized(settings.maximized).with_decorations(!settings.frameless);
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            let maximized = restore.as_ref().map_or(settings.maximized, |r| r.maximized);
+            #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+            let maximized = settings.maximized;
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            if let Some((x, y)) = restore.as_ref().and_then(|r| r.position) {
+                attributes = attributes.with_position(winit::dpi::PhysicalPosition::new(x, y));
+            }
+            attributes = attributes.with_maximized(maximized).with_decorations(!settings.frameless);
             // The real traffic lights stay, over the app's content.
             #[cfg(target_os = "macos")]
             if settings.title_overlay && !settings.frameless {
@@ -10813,6 +10841,18 @@ impl Shell {
             }
         }
         let id = self.main;
+        // `[window] remember`: the window as it stands, before it goes.
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        if self.main_app().is_some_and(|a| a.window_settings.remember) {
+            if let Some((saved, maximized)) = id.and_then(window_module::remembered) {
+                // Never seen unmaximized this run: keep the place and size the
+                // last run left, and say only that it is maximized now.
+                let saved = saved.or_else(|| window_memory::load().map(|s| window_memory::Saved { maximized, ..s }));
+                if let Some(saved) = saved {
+                    window_memory::save(&saved);
+                }
+            }
+        }
         if let Some(app) = self.main_app() {
             window_module::as_window(id, || app.document.shut_down());
         }
@@ -13172,6 +13212,9 @@ pub struct WindowSettings {
     /// extends into the title row beside the window buttons (Windows and macOS;
     /// elsewhere the normal title bar stays).
     pub title_overlay: bool,
+    /// `remember = true`: keep the main window's size, place and maximized
+    /// state across runs, on a screen that is still there. Desktop only.
+    pub remember: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

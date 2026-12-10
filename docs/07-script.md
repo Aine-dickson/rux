@@ -1934,6 +1934,15 @@ and lets the app's content sit beside the window buttons, as VS Code's does:
 title-bar = "overlay"   # "system", the default, is the ordinary title bar
 ```
 
+**`remember = true` keeps the window for the app.**
+
+```toml
+[window]
+remember = true
+```
+
+When the app closes, the main window's size, place and whether it was maximized are kept (a maximized window keeps the size and place it had before, so restoring it afterwards gives that window back). At the next start the window opens that way, and a saved value wins over `width`, `height` and `maximized`. A place is used only while at least 100 physical pixels of the window would show on a screen that is there now; after a monitor is unplugged or the resolution drops, the size is kept and the system places the window. It needs no script, and it covers the main window only, not the windows the app opens. The file is `window.json` in the app's data folder, beside `settings.json`, and is Rux's: an app that wants more (a different clamp, a place per document) uses `window.size`, `window.position` and `window.screens` itself. Desktop only; Android and the web ignore it.
+
 The page then starts at the top of the window, under where the title bar was,
 and the app draws its own row there. `env(titlebar-area-x)`, `-y`, `-width` and
 `-height` give the part of the row the window buttons leave free, so the row
