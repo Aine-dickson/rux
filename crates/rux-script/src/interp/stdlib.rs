@@ -36,7 +36,7 @@ pub const METHODS: &[&str] = &[
     "toUpperCase", "toLowerCase", "startsWith", "endsWith", "repeat", "charAt", "substring", "split", "replace",
     "trunc", "floor", "ceil", "round", "toFloat",
     "keys", "values", "unwrap", "focus", "scrollIntoView", "scrollBy", "scrollTo", "tap", "play", "pause",
-    "setSelectionRange", "insertText", "clearHistory", "call", "set",
+    "setSelectionRange", "insertText", "clearHistory", "call", "set", "indexAt", "rectsOf", "caretAt",
     "concat", "flat", "flatMap", "findLast", "findLastIndex", "lastIndexOf", "at", "fill", "toReversed", "toSorted",
     "unshift", "replaceAll", "padStart", "padEnd", "trimStart", "trimEnd", "toFixed",
 ];
@@ -222,6 +222,52 @@ fn scroll_to(path: Vec<usize>, argv: &[V]) -> R<Option<V>> {
     }
     crate::ELEMENT_ACTIONS.with(|a| a.borrow_mut().push(ElementAction::ScrollTo(path, x, y, smooth)));
     Ok(Some(V::None))
+}
+
+/// `el.indexAt(x, y)`, `el.rectsOf(start, end)` and `el.caretAt(index)`: where
+/// the characters of a laid-out text are. A function of its own, not inlined,
+/// for the reason above.
+#[inline(never)]
+fn text_geometry(el: &ElementHandle, name: &str, argv: &[V]) -> R<Option<V>> {
+    let Some(probe) = &el.facts.text else {
+        // Nothing laid out yet, or hidden: no answer, as a missing box is.
+        if el.facts.bounds.is_none() {
+            return Ok(Some(V::None));
+        }
+        return fail(format!("{name} reads a text, and this {} has none of its own", el.facts.tag));
+    };
+    let px = |v: &V| match v {
+        V::Int(i) => Some(*i as f32),
+        V::Float(f) if f.is_finite() => Some(*f as f32),
+        _ => None,
+    };
+    let at = |v: &V| v.whole().map(|n| n.max(0) as usize);
+    let map = |pairs: &[(&str, f32)]| {
+        V::Map(Rc::new(pairs.iter().map(|(k, n)| ((*k).into(), V::Float(f64::from(*n)))).collect()))
+    };
+    let g = &probe.0;
+    Ok(Some(match name {
+        "indexAt" => match (px(&argv[0]), px(&argv[1])) {
+            (Some(x), Some(y)) => V::Int(g.index_at(x, y) as i64),
+            _ => return fail("indexAt takes two numbers: `el.indexAt(x, y)`, from the element's top-left corner"),
+        },
+        "rectsOf" => match (at(&argv[0]), at(&argv[1])) {
+            (Some(start), Some(end)) => V::array(
+                g.rects_of(start.min(end), start.max(end))
+                    .into_iter()
+                    .map(|(x, y, width, height)| map(&[("x", x), ("y", y), ("width", width), ("height", height)]))
+                    .collect(),
+            ),
+            _ => return fail("rectsOf takes two whole numbers: `el.rectsOf(start, end)`"),
+        },
+        _ => match at(&argv[0]) {
+            Some(i) => {
+                let (x, y, height) = g.caret_at(i);
+                map(&[("x", x), ("y", y), ("height", height)])
+            }
+            None => return fail("caretAt takes a whole number: `el.caretAt(index)`"),
+        },
+    }))
 }
 
 /// A whole-number answer where the type says `int`: an `int` in stays one.
@@ -1171,6 +1217,7 @@ impl Interp {
                     // overflowed on (watchlist #41).
                     ("scrollBy", 2) => return scroll_by(path, argv),
                     ("scrollTo", 2) | ("scrollTo", 3) => return scroll_to(path, argv),
+                    ("indexAt", 2) | ("rectsOf", 2) | ("caretAt", 1) => return text_geometry(el, name, argv),
                     ("tap", 0) => ElementAction::Tap(path),
                     ("play", 0) => ElementAction::Play(path),
                     ("pause", 0) => ElementAction::Pause(path),

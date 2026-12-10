@@ -2031,7 +2031,32 @@ fn load_document(path: &PathBuf) -> Document {
 /// What every window of the app shares, behind one handle each. The event
 /// loop is one thread and no borrow is held across an event, so a `RefCell`
 /// is all the sharing needs.
-type Shared<T> = Rc<RefCell<T>>;
+pub type Shared<T> = Rc<RefCell<T>>;
+
+/// The shell's text engine, which handlers can also ask where the characters
+/// of a text are (`el.indexAt`, `el.rectsOf`, `el.caretAt`).
+#[doc(hidden)]
+pub fn new_text_engine() -> Shared<rux_text::TextEngine> {
+    let engine = Rc::new(RefCell::new(rux_text::TextEngine::new()));
+    rux_runtime::install_text_shaper(Rc::new(RefCell::new(AskEngine(Rc::clone(&engine)))));
+    engine
+}
+
+struct AskEngine(Shared<rux_text::TextEngine>);
+
+impl rux_runtime::TextShaper for AskEngine {
+    fn index_at(&mut self, t: &rux_layout::TextContent, width: f32, x: f32, y: f32) -> usize {
+        self.0.borrow_mut().index_at_point(&t.text, &rux_paint::text_style(t), Some(width), x, y)
+    }
+
+    fn rects_of(&mut self, t: &rux_layout::TextContent, width: f32, start: usize, end: usize) -> Vec<(f32, f32, f32, f32)> {
+        self.0.borrow_mut().selection_rects(&t.text, &rux_paint::text_style(t), Some(width), start, end)
+    }
+
+    fn caret_at(&mut self, t: &rux_layout::TextContent, width: f32, index: usize) -> (f32, f32, f32) {
+        self.0.borrow_mut().caret_geometry(&t.text, &rux_paint::text_style(t), Some(width), index)
+    }
+}
 
 /// Per-window render state.
 struct RenderState {
@@ -2567,7 +2592,7 @@ impl App {
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             fetched: false,
             document,
-            text: Rc::new(RefCell::new(rux_text::TextEngine::new())),
+            text: new_text_engine(),
             images: Rc::new(RefCell::new(rux_paint::ImageCache::new())),
             hits: Vec::new(),
             focuses: Vec::new(),

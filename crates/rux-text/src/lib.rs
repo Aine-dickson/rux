@@ -1091,6 +1091,19 @@ impl TextEngine {
     ) -> usize {
         let layout = self.build(text, style, max_width);
         let off = shift(text, style);
+        // `y` is in the lines as drawn (leading trimmed), which parley's own
+        // pitch drifts from with every line: find the row it falls in by ours
+        // and ask parley for the middle of that row.
+        let lines = Self::lines(&layout, text, style);
+        let row = lines.iter().position(|l| y < l.top + l.height).unwrap_or(lines.len().saturating_sub(1));
+        let y = if y < 0.0 && !lines.is_empty() { 0.0 } else { y };
+        let y = match layout.lines().nth(row) {
+            Some(line) if lines.len() > 1 => {
+                let m = line.metrics();
+                (m.block_min_coord + m.block_max_coord) / 2.0
+            }
+            _ => y,
+        };
         Cursor::from_point(&layout, x, y).index().saturating_sub(off).min(text.len())
     }
 

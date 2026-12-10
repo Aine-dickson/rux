@@ -437,7 +437,7 @@ pub(crate) fn part_records(
         walk.access_seq.push(seq);
         out.access.push(AccessNode { x: bx, y: by, width: bw, height: bh, access: std::sync::Arc::new(part.access.clone()), model: None });
     }
-    out.metrics.push(NodeMetrics { path: part.path.as_slice().into(), x: bx, y: by, width: bw, height: bh, scroll });
+    out.metrics.push(NodeMetrics { path: part.path.as_slice().into(), x: bx, y: by, width: bw, height: bh, scroll, text: None });
 }
 
 /// The smallest rectangle around all of them, `None` for none.

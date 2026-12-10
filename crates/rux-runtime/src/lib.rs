@@ -36,6 +36,8 @@ mod source;
 pub mod tailwind;
 pub mod window_open;
 mod remote_graft;
+mod text_probe;
+pub use text_probe::{install_text_shaper, TextShaper};
 mod remote_view;
 pub use remote_view::{RemoteFetch, MAX_LIVE as MAX_REMOTE_VIEWS};
 pub use source::{reset_source, set_source, FsSource, MemorySource, Source};
@@ -5790,6 +5792,10 @@ impl Document {
                                     && (b.height - e.height).abs() < 0.5
                             })
                         }).map(|(_, f)| *f),
+                        text: by_path
+                            .get(&m.path[..])
+                            .and_then(|e| e.text.clone())
+                            .map(|t| rux_script::TextProbe(std::rc::Rc::new(text_probe::LaidText(t)))),
                         path: m.path,
                         tag: m.tag,
                         id: m.id,

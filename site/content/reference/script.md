@@ -3152,8 +3152,12 @@ sees the old one.
 **`@scroll` and `@scrollend` hear a scroller.** `@scroll` runs at most once a
 frame while the offset moves, from a wheel, a drag, a fling, a snap glide or
 `scrollTo`; `@scrollend` runs once, after it has been still for 100 ms with
-nothing coasting or gliding. The handler's `event` is a `ScrollEvent`:
-`scrollLeft`, `scrollTop`, `maxLeft` and `maxTop`.
+nothing coasting or gliding. `@scroll` also runs once when the scroller first
+appears (with whatever offset it already has) and again whenever its box changes
+size, without a `@scrollend` after either, so a handler can work out which rows
+are in view without asking for the size. The handler's `event` is a
+`ScrollEvent`: `scrollLeft`, `scrollTop`, `maxLeft`, `maxTop`, and the box's
+`clientWidth` and `clientHeight`.
 
 ```rux
 <view class="row" @scroll="dot = round(event.scrollLeft / 220)">...</view>
@@ -3176,6 +3180,25 @@ state, and the next build produces the tree it would have produced anyway.
 | `el.insertText(text)` | Replaces a text field's selection with `text` as typing would: one undo step, `@input` after it, the caret after the text |
 | `el.clearHistory()` | Forgets a text field's undo and redo; its text and focus stay as they are |
 | `el.play()`, `el.pause()` | Starts or pauses an `<audio>` or `<video>` |
+
+**Where a text's characters are** is read, not acted on, from the frame on
+screen, as `el.x` is (so it is `none` before the first frame and for a hidden
+element). It is how an editor drawn from absolutely placed `<text>` rows puts a
+caret, a selection and a squiggle on the right characters, and how a tap
+becomes a position in the line:
+
+| Call | Answers |
+|---|---|
+| `el.indexAt(x, y)` | The character boundary nearest the point `x`, `y`, measured from the element's top-left corner: a point past the end of a row gives the row's end, one past the last row the last row's, one before the start `0` |
+| `el.rectsOf(start, end)` | `[{ x, y, width, height }]` covering characters `start` to `end`, one rect for each row they touch (wrapped rows included), from the element's top-left corner |
+| `el.caretAt(index)` | `{ x, y, height }`: where a caret before character `index` stands |
+
+Indexes count characters, as strings and `el.selection` do. The numbers follow
+the text as drawn, so a tab, a wide character, a ligature or a proportional font
+is measured, not guessed from a character width. They also measure text: put it
+in a `<text>` and read `rectsOf(0, n)`. A text aligned `center` or `right` is
+measured as if left-aligned; an element with no text of its own (a `<view>`)
+fails with a message saying so.
 
 **A text field's selection** is `el.selection`, `{ start, end, caret }` in
 characters, as strings index, the caret at one end of it. It is where the

@@ -4544,6 +4544,21 @@ pub struct NodeMetrics {
     /// rather than guessed later from where the box landed, which picked the
     /// wrong scroller for a box scrolled out under another one.
     pub scroll: Option<usize>,
+    /// What a `<text>` shows and where its glyphs sit in the box, for a script
+    /// asking which character is under a point (`el.indexAt`). `None` for
+    /// every other node.
+    pub text: Option<std::sync::Arc<MetricText>>,
+}
+
+/// A text node's content as it was laid out: the text and its style, the
+/// offset of its content box from the node's border box, and the width it
+/// wraps to.
+#[derive(Debug, PartialEq)]
+pub struct MetricText {
+    pub content: TextContent,
+    pub dx: f32,
+    pub dy: f32,
+    pub width: f32,
 }
 
 /// A node's content box, as an offset from its border-box origin plus a size.
@@ -7930,6 +7945,7 @@ fn node_records(
                 width: layout.size.width,
                 height: layout.size.height,
                 scroll: inside_scroll,
+                text: None,
             });
         }
         return;
@@ -7981,6 +7997,13 @@ fn node_records(
     // Emitted after the `hidden` check above, so an `r-show="false"` subtree has
     // no metrics at all rather than metrics nobody can see.
     if let Some((_, path)) = at.path.map(|i| &b.paths[i as usize]) {
+        let text = b.paints_at(*at).iter().find_map(|(_, kind)| match kind {
+            PaintKind::Text(tc) | PaintKind::TextFill(_, tc) => {
+                let (cx, cy, cw, _) = content_box(layout);
+                Some(std::sync::Arc::new(MetricText { content: tc.clone(), dx: cx, dy: cy, width: cw }))
+            }
+            _ => None,
+        });
         out.metrics.push(NodeMetrics {
             path: path.clone(),
             x,
@@ -7988,6 +8011,7 @@ fn node_records(
             width: layout.size.width,
             height: layout.size.height,
             scroll: inside_scroll,
+            text,
         });
     }
     let (fw, fh) = (layout.size.width, layout.size.height);

@@ -165,6 +165,37 @@ pub struct ElementFacts {
     /// How far this box is scrolled, when it is a scroller. `None` for any
     /// other box, which reads as not scrolled.
     pub scroll: Option<ScrollFacts>,
+    /// Where the characters of this text lie, when it is a text the last frame
+    /// laid out: what `indexAt`, `rectsOf` and `caretAt` ask.
+    pub text: Option<TextProbe>,
+}
+
+/// What a laid-out text answers about its own characters. Positions are in
+/// pixels from the element's top-left corner, indexes in characters.
+pub trait TextGeometry {
+    /// The character boundary nearest a point.
+    fn index_at(&self, x: f32, y: f32) -> usize;
+    /// The rectangles `(x, y, width, height)` covering the characters
+    /// `start..end`, one for each line they touch.
+    fn rects_of(&self, start: usize, end: usize) -> Vec<(f32, f32, f32, f32)>;
+    /// The caret before character `index`: `(x, y, height)`.
+    fn caret_at(&self, index: usize) -> (f32, f32, f32);
+}
+
+/// A [`TextGeometry`] an [`ElementFacts`] carries. Equal only to itself.
+#[derive(Clone)]
+pub struct TextProbe(pub std::rc::Rc<dyn TextGeometry>);
+
+impl std::fmt::Debug for TextProbe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TextProbe")
+    }
+}
+
+impl PartialEq for TextProbe {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// A scroller's state as the last frame left it: where it is scrolled to, how
@@ -4223,6 +4254,7 @@ mod tests {
                     bounds: Some(ElementBox { x: 4.0, y: 8.0, width: 120.0, height: 40.0 }),
                     selection: None,
                     scroll: None,
+                    text: None,
                 },
                 ElementFacts {
                     path: vec![0, 1],
@@ -4233,6 +4265,7 @@ mod tests {
                     bounds: None,
                     selection: None,
                     scroll: None,
+                    text: None,
                 },
             ]),
             "!" => None, // stands for a selector that does not parse
