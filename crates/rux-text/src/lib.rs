@@ -710,7 +710,10 @@ impl TextEngine {
                 layout.set_text_indent(amount, options);
             }
         }
-        layout.break_all_lines(max_width);
+        // A text that never wraps is given no width to break at. Parley's
+        // no-wrap mode alone still broke after leading spaces when the width
+        // was 0, as an absolute box with no width of its own gives (Mava MS-029).
+        layout.break_all_lines(if style.nowrap { None } else { max_width });
         (layout, tabs)
     }
 
@@ -1817,5 +1820,25 @@ mod stack_tests {
         assert_eq!(stack(Some("  "), tail).as_deref(), Some("sans-serif, \"Segoe UI Symbol\""));
         assert_eq!(stack(Some("Inter"), "").as_deref(), Some("Inter"));
         assert_eq!(stack(None, ""), None);
+    }
+}
+
+#[cfg(test)]
+mod pre_tests {
+    use super::{TextEngine, TextStyle, Wrap};
+
+    /// A text that never wraps is one line at any width, leading spaces or not
+    /// (Mava MS-029).
+    #[test]
+    fn a_text_that_never_wraps_is_one_line_with_leading_spaces() {
+        let mut te = TextEngine::new();
+        let style = TextStyle { nowrap: true, ..TextStyle::new(16.0, 400, Wrap::Normal) };
+        let (_, one) = te.measure("param {", &style, None);
+        for w in [None, Some(0.0), Some(1.0), Some(8.0), Some(40.0)] {
+            for text in ["  param {", "param {", "    "] {
+                let (_, h) = te.measure(text, &style, w);
+                assert!((h - one).abs() < 0.5, "{text:?} at {w:?}: {h} vs {one}");
+            }
+        }
     }
 }

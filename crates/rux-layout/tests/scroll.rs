@@ -315,3 +315,41 @@ fn an_axis_that_only_clips_has_no_range() {
     let down = layout_scrolled(&screen(scroller(Some(Overflow::Clip))), 400.0, 600.0, &[], &mut measure);
     assert_eq!((down.scrolls[0].max.x, down.scrolls[0].max.y), (0.0, 300.0), "sideways is clipped, not scrolled");
 }
+
+/// A tap's place is measured from the element, not from the part of it the
+/// scroller shows (Mava MS-030). One 3000px element in a 200px scroller, with
+/// a `@tap`, scrolled 1000px: the hit region is cut to the 200px that can be
+/// pointed at, but `frame` is still the whole element, so a tap 50px below the
+/// scroller's top is 1050px down the element.
+#[test]
+fn a_hit_in_a_scrolled_element_is_measured_from_the_element() {
+    let mut tall = Node::new(Style {
+        width: Some(Len::Px(300.0)),
+        height: Some(Len::Px(3000.0)),
+        shrink: 0.0,
+        ..Default::default()
+    });
+    tall.on_tap = Some("log(event.y)".into());
+    let scroller = boxed(
+        Style {
+            display: Display::Flex,
+            axis: Axis::Column,
+            width: Some(Len::Px(300.0)),
+            height: Some(Len::Px(200.0)),
+            overflow: Overflow::Scroll,
+            ..Default::default()
+        },
+        vec![tall],
+    );
+    let screen = boxed(
+        Style { display: Display::Flex, axis: Axis::Column, ..Default::default() },
+        vec![scroller],
+    );
+    let mut measure = |_: &rux_layout::TextContent, _: Option<f32>| (0.0, 0.0);
+    let out = layout_scrolled(&screen, 400.0, 600.0, &[Offset { x: 0.0, y: 1000.0 }], &mut measure);
+    let hit = tap_at(&out.hits, 10.0, 50.0).expect("the tall element takes the tap");
+    assert_eq!(hit.on_tap.as_deref(), Some("log(event.y)"));
+    assert!(hit.height <= 200.0, "the region is cut to what shows: {}", hit.height);
+    assert_eq!(hit.frame.3, 3000.0, "the frame is the whole element");
+    assert_eq!(50.0 - hit.frame.1, 1050.0, "the tap is 1050px down the element");
+}

@@ -302,5 +302,23 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Reproduction:** `<view style="position:absolute; top:0"><text style="position:absolute; left:40px; white-space:pre; font-family:monospace">  param {</text></view>`.
 - **Mava workaround:** none needed beyond a definite `width` on the row (the editor sets it from the longest line), which is how a code row is sized anyway. Recorded because `pre` should not wrap.
 - **Suggested fix:** do not offer a break opportunity inside a `pre` text; or measure an absolute box with no width by its content.
-- **Status:** open.
+- **Status:** fixed on `build/v0.10` (2026-12-11). Reproduced in the text engine, not in layout: with a width of 0, which an absolute box with no width gives, parley's no-wrap mode still broke after leading spaces (`"  param {"` measured two lines, `"param {"` one). A text that does not wrap (`white-space: pre` or `nowrap`, `text-wrap: nowrap`) is now broken with no width at all (`rux-text`). Test: `a_text_that_never_wraps_is_one_line_with_leading_spaces`. Not driven in a window; the editor's own `width` on a row stays the right way to size it.
 
+## MS-030 A tap inside a scrolled container reports `y` relative to the visible area, not to the element
+
+- **Found:** 2026-12-11, Mava (the code editor, driven in a window), `build/v0.10` at `0459af4`, Windows.
+- **Mava record:** L-037.
+- **Limit:** a `<view>` much taller than its scroller (`ce-sizer`, `height` = lines x 20 px) sits inside a scrolling `<view>`; `@tap` is on the tall view and the handler reads `event.y`. With the scroller at the top, `y` is the position in the tall view. With the scroller moved down, `y` is the position in the visible area, without the scroll offset: a tap on content that is 107 px down the tall view and 405 px down the visible area reported about 270 px, and with the scroller far down a tap near the top of the visible area reported a value near the top of the tall view. The documentation says `x` and `y` are relative to the element, which for a scrolled child would include the offset.
+- **Reproduction:** a scroller 300 px high holding a 3000 px view with `@tap="log(event.y)"`; scroll to 1000 px and tap 50 px below the scroller's top: expect about 1050, get about 50.
+- **Mava workaround:** none; adding `scrollTop` in the handler would work around it and hide the fault, against the owner's rule.
+- **Suggested fix:** compute `x` and `y` against the element's laid-out position including the scroll offsets of its scrolling ancestors (the same position `el.caretAt` uses), or add `pageX` and `pageY` that are correct and say which to use.
+- **Status:** fixed on `build/v0.10` (2026-12-11, uncommitted). The cause was as the report guessed, in a different place: a hit region is cut to the part of the box a scroller shows, and the event took its origin from the cut corner. `HitRegion` now keeps the box as laid out (`frame`) and every pointer event (`@tap`, drag, `@contextmenu`, `@doubletap`, pinch) measures `x`, `y`, `width` and `height` from it, so a tap on a tall element is the place in the element, scrolled or not. `pageX` and `pageY` are unchanged. Test: `a_hit_in_a_scrolled_element_is_measured_from_the_element` (`rux-layout`). **Not driven in a window.** An element wholly inside the scroller's view is unchanged.
+
+## MS-031 `@keyframes` does not animate in the Mava Studio window, though it does in a bare document
+
+- **Found:** 2026-12-11, Mava (the code editor caret), `build/v0.10` at `0459af4`, Windows.
+- **Mava record:** L-038.
+- **Limit:** `animation: ce-blink 0.6s ease-in-out infinite alternate` with `@keyframes ce-blink { from { opacity: 1; } to { opacity: 0; } }` on an absolutely positioned 2 px box in a component's `<style>` never runs in the Mava Studio window (full opacity for every sampled frame, no warning, other declarations of the same rule apply). The same rule on a box in a scroller in a document run with `rux run` animates. Windows animation effects are on. Not a hot-reload effect (checked after a restart). Separately, a one-line `@keyframes n { 0% { .. } 50% { .. } 50.1% { .. } 100% { .. } }` warned that the name had no `@keyframes`, and parsed once written over several lines with whole-number percentages; which of the two mattered was not isolated.
+- **Mava workaround:** a `setInterval` toggles a signal.
+- **Not yet known:** what in the Mava app stops the animator (a native module, `title-bar = "overlay"`, the shell's idle redraw, a component's style scope).
+- **Status:** open; needs a reduction from the Mava app.

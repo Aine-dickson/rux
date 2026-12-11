@@ -4033,6 +4033,12 @@ pub struct HitRegion {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    /// The box as laid out, before the clips it is inside cut `x`, `y`, `width`
+    /// and `height` down to what can be pointed at: `(x, y, width, height)`.
+    /// A tap's `event.x` and `event.y` are measured from this corner, not from
+    /// the cut one, so a tall element in a scroller reports where in itself
+    /// the tap fell (Mava MS-030).
+    pub frame: (f32, f32, f32, f32),
     /// The `@tap` body, if the element has one. A region may exist without it:
     /// an element with only `@drag` still has to be found by a hit test.
     pub on_tap: Option<String>,
@@ -7413,6 +7419,7 @@ fn collect(
                 y,
                 width: layout.size.width,
                 height: layout.size.height,
+                frame: (x, y, layout.size.width, layout.size.height),
                 on_tap: own.and_then(|h| h.1.clone()),
                 gestures: own.map(|h| h.2.clone()).unwrap_or_default(),
                 cursor: at.stack.cursor,
@@ -8991,6 +8998,7 @@ mod hit_transform_tests {
             y: 100.0,
             width: 50.0,
             height: 20.0,
+            frame: (100.0, 100.0, 50.0, 20.0),
             on_tap: None,
             gestures: Vec::new(),
             cursor: Cursor::default(),

@@ -385,6 +385,7 @@ pub(crate) fn part_regions(
                 y,
                 width,
                 height,
+                frame: (x, y, width, height),
                 on_tap: part.on_tap.clone(),
                 gestures: part.gestures.clone(),
                 cursor: part.cursor,

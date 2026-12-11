@@ -4797,7 +4797,7 @@ impl App {
         // a tap on up the same way.
         let handler = rux_layout::tap_at(&self.hits, px as f32, py as f32)
             .map(|h| {
-                let rect = ((h.x, h.y), (h.width, h.height));
+                let rect = ((h.frame.0, h.frame.1), (h.frame.2, h.frame.3));
                 (h.on_tap.clone().unwrap_or_default(), h.instance.clone(), rect)
             });
 
@@ -4839,7 +4839,7 @@ impl App {
         let source = self.dnd_press(fx, fy, from_touch);
         let found = rux_layout::gesture_at(&self.hits, fx, fy)
             .map(|h| {
-                let rect = ((h.x, h.y), (h.width, h.height));
+                let rect = ((h.frame.0, h.frame.1), (h.frame.2, h.frame.3));
                 (h.gestures.clone(), h.instance.clone(), rect, h.touch_action)
             });
         // A finger resting on an element with `@contextmenu` opens it, even
@@ -4850,7 +4850,7 @@ impl App {
                 return None;
             }
             let h = rux_layout::context_at(&self.hits, fx, fy)?;
-            Some((Vec::new(), h.instance.clone(), ((h.x, h.y), (h.width, h.height)), h.touch_action))
+            Some((Vec::new(), h.instance.clone(), ((h.frame.0, h.frame.1), (h.frame.2, h.frame.3)), h.touch_action))
         });
         let found = found.or_else(|| {
             let (r, _) = source?;
@@ -5172,7 +5172,7 @@ impl App {
         let Some((_, body)) = region.gestures.iter().find(|(g, _)| *g == kind).cloned() else {
             return false;
         };
-        let (origin, size, instance) = ((region.x, region.y), (region.width, region.height), region.instance.clone());
+        let (origin, size, instance) = ((region.frame.0, region.frame.1), (region.frame.2, region.frame.3), region.instance.clone());
         let event = self.pointer_event(fx, fy, origin, size, button);
         if self.document.apply_handler_with_event(&body, instance.as_deref(), &event) {
             self.request_redraw();
@@ -5192,7 +5192,7 @@ impl App {
         let Some((_, body)) = region.gestures.iter().find(|(g, _)| *g == rux_layout::Gesture::Wheel).cloned() else {
             return false;
         };
-        let (origin, size, instance) = ((region.x, region.y), (region.width, region.height), region.instance.clone());
+        let (origin, size, instance) = ((region.frame.0, region.frame.1), (region.frame.2, region.frame.3), region.instance.clone());
         let mut event = self.pointer_event(fx, fy, origin, size, 0);
         if let rux_reactive::Value::Map(fields) = &mut event {
             fields.push(("deltaX".to_string(), rux_reactive::Value::Number(dx as f64)));
@@ -5213,8 +5213,8 @@ impl App {
         self.keyboard_modality = false;
         self.secondary = rux_layout::gesture_at(&self.hits, fx, fy).map(|h| SecondaryPress {
             button,
-            origin: (h.x, h.y),
-            size: (h.width, h.height),
+            origin: (h.frame.0, h.frame.1),
+            size: (h.frame.2, h.frame.3),
             handlers: h.gestures.clone(),
             instance: h.instance.clone(),
         });
@@ -5262,7 +5262,7 @@ impl App {
         else {
             return false;
         };
-        let (origin, size) = ((region.x, region.y), (region.width, region.height));
+        let (origin, size) = ((region.frame.0, region.frame.1), (region.frame.2, region.frame.3));
         let (handlers, instance) = (region.gestures.clone(), region.instance.clone());
         let mut track = two_finger::TwoFinger::start(a, b);
         let first = track.update(a, b);
