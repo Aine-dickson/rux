@@ -9160,6 +9160,10 @@ impl App {
             caption::attach(&window);
         }
         window.set_visible(true);
+        #[cfg(windows)]
+        if self.overlay_active() {
+            caption::settle_restore(&window);
+        }
         window_module::attach(&window);
         // A window with no frame still gets what the OS gives a frame: its drop
         // shadow and, on Windows 11, its rounded corners. Asked of the

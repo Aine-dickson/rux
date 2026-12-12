@@ -178,13 +178,16 @@ fn glyph(button: Button, maximized: bool) -> &'static [&'static str] {
 }
 
 #[cfg(windows)]
-pub(crate) use win::{attach, detach, set_active, set_metrics, state};
+pub(crate) use win::{attach, detach, set_active, set_metrics, settle_restore, state};
 
 /// Nothing to attach elsewhere: only Windows draws its own buttons.
 #[cfg(not(windows))]
 pub(crate) fn detach(_window: &winit::window::Window) {}
 #[cfg(not(windows))]
 pub(crate) fn set_metrics(_window: &winit::window::Window, _scale: f64) {}
+
+#[cfg(not(windows))]
+pub(crate) fn settle_restore(_window: &winit::window::Window) {}
 #[cfg(not(windows))]
 pub(crate) fn set_active(_window: &winit::window::Window, _active: bool) {}
 
@@ -199,13 +202,14 @@ mod win {
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-    use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
     };
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindowRect, IsZoomed, PostMessageW, SetWindowPos, HTCLIENT, HTCLOSE, HTMAXBUTTON,
+        GetClientRect, GetWindowLongW, GetWindowPlacement, GetWindowRect, IsZoomed, PostMessageW, SetWindowPlacement,
+        SetWindowPos, GWL_EXSTYLE, GWL_STYLE, WINDOWPLACEMENT, HTCLIENT, HTCLOSE, HTMAXBUTTON,
         HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, NCCALCSIZE_PARAMS, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE,
         SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         SWP_NOZORDER, WM_CAPTURECHANGED, WM_CLOSE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY,
@@ -333,6 +337,41 @@ mod win {
                     );
                 }
             }
+        }
+    }
+
+    /// A window that opened maximized keeps, for when it is restored, the
+    /// rectangle it was asked for. `attach` gave the client area the caption's
+    /// height back but could only shrink a window that is not maximized, so
+    /// that rectangle, once restored, is the caption's height too tall (Mava's
+    /// MS-034). Shorten it by the same amount. Called once the window is
+    /// shown, so changing the placement of a maximized window shows nothing.
+    pub(crate) fn settle_restore(window: &Window) {
+        let Some(hwnd) = key(window) else { return };
+        let hwnd = hwnd as HWND;
+        // SAFETY: `hwnd` is this window's, on its own thread, and the structs
+        // are zeroed and sized as the calls ask.
+        unsafe {
+            if IsZoomed(hwnd) == 0 {
+                return;
+            }
+            // What the system's own caption and frame take above the client
+            // area: what the client area gained when the caption was given
+            // back.
+            let mut none = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if AdjustWindowRectExForDpi(&mut none, style, 0, ex, GetDpiForWindow(hwnd)) == 0 {
+                return;
+            }
+            let grew = -none.top;
+            let mut placement: WINDOWPLACEMENT = std::mem::zeroed();
+            placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            if grew <= 0 || GetWindowPlacement(hwnd, &mut placement) == 0 {
+                return;
+            }
+            placement.rcNormalPosition.bottom -= grew;
+            SetWindowPlacement(hwnd, &placement);
         }
     }
 
