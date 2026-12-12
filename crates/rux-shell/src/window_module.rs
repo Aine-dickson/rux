@@ -48,7 +48,7 @@ struct Open {
     /// How the window last stood when it was neither maximized, minimized nor
     /// fullscreen: what `[window] remember` keeps, since a maximized window
     /// is put back to its own size and place first.
-    normal: Option<crate::window_memory::Saved>,
+    normal: crate::window_memory::Ordinary,
 }
 
 /// How `window` stands now, if it is in its ordinary state: not maximized,
@@ -72,7 +72,8 @@ pub(crate) fn remembered(id: WindowId) -> Option<(Option<crate::window_memory::S
     let guard = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
     let open = guard.as_ref()?.get(&id)?;
     let maximized = open.window.is_maximized();
-    let base = open.normal.or_else(|| normal_of(&open.window));
+    let now = std::time::Instant::now();
+    let base = open.normal.get(now).or_else(|| normal_of(&open.window));
     Some((base.map(|b| crate::window_memory::Saved { maximized, ..b }), maximized))
 }
 
@@ -784,9 +785,11 @@ pub(crate) fn attach(window: &std::sync::Arc<winit::window::Window>) {
         }
         geometry(window)
     });
+    let mut normal = crate::window_memory::Ordinary::default();
+    normal.see(normal_of(window), std::time::Instant::now());
     WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(
         window.id(),
-        Open { window: window.clone(), maximized: window.is_maximized(), size, position, normal: normal_of(window) },
+        Open { window: window.clone(), maximized: window.is_maximized(), size, position, normal },
     );
     GEOMETRY.set(true);
     // Every document looks again: this window's value is new.
@@ -816,9 +819,7 @@ pub(crate) fn follow(id: WindowId) {
                 let (size, position) = geometry(&open.window);
                 geometry_moved = (open.size, open.position) != (size, position);
                 (open.size, open.position) = (size, position);
-                if let Some(n) = normal_of(&open.window) {
-                    open.normal = Some(n);
-                }
+                open.normal.see(normal_of(&open.window), std::time::Instant::now());
                 let now = open.window.is_maximized();
                 let moved = open.maximized != now;
                 open.maximized = now;

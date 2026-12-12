@@ -331,7 +331,7 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Reproduction:** `[window] remember = true`; start, move and resize, click maximize, close; read `window.json`; start, click restore.
 - **Mava workaround:** none.
 - **Not yet known:** whether `open.normal` is updated by the resize event that maximizing causes, before `is_maximized` reads true (see `window_module::remembered`). A maximized close after a maximized start kept the maximized rectangle too.
-- **Status:** open.
+- **Status:** fixed on `build/v0.10` (2026-12-12), cause inferred, not observed. winit sets its maximized flag in the system's size message, after the move and resize to the screen have been reported, so `follow` saw a screen-sized rectangle with `is_maximized()` still false and kept it as the ordinary place (also at start, when a window is created maximized). A place is now trusted as the ordinary one only after it has held 250 ms (`window_memory::Ordinary`), and seeing the window maximized drops the one still waiting. Test: `the_places_a_maximize_passes_through_are_not_the_ordinary_one`. A close within 250 ms of a move or resize keeps the place before it. **Not driven in a window:** please re-run the maximize, close, start, restore sequence.
 
 ## MS-033 The first click into a text field after a click on another element does not give it the keyboard
 

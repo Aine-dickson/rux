@@ -31,6 +31,56 @@ pub(crate) struct Saved {
     pub maximized: bool,
 }
 
+/// How long a place must hold before it counts as the window's ordinary one.
+///
+/// Maximizing moves and resizes the window to the screen before the system
+/// says it is maximized, so the first reports of it look like an ordinary
+/// window that happens to fill the screen (Mava's MS-032). They are
+/// replaced within a few milliseconds, so a place seen less than this long is
+/// not trusted yet.
+pub(crate) const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The last ordinary place of a window, kept apart from the one that is
+/// still arriving.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Ordinary {
+    settled: Option<Saved>,
+    candidate: Option<(Saved, std::time::Instant)>,
+}
+
+impl Ordinary {
+    /// The window was seen at `place`, or in a state with no ordinary place
+    /// (`None`: maximized, minimized, fullscreen), at `now`.
+    pub(crate) fn see(&mut self, place: Option<Saved>, now: std::time::Instant) {
+        self.promote(now);
+        match place {
+            None => self.candidate = None,
+            Some(p) => {
+                if self.candidate.map(|c| c.0) != Some(p) {
+                    self.candidate = Some((p, now));
+                }
+            }
+        }
+    }
+
+    fn promote(&mut self, now: std::time::Instant) {
+        if let Some((c, since)) = self.candidate {
+            if now.duration_since(since) >= SETTLE {
+                self.settled = Some(c);
+            }
+        }
+    }
+
+    /// The ordinary place to keep at `now`: the newest that has held long
+    /// enough, else the one before it.
+    pub(crate) fn get(&self, now: std::time::Instant) -> Option<Saved> {
+        match self.candidate {
+            Some((c, since)) if now.duration_since(since) >= SETTLE => Some(c),
+            _ => self.settled,
+        }
+    }
+}
+
 /// What to open the window with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Restore {
@@ -145,6 +195,28 @@ mod tests {
         let one = [screen(0, 0, 1920, 1080, 2.0)];
         assert_eq!(plan(&saved(1850, 100), &one).position, None);
         assert_eq!(plan(&saved(1000, 100), &one).position, Some((1000, 100)));
+    }
+
+    #[test]
+    fn the_places_a_maximize_passes_through_are_not_the_ordinary_one() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let normal = saved(150, 80);
+        let screen_sized = saved(-11, -11);
+        let mut o = Ordinary::default();
+        o.see(Some(normal), ms(0));
+        // Seen at once, a place is not trusted yet.
+        assert_eq!(o.get(ms(10)), None);
+        assert_eq!(o.get(ms(300)), Some(normal));
+        // Maximize: the screen-sized rectangle shows before the state says so.
+        o.see(Some(screen_sized), ms(1000));
+        o.see(None, ms(1004));
+        assert_eq!(o.get(ms(2000)), Some(normal), "closed maximized");
+        // Restored, and moved: the new place counts once it holds.
+        o.see(Some(saved(200, 90)), ms(3000));
+        assert_eq!(o.get(ms(3100)), Some(normal));
+        assert_eq!(o.get(ms(3400)), Some(saved(200, 90)));
     }
 
     #[test]
