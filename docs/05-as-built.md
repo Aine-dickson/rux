@@ -905,8 +905,12 @@ scene (`after_scene`, which shares the painter's drawn set with the videos) a
 box that was not drawn keeps what it wants and gets one frame as it comes
 back; one the layout stops showing keeps its texture for 30 seconds, so
 scrolling in and out is not a remake, then lets go. A panic in `draw` is
-caught, the console says so once, and the surface draws no more. A canvas in
-a remote view and the web build are not served (see the roadmap).
+caught, the console says so once, and the surface draws no more. A panic in a browser
+build cannot be caught (it is built with `panic = "abort"`) and ends the page. A
+canvas in a remote view is not served (see the roadmap). In a browser a
+`request_frame` from another thread has no event loop to wake, so it is drawn
+when something else redraws the window: call it from a handler, and keep
+asking with `Next::Again` for anything that must keep moving.
 
 **What it costs** (release build, Windows, display scale 1.5, `RUX_PROFILE=1`,
 probe `rux-harness/canvas-perf`, a surface that only clears itself, so the

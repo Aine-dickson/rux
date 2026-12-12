@@ -2699,6 +2699,10 @@ let view = organ.organ();
   go too.
 - **A panic in `draw`** is caught: that surface stops drawing, the console
   says why once, and the page carries on.
+  In a browser a panic cannot be caught and ends the page.
+- **Where it runs.** Windows, Android and the browser (WebGPU). In a browser
+  `request_frame()` from another thread cannot wake the window: call it from a
+  handler, or keep returning `Next::Again`.
 - **Name it** with `label` (or `aria-label`), as an `<image>` is named: a
   screen reader meets an image with that label.
 - **2D drawing from script** (a context with `fillRect`, paths and text, as

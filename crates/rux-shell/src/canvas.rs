@@ -24,7 +24,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+// `web_time` is `std`'s clock everywhere but the browser, where `Instant` panics.
+use web_time::{Duration, Instant};
 
 use rux_layout::Paint;
 use rux_runtime::native::gpu::{Frame, Surface};

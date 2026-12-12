@@ -43,7 +43,6 @@ mod sound;
 mod video;
 /// `<canvas :surface>`: what the app's Rust draws on the window's device
 /// (Mava's MS-035).
-#[cfg(not(target_arch = "wasm32"))]
 mod canvas;
 #[cfg(target_arch = "wasm32")]
 mod web_sound;
@@ -8691,7 +8690,6 @@ impl App {
             upload(&videos, &device_handle.device, &device_handle.queue, &mut state.renderer, images);
             // Each `<canvas>` the app's Rust draws, in the same place and for
             // the same reason.
-            #[cfg(not(target_arch = "wasm32"))]
             canvas::prepare(
                 u64::from(state.window.id()),
                 &document.canvases(),
@@ -8712,17 +8710,21 @@ impl App {
         // pictures in until it is back.
         // The pictures the painter drew, taken once for the videos and the
         // canvases both.
+        let drawn = images.take_frames_drawn();
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let drawn = images.take_frames_drawn();
-            video::after_scene(&videos, &drawn);
-            if canvas::after_scene(u64::from(state.window.id()), &drawn) {
-                state.window.request_redraw();
-            }
-        }
+        video::after_scene(&videos, &drawn);
         #[cfg(target_arch = "wasm32")]
         {
-            self.video_frames = web_sound::after_scene(&videos, images);
+            self.video_frames = web_sound::after_scene(&videos, &drawn);
+        }
+        if canvas::after_scene(u64::from(state.window.id()), &drawn) {
+            // A browser asks for no frame by itself, so it is told to draw
+            // the next as a playing video is.
+            #[cfg(target_arch = "wasm32")]
+            {
+                self.video_frames = true;
+            }
+            state.window.request_redraw();
         }
         // What has not been drawn for longest goes once the pictures kept
         // pass their budget (a panned map kept every tile it ever showed).

@@ -535,8 +535,7 @@ pub(crate) fn upload(
 /// After a frame's scene is built: each video learns whether the painter
 /// drew it. Says whether another frame is wanted at once: a video in sight
 /// is playing, so its next picture is due, or one came back into sight.
-pub(crate) fn after_scene(handles: &[(String, Handle)], images: &mut rux_paint::ImageCache) -> bool {
-    let drawn = images.take_frames_drawn();
+pub(crate) fn after_scene(handles: &[(String, Handle)], drawn: &std::collections::HashSet<String>) -> bool {
     SOUNDS.with(|m| {
         let m = m.borrow();
         let mut again = false;
