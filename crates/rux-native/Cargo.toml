@@ -15,5 +15,13 @@ default = ["macros"]
 # only, and turns them off so it does not compile a proc-macro it never uses.
 macros = ["dep:rux-native-macros"]
 
+# `rux::gpu`: pixels the app draws on Rux's own wgpu device, shown by
+# `<canvas :surface>`. Off by default so an app that does not draw pays for no
+# wgpu. The shell turns it on.
+gpu = ["dep:wgpu"]
+
 [dependencies]
 rux-native-macros = { workspace = true, optional = true }
+# The version vello reaches (locked at 29.0.4), so a device made for the
+# window is the one an app's renderer draws on.
+wgpu = { workspace = true, optional = true }

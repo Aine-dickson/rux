@@ -102,6 +102,8 @@ rux-highlight = { path = "crates/rux-highlight" }
 winit = "0.30"
 pollster = "0.4"
 vello = "0.9"
+# The same wgpu vello is built on (Cargo.lock holds one), for `rux::gpu`.
+wgpu = { version = "29.0.4", default-features = false }
 taffy = "0.15"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # System clipboard. `image-data` is off: we only ever move text, and it would

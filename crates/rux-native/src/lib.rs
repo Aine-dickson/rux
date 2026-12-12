@@ -17,6 +17,8 @@
 pub mod app;
 pub mod background;
 pub mod files;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 mod exec;
 pub mod links;
 pub mod location;
