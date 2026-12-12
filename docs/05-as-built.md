@@ -908,6 +908,21 @@ scrolling in and out is not a remake, then lets go. A panic in `draw` is
 caught, the console says so once, and the surface draws no more. A canvas in
 a remote view and the web build are not served (see the roadmap).
 
+**What it costs** (release build, Windows, display scale 1.5, `RUX_PROFILE=1`,
+probe `rux-harness/canvas-perf`, a surface that only clears itself, so the
+app's own drawing is not in these figures): a page with a still canvas or none
+used 0% CPU over 10 seconds idle. A page with one animating canvas, 300 by 150
+or 630 by 700 (about 945 by 1050 physical pixels), held 60 frames a second in
+both and used 16.6 to 16.7% of one core in both. Each 16.7 ms frame spent about
+15.5 to 16 ms in the `gpu` phase, which is the wait for the display; layout
+plus scene took about 0.1 ms. The working set went from 192 MB to 214 MB with
+the small canvas and 248 MB with the large one. The probe cannot say what the
+copy of the texture into vello's atlas costs on the GPU, because the frame is
+held to the display's rate. A renderer that does real work (SVF) is the app's
+cost, and an animating canvas makes the whole window redraw each frame, as any
+animation does. A page with no canvas pays nothing for the element: `prepare`
+returns before it reads the layout.
+
 ### Layout: **use `display: flex`**
 > Docs 01–04 describe an inline/block-by-role model. Rux does not have one:
 > the rules below are what applies.
