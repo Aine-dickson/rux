@@ -168,7 +168,16 @@ pub struct ElementFacts {
     /// Where the characters of this text lie, when it is a text the last frame
     /// laid out: what `indexAt`, `rectsOf` and `caretAt` ask.
     pub text: Option<TextProbe>,
+    /// What a text field is known by when the tree changes under a handler:
+    /// its `r-model`, row and component instance. A path is the place in the
+    /// tree as it was when `query()` answered, and a write earlier in the same
+    /// handler may move the field (Mava's MS-033). `None` for anything that
+    /// is not a text field.
+    pub field: Option<FieldId>,
 }
+
+/// A text field by its model, row and component instance.
+pub type FieldId = (String, Option<String>, Option<String>);
 
 /// What a laid-out text answers about its own characters. Positions are in
 /// pixels from the element's top-left corner, indexes in characters.
@@ -1599,8 +1608,10 @@ pub fn take_close_request() -> bool {
 /// build reproduces the tree exactly as before.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ElementAction {
-    /// Put the caret in this element, if it is an input.
-    Focus(Vec<usize>),
+    /// Put the caret in this element, if it is an input. The path is where the
+    /// element stood when it was found; the field, when it is one, is how to
+    /// find it again if the handler moved it.
+    Focus(Vec<usize>, Option<FieldId>),
     /// Drop focus entirely. Takes no element: there is only one focused thing,
     /// and asking a *particular* element to blur when it is not the focused one
     /// would either do nothing or steal focus from elsewhere, both surprising.
@@ -4255,6 +4266,7 @@ mod tests {
                     selection: None,
                     scroll: None,
                     text: None,
+                    field: None,
                 },
                 ElementFacts {
                     path: vec![0, 1],
@@ -4266,6 +4278,7 @@ mod tests {
                     selection: None,
                     scroll: None,
                     text: None,
+                    field: None,
                 },
             ]),
             "!" => None, // stands for a selector that does not parse
@@ -4362,7 +4375,7 @@ mod tests {
         assert_eq!(
             take_element_actions(),
             vec![
-                ElementAction::Focus(vec![0, 0]),
+                ElementAction::Focus(vec![0, 0], None),
                 ElementAction::ScrollIntoView(vec![0, 1]),
                 ElementAction::Blur,
             ],

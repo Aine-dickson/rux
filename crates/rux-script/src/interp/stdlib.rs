@@ -1216,7 +1216,7 @@ impl Interp {
             V::Element(el) => {
                 let path = el.facts.path.clone();
                 let action = match (name, n) {
-                    ("focus", 0) => ElementAction::Focus(path),
+                    ("focus", 0) => ElementAction::Focus(path, el.facts.field.clone()),
                     ("scrollIntoView", 0) => ElementAction::ScrollIntoView(path),
                     // Nothing else here: a debug build gives every arm its own
                     // locals, and this function's frame is the one `rux check`

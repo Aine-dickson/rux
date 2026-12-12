@@ -5761,6 +5761,15 @@ impl Document {
         // and the alternative is laying out in the middle of a tap that is
         // about to change what the layout depends on.
         let metrics = self.metrics.clone();
+        // Each text field by what it is known by, not where it stands, for a
+        // `focus()` after a write in the same handler moved it (MS-033).
+        let fields: HashMap<Vec<usize>, rux_script::FieldId> = self
+            .registry
+            .value
+            .iter()
+            .filter(|b| self.is_text_field(&b.path))
+            .map(|b| (b.path.clone(), (b.model.clone(), b.row.clone(), b.instance.clone())))
+            .collect();
         let regions = SCROLL_REGIONS.with(|r| r.borrow().clone());
         std::sync::Arc::new(move |selector: &str| {
             let found = index.query(selector)?;
@@ -5782,6 +5791,7 @@ impl Document {
                             }
                         }),
                         selection: selections.get(&m.path).copied(),
+                        field: fields.get(&m.path).cloned(),
                         scroll: by_path.get(&m.path[..]).and_then(|e| {
                             // The scroller whose box this is: the same rect
                             // the shell's `scrollBy` finds it by.
@@ -5952,12 +5962,32 @@ impl Document {
     /// else with the caret at the end of its value. `None` for anything that
     /// is not a text field.
     fn field_focus(&mut self, path: &[usize]) -> Option<Focus> {
-        let n = node_at(&self.root, path)?;
-        if !matches!(n.kind, rux_layout::InputKind::Text | rux_layout::InputKind::Textarea | rux_layout::InputKind::Search | rux_layout::InputKind::Password) || n.options.is_some() {
+        if !self.is_text_field(path) {
             return None;
         }
+        let n = node_at(&self.root, path)?;
         let (model, instance) = (n.model.clone()?, n.instance.clone());
         let row = row_at(&self.root, path);
+        self.field_focus_of((model, row, instance))
+    }
+
+    /// Whether the node at `path` takes text.
+    fn is_text_field(&self, path: &[usize]) -> bool {
+        node_at(&self.root, path).is_some_and(|n| {
+            matches!(
+                n.kind,
+                rux_layout::InputKind::Text
+                    | rux_layout::InputKind::Textarea
+                    | rux_layout::InputKind::Search
+                    | rux_layout::InputKind::Password
+            ) && n.options.is_none()
+                && n.model.is_some()
+        })
+    }
+
+    /// The text field known as `(model, row, instance)`, focused with its
+    /// selection as it was last, else with the caret at the end of its value.
+    fn field_focus_of(&mut self, (model, row, instance): rux_script::FieldId) -> Option<Focus> {
         let mut focus = Focus::at_row_in(model.clone(), row.clone(), instance.clone(), 0);
         let len = self.value_in(&model, row.as_deref(), instance.as_deref()).len();
         let (anchor, caret) = self.selections.get(&(model, row, instance)).copied().unwrap_or((len, len));
@@ -5988,16 +6018,18 @@ impl Document {
                     self.pending_focus = Some(None);
                     acted = true;
                 }
-                rux_script::ElementAction::Focus(path) => {
+                rux_script::ElementAction::Focus(path, field) => {
                     // Focus is keyed by `r-model` and row, not by path: that is
                     // how the shell tracks it and what survives a reconcile
                     // moving nodes around. So an element is focusable exactly
                     // when it is an input, and asking anything else to take
                     // focus is a no-op rather than a silent half-state.
-                    let found = node_at(&self.root, &path)
-                        .and_then(|n| {
-                            n.model.clone().map(|m| (m, n.key.clone(), n.instance.clone()))
-                        });
+                    // A text field is found again by what it is, since the
+                    // handler may have moved it since `query()` gave its path.
+                    let found = field.clone().or_else(|| {
+                        node_at(&self.root, &path)
+                            .and_then(|n| n.model.clone().map(|m| (m, n.key.clone(), n.instance.clone())))
+                    });
                     if let Some((model, row, instance)) = found {
                         // A text field gets its selection back, as it was left
                         // (Tracer's AW-046); never focused, the caret goes to
@@ -6005,7 +6037,11 @@ impl Document {
                         // document's, an input inside a component reported its
                         // own model as undefined and the caret landed in an
                         // empty field.
-                        let focus = self.field_focus(&path).unwrap_or_else(|| {
+                        let focus = match field {
+                            Some(id) => self.field_focus_of(id),
+                            None => self.field_focus(&path),
+                        }
+                        .unwrap_or_else(|| {
                             let end = self.value_in(&model, row.as_deref(), instance.as_deref()).len();
                             Focus::at_row_in(model, row, instance, end)
                         });
@@ -14408,6 +14444,57 @@ async fn go() {
         // …and blur asks for the opposite.
         doc.apply_handler("blur()");
         assert_eq!(doc.take_focus_request(), Some(None), "blur asks to focus nothing");
+    }
+
+    /// Mava MS-033: a tap that changes the tree (rows folded away before the
+    /// field) must leave `query()` answering with paths of the tree now on
+    /// screen, so the next tap's `focus()` finds the field.
+    #[test]
+    fn focus_finds_a_field_after_an_earlier_tap_changed_the_tree() {
+        let mut doc = Document::from_source(
+            r#"<template><screen>
+                <view r-for="row in rows" r-key="row"><text>{{ row }}</text></view>
+                <view r-if="open"><text>more</text></view>
+                <input id="cap" r-model="cap" />
+            </screen></template>
+            <script>let rows = ["a", "b", "c", "d"];
+            let open = true;
+            let cap = "";</script>"#,
+        )
+        .unwrap();
+        for step in ["rows = [\"a\"]", "open = false", "rows = [\"a\", \"b\", \"c\"]", "open = true"] {
+            assert!(doc.apply_handler(step));
+            let _ = rux_script::take_warnings();
+            doc.apply_handler("query(\"#cap\")[0].focus()");
+            let said: String = rux_script::take_warnings().iter().map(|w| w.message.clone()).collect();
+            assert!(said.is_empty(), "after `{step}`: {said:?}");
+            let request = doc.take_focus_request().expect("focus() asked for focus");
+            assert_eq!(request.expect("focus").model, "cap", "after `{step}`");
+        }
+    }
+
+    /// Mava MS-033, the other way round: one handler writes what changes the
+    /// tree before the field, then asks for focus. The path `query()` gave was
+    /// the tree before the write.
+    #[test]
+    fn focus_after_a_write_that_moves_the_field_in_the_same_handler() {
+        let mut doc = Document::from_source(
+            r#"<template><screen>
+                <view r-if="open"><text>more</text></view>
+                <view r-for="row in rows" r-key="row"><text>{{ row }}</text></view>
+                <input id="cap" r-model="cap" />
+            </screen></template>
+            <script>let rows = ["a", "b", "c", "d"];
+            let open = true;
+            let cap = "";</script>"#,
+        )
+        .unwrap();
+        let _ = rux_script::take_warnings();
+        doc.apply_handler("let f = query(\"#cap\")[0]; open = false; rows = [\"a\"]; f.focus()");
+        let said: String = rux_script::take_warnings().iter().map(|w| w.message.clone()).collect();
+        assert!(said.is_empty(), "{said:?}");
+        let request = doc.take_focus_request().expect("focus() asked for focus");
+        assert_eq!(request.expect("focus").model, "cap");
     }
 
     /// Focus is keyed by `r-model`, so only an input can take it. Asking
