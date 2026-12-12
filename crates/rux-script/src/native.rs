@@ -181,12 +181,16 @@ fn file_fields() -> Vec<rux_native::FieldSig> {
 
 /// The types every script can name without a `use`, as name and text: `File`,
 /// which an `<input type="file">` binds, so `let photo: File? = none` needs
-/// no import, and `Sound`, which `loadSound` gives. A file's own type of the
+/// no import, `Sound`, which `loadSound` gives, and `Surface`, which a native
+/// export returns for a `<canvas>`. A file's own type of the
 /// same name is its own.
 pub fn prelude_types() -> Vec<(String, String)> {
     let mut types = vec![
         ("File".to_string(), rux_native::Interface::record_text(&file_fields())),
         ("Sound".to_string(), "#opaque Sound".to_string()),
+        // What an app's native export draws on the GPU, shown by
+        // `<canvas :surface>` (Mava's MS-035): `rux::gpu::Surface` in Rust.
+        ("Surface".to_string(), "#opaque Surface".to_string()),
     ];
     types.extend(event_types().into_iter().map(|(n, t)| (n.to_string(), t)));
     types

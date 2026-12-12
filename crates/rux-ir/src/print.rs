@@ -39,6 +39,7 @@ impl<'u> Printer<'u> {
                 "Result"
                     | "File"
                     | "Sound"
+                    | "Surface"
                     | "TapEvent"
                     | "KeyEvent"
                     | "DragEvent"

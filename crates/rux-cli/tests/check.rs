@@ -759,6 +759,12 @@ pub fn refuse() -> Result<i64, Refused> { Err(Refused("phone_required".into())) 
 
 #[rux::export]
 pub async fn upload(file: rux::File) -> Result<i64, rux::Error> { Ok(file.bytes().await?.len() as i64) }
+
+#[rux::export]
+pub fn organ(id: String) -> rux::gpu::Surface { todo!() }
+
+#[rux::export]
+pub fn orbit(view: &rux::gpu::Surface, dx: f64) { }
 "#;
 
     /// A project whose `native/` crate exports [`SHOP`] and whose `app.rux` runs
@@ -841,6 +847,20 @@ async fn send(f: File): int { await shop.upload(f) }",
 async fn send() { let n = await shop.upload(\"a.png\"); }");
         assert_eq!(code, 1, "{said}");
         assert!(said.contains("File"), "{said}");
+    }
+
+    /// MS-035: an export returns a `rux::gpu::Surface` for a `<canvas>`, and
+    /// takes one back.
+    #[test]
+    fn a_surface_is_returned_by_an_export_and_passed_back() {
+        let (code, said) = checked(
+            "seam-surface-right",
+            "use native::shop;\nlet view: Surface = shop.organ(\"heart\");\nfn turn(dx: float) { shop.orbit(view, dx); }",
+        );
+        assert_eq!((code, said.as_str()), (0, ""), "{said}");
+        let (code, said) = checked("seam-surface-wrong", "use native::shop;\nfn turn() { shop.orbit(\"heart\", 1.0); }");
+        assert_eq!(code, 1, "{said}");
+        assert!(said.contains("Surface"), "{said}");
     }
 
     #[test]

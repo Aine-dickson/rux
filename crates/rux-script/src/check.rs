@@ -4863,6 +4863,12 @@ async fn read(f: File): string { let n: int = f.size; let t: string = f.type; le
         assert!(f.iter().all(|f| !f.is_error), "{f:?}");
         let f = built_findings("async fn g() { let s = await loadSound(\"a.mp3\"); s.duration = 3.0; }");
         assert!(f.iter().any(|f| f.is_error && f.message.contains("`duration` of a `Sound` is read-only")), "{f:?}");
+        // A `Surface`, which a native export returns for a `<canvas>`: nameable
+        // bare, and held in a signal.
+        let f = built_findings("let view: Surface? = signal(none);\nfn keep(s: Surface): Surface { s }");
+        assert!(f.iter().all(|f| !f.is_error), "{f:?}");
+        let f = built_findings("fn f(s: Surface): int { s }");
+        assert!(f.iter().any(|f| f.is_error), "a Surface is not a number: {f:?}");
         // A file's own `File` is its own, and is not declared twice.
         let f = built_findings("type File = { id: int };\nfn f(x: File): int { x.id }");
         assert!(f.iter().all(|f| !f.is_error), "{f:?}");
