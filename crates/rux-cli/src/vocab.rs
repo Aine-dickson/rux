@@ -118,6 +118,17 @@ const ELEMENTS: &[Entry] = &[
               poster and fires `@error`.",
     },
     Entry {
+        name: "canvas",
+        detail: "what the app's own Rust draws on the GPU",
+        doc: "`<canvas :surface=\"view\" />` shows a `Surface` a native export returned \
+              (`rux::gpu::Surface`): the app's Rust draws into a texture on Rux's own \
+              device, sized to the box, and the box clips, scrolls, rounds and layers like \
+              any other. 300 by 150 until CSS says otherwise. A frame is drawn only when one \
+              is asked for, and not while the box is out of sight. Pointer, wheel and touch \
+              come through the element's own `@press`, `@drag`, `@wheel` and `@gesture…`. \
+              Name it with `label`.",
+    },
+    Entry {
         name: "slot",
         detail: "a component's hole for the caller's children",
         doc: "Renders whatever the caller wrote between the component's tags. \
@@ -205,6 +216,12 @@ const DIRECTIVES: &[Entry] = &[
 
 /// Attributes that only mean something on one element.
 const ELEMENT_ATTRIBUTES: &[(&str, &[Entry])] = &[
+    (
+        "canvas",
+        &[
+            Entry { name: "surface", detail: "the Surface to show", doc: "A `Surface` a native export returned. Rebuilt when the value changes. The app's Rust draws it: see `rux::gpu` (`Draw`, `Frame`, `Next`)." },
+        ],
+    ),
     (
         "image",
         &[

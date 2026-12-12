@@ -50,7 +50,7 @@ const VOID_TAGS: &[&str] = &[
 /// is documented with the router rather than on its own. It is still a tag Rux
 /// defines, which is what this list is for.
 const ELEMENT_TAGS: &[&str] = &[
-    "screen", "view", "text", "image", "icon", "path", "button", "input", "audio", "video", //
+    "screen", "view", "text", "image", "icon", "path", "button", "input", "audio", "video", "canvas", //
     "slot", "router", "route", "router-view", "boundary", "fallback",
 ];
 
@@ -94,6 +94,8 @@ const ELEMENT_ATTRIBUTES: &[(&str, &[&str])] = &[
     ("button", &["disabled", "type"]),
     ("audio", &["src", "controls", "autoplay", "loop", "muted", "preload"]),
     ("video", &["src", "controls", "autoplay", "loop", "muted", "preload", "poster", "playsinline"]),
+    // `:surface` is what a native export drew (Mava's MS-035).
+    ("canvas", &["surface"]),
     ("route", &["path", "view", "fallback", "guard", "name"]),
     ("router", &["restore-scroll", "guard"]),
     ("text", &["for"]),
@@ -109,6 +111,7 @@ const BOUND_GLOBAL: &[&str] =
 const BOUND_ELEMENT: &[(&str, &[&str])] = &[
     ("image", &["src"]),
     ("path", &["d"]),
+    ("canvas", &["surface"]),
     ("icon", &["name", "size", "variant"]),
     // `min`, `max` and `step` are a slider's range, which may be data; the
     // runtime refuses them bound on any other kind of input.

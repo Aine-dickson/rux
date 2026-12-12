@@ -457,6 +457,10 @@ pub struct BindingRegistry {
     /// build already threads this struct everywhere a node is produced. See
     /// [`ElementIndex`].
     pub elements: ElementIndex,
+    /// Each `<canvas>`'s key and what its `:surface` held when it was built,
+    /// for the shell to draw. The last of a key is the one that counts: an
+    /// element rebuilt in place says it again.
+    pub canvases: Vec<(String, Value)>,
 }
 
 
@@ -474,6 +478,7 @@ struct RegistryMark {
     styled: usize,
     boundaries: usize,
     elements: usize,
+    canvases: usize,
 }
 
 impl BindingRegistry {
@@ -490,6 +495,7 @@ impl BindingRegistry {
             styled: self.styled.len(),
             boundaries: self.boundaries.len(),
             elements: self.elements.entries.len(),
+            canvases: self.canvases.len(),
         }
     }
 
@@ -507,6 +513,7 @@ impl BindingRegistry {
         self.styled.truncate(mark.styled);
         self.boundaries.truncate(mark.boundaries);
         self.elements.entries.truncate(mark.elements);
+        self.canvases.truncate(mark.canvases);
     }
 }
 
@@ -2727,6 +2734,115 @@ fn build_media(
         }),
         ..Access::default()
     };
+    node
+}
+
+/// `<canvas :surface="…">` (Mava's MS-035): a box whose picture is what the
+/// app's own Rust draws on the GPU, a `Surface` its native code returned.
+///
+/// The box is sized as a replaced element is, 300 by 150 until CSS says
+/// otherwise, and the picture in it is the frame the shell puts up for its key
+/// ([`rux_layout::CANVAS_FRAME`]), so it clips, scrolls, rounds and layers as
+/// any box does. Its pixels follow the box: there are no `width` and `height`
+/// attributes. What it holds is told to the shell through the registry.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn build_canvas(
+    el: &Element,
+    engine: &mut Engine,
+    locals: &Locals,
+    path: &[usize],
+    tpl_path: &[usize],
+    reg: &mut BindingRegistry,
+    instance: Option<&str>,
+    row: Option<&str>,
+    props: HashMap<String, String>,
+    mut style: Style,
+    on_tap: Option<String>,
+    gestures: Vec<(rux_layout::Gesture, String)>,
+    hidden: bool,
+    state_path: Option<Vec<usize>>,
+) -> LayoutNode {
+    let key = media_key(instance, tpl_path, row);
+    let mut deps: HashSet<String> = HashSet::new();
+    match el.attr(":surface") {
+        Some(e) => {
+            let (v, read) = located(el.attr_line(":surface"), || engine.eval_value_tracked(e, locals));
+            deps.extend(read);
+            match v {
+                Some(Value::Opaque(o)) if o.label == "Surface" => reg.canvases.push((key.clone(), Value::Opaque(o))),
+                other => located(el.attr_line(":surface"), || {
+                    let said = match other {
+                        None | Some(Value::Null) => "nothing yet".to_string(),
+                        Some(v) => describe_value(&v),
+                    };
+                    warn(format!(
+                        "`:surface` on a `<canvas>` is {said}, not a `Surface`. Give it what a native export \
+                         returns as `rux::gpu::Surface`: `<canvas :surface=\"view\" />`"
+                    ))
+                }),
+            }
+        }
+        None => located(Some(el.line), || {
+            let hint = if el.attr("surface").is_some() { " `surface` must be written `:surface`, with the colon." } else { "" };
+            warn(format!(
+                "a `<canvas>` shows what a native export draws, and has no `:surface`.{hint} Write \
+                 `<canvas :surface=\"view\" />`, where `view` is a `Surface`"
+            ))
+        }),
+    }
+    if el.children.iter().any(|c| !matches!(c, TplNode::Text(t, _) if t.trim().is_empty())) {
+        located(Some(el.line), || {
+            warn(
+                "what is written inside a `<canvas>` is never shown. Put any text meant for people \
+                 beside it, in a `<text>`, and name the canvas with `label`"
+                    .to_string(),
+            )
+        });
+    }
+    // Sized as an image is: 300 by 150 when CSS gives neither side, the other
+    // side by those proportions when it gives one.
+    match (props.contains_key("width"), props.contains_key("height")) {
+        (false, false) => {
+            style.width = Some(Len::Px(300.0));
+            style.height = Some(Len::Px(150.0));
+        }
+        (true, true) => {}
+        _ => {
+            style.aspect_ratio.get_or_insert(2.0);
+        }
+    }
+    if style.position == rux_layout::Position::Static {
+        style.position = rux_layout::Position::Relative;
+    }
+    if style.display == Display::Inline {
+        style.display = Display::Block;
+    }
+    let mut picture = ImageContent::new(format!("{}{key}", rux_layout::CANVAS_FRAME));
+    picture.fit = ObjectFit::Fill;
+    let mut picture = LayoutNode::image(
+        Style {
+            position: rux_layout::Position::Absolute,
+            inset: [Some(Len::Px(0.0)), None, None, Some(Len::Px(0.0))],
+            width: Some(Len::Pct(1.0)),
+            height: Some(Len::Pct(1.0)),
+            ..Default::default()
+        },
+        picture,
+    );
+    // The element takes the pointer, not the picture in it.
+    picture.style.no_pointer = true;
+    let mut node = LayoutNode::new(style);
+    node.children.push(picture);
+    // Rebuilt in place when the surface it names changes.
+    reg.toggles.push(ToggleBinding { path: path.to_vec(), deps });
+    node.on_tap = on_tap;
+    node.gestures = gestures;
+    node.instance = instance.map(str::to_string);
+    node.hidden = hidden;
+    node.id = el.attr("id").map(str::to_string);
+    node.state_path = state_path;
+    node.access = Access { role: AccessRole::Image, label: authored_label(el), ..Access::default() };
     node
 }
 
@@ -9448,6 +9564,9 @@ fn build_node_inner(
     // `src` names the frame the shell puts up ([`rux_layout::VIDEO_FRAME`]).
     // The box is sized as a replaced element is, by the picture's own size
     // (300 by 150 until it is known, as in a browser).
+    if el.tag == "canvas" {
+        return build_canvas(el, engine, locals, path, tpl_path, reg, instance, row, props, style, on_tap, gestures, hidden, state_path);
+    }
     if el.tag == "audio" || el.tag == "video" {
         return build_media(
             el, comps, ancestors, engine, locals, path, tpl_path, reg, state, instances, swaps, instance, row,
@@ -11123,6 +11242,9 @@ fn row_state(el: &Element, comps: &Components) -> Option<&'static str> {
         if el.tag == "video" || el.tag == "audio" {
             return Some("a `<video>` or `<audio>`");
         }
+        if el.tag == "canvas" {
+            return Some("a `<canvas>`");
+        }
         // A component's template is walked as if written here, but only so
         // far: one that uses itself would otherwise never end.
         if depth < 8 {
@@ -12772,6 +12894,7 @@ impl BindingRegistry {
             boundaries,
             structural,
             elements,
+            canvases,
         } = fresh;
         self.text.splice(at[0]..at[0], text);
         self.value.splice(at[1]..at[1], value);
@@ -12785,6 +12908,7 @@ impl BindingRegistry {
         self.elements.entries.splice(at[9]..at[9], elements.entries);
         self.structural.extend(structural);
         self.boundaries.extend(boundaries);
+        self.canvases.extend(canvases);
         if let Some(i) = self.structural_parents.iter().position(|b| b.tree_path == parent) {
             if deps.is_empty() {
                 self.structural_parents.remove(i);
@@ -13248,7 +13372,7 @@ fn merge_rows(
         out.sort_by_key(|entry| read(entry).get(depth).copied().unwrap_or(usize::MAX));
         out
     }
-    let BindingRegistry { text, value, show, src, options, structural_parents, toggles, components, styled, boundaries, structural: _, elements } = live;
+    let BindingRegistry { text, value, show, src, options, structural_parents, toggles, components, styled, boundaries, structural: _, elements, canvases } = live;
     let mut f = fresh;
     BindingRegistry {
         text: merge(text, std::mem::take(&mut f.text), depth, olds, &from, |b| &mut b.path, |b| &b.path, |b, o| fix(&mut b.locals, o)),
@@ -13262,6 +13386,7 @@ fn merge_rows(
         styled: merge(styled, std::mem::take(&mut f.styled), depth, olds, &from, |b| &mut b.path, |b| &b.path, |_, _| {}),
         boundaries: boundaries.into_iter().chain(std::mem::take(&mut f.boundaries)).collect(),
         structural: f.structural,
+        canvases: canvases.into_iter().chain(std::mem::take(&mut f.canvases)).collect(),
         elements: ElementIndex {
             entries: merge(elements.entries, std::mem::take(&mut f.elements.entries), depth, olds, &from, |e| &mut e.path, |e| &e.path, |_, _| {}),
         },
@@ -13307,6 +13432,7 @@ struct Marks {
     styled: usize,
     elements: usize,
     structural: usize,
+    canvases: usize,
 }
 
 impl Marks {
@@ -13323,6 +13449,7 @@ impl Marks {
             styled: reg.styled.len(),
             elements: reg.elements.entries.len(),
             structural: reg.structural.len(),
+            canvases: reg.canvases.len(),
         }
     }
 
@@ -13340,6 +13467,7 @@ impl Marks {
             boundaries: Vec::new(),
             structural: HashSet::new(),
             elements: ElementIndex { entries: reg.elements.entries[self.elements..].to_vec() },
+            canvases: reg.canvases[self.canvases..].to_vec(),
         }
     }
 }

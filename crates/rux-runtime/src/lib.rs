@@ -1459,6 +1459,8 @@ fn bound_type(tag: &str, name: &str) -> Option<rux_script::types::Type> {
         ("view", "sandbox") => "string[]",
         ("view", "props") => "{ [string]: any }",
         ("audio" | "video", "controls" | "autoplay" | "loop" | "muted") => "bool",
+        // What a native export drew for the element (Mava's MS-035).
+        ("canvas", "surface") => "Surface",
         // Text, or `{ value, label, disabled }` for a value that is not what it shows.
         ("input", "options") => "any[]",
         ("input", "marks") => "TextMark[]",
@@ -2692,9 +2694,9 @@ fn local_picture_size(path: &Path) -> Option<(f32, f32)> {
 /// size, so a sizeless `<image>` lays out at its natural pixel dimensions. Only
 /// the file header is read, not the pixels; the painter decodes and caches those.
 fn resolve_images(node: &mut LayoutNode, base: &Path) {
-    // A `<video>`'s picture is the shell's to give, and its size the
-    // element's to say.
-    if let Some(img) = node.image.as_mut().filter(|i| !i.src.starts_with(rux_layout::VIDEO_FRAME)) {
+    // A `<video>`'s or a `<canvas>`'s picture is the shell's to give, and its
+    // size the element's to say.
+    if let Some(img) = node.image.as_mut().filter(|i| !rux_layout::is_frame(&i.src)) {
         // A URL (a picked `File`'s `url`) is where it says, not beside the
         // .rux file, and stays a URL: the reader below and the painter's
         // both take it as it is. A lazy one from the network nobody has
@@ -5881,6 +5883,25 @@ impl Document {
     pub fn take_submits(&mut self) -> Vec<Vec<usize>> {
         let mut out = std::mem::take(&mut self.pending_submits);
         out.extend(self.remote_paths(|child| child.take_submits()));
+        out
+    }
+
+    /// Each `<canvas>`'s key and the `Surface` its `:surface` named when it was
+    /// built (Mava's MS-035), for the shell to draw. A key held more than once
+    /// (an element rebuilt in place) gives its last. An element no longer on
+    /// the page may still be listed: the shell draws only what the layout
+    /// shows.
+    pub fn canvases(&self) -> Vec<(String, rux_native::Handle)> {
+        let mut out: Vec<(String, rux_native::Handle)> = Vec::new();
+        for (key, value) in &self.registry.canvases {
+            let rux_reactive::Value::Opaque(o) = value else { continue };
+            let Ok(handle) = std::rc::Rc::clone(&o.held).downcast::<rux_native::Handle>() else { continue };
+            let handle = (*handle).clone();
+            match out.iter_mut().find(|(k, _)| k == key) {
+                Some(slot) => slot.1 = handle,
+                None => out.push((key.clone(), handle)),
+            }
+        }
         out
     }
 
@@ -12846,6 +12867,74 @@ fn wrong() { query(\"text\")[0].play(); }</script>",
         let src = &video.children[0].image.as_ref().unwrap().src;
         assert!(src.starts_with(rux_layout::VIDEO_FRAME), "{src}");
         assert_eq!(video.children.len(), 1, "no controls asked for");
+    }
+
+    /// Mava's MS-035: a `<canvas :surface>` is a 300 by 150 box (as an image
+    /// is) holding the frame the shell puts up, the `Surface` it names is told
+    /// to the shell by its key, and what is written wrongly is said.
+    #[test]
+    fn a_canvas_shows_the_surface_it_names() {
+        struct Nothing;
+        impl rux_native::gpu::Draw for Nothing {
+            fn draw(&mut self, _: &rux_native::gpu::Frame) -> rux_native::gpu::Next {
+                rux_native::gpu::Next::Wait
+            }
+        }
+        use rux_native::IntoRux;
+        rux_native::Module::new("rts_gpu")
+            .export(rux_native::Export::function(
+                "view",
+                &[],
+                "Surface",
+                rux_native::Call::sync(|_| rux_native::gpu::Surface::new(Nothing).into_rux()),
+            ))
+            .install();
+        let doc = Document::from_source(
+            "<template><screen><canvas :surface=\"view\" label=\"A heart\" /></screen></template>
+             <script>use native::rts_gpu;\nlet view = rts_gpu.view();</script>",
+        )
+        .expect("load");
+        assert!(doc.diagnostics.warnings.is_empty(), "{:?}", doc.diagnostics.warnings);
+        let canvas = find_node(&doc.root, &|n| {
+            n.children.first().and_then(|c| c.image.as_ref()).is_some_and(|i| i.src.starts_with(rux_layout::CANVAS_FRAME))
+        })
+        .expect("a canvas node");
+        assert_eq!(canvas.style.width, Some(rux_layout::Len::Px(300.0)));
+        assert_eq!(canvas.style.height, Some(rux_layout::Len::Px(150.0)));
+        assert_eq!(canvas.children[0].image.as_ref().unwrap().fit, rux_layout::ObjectFit::Fill);
+        assert_eq!(canvas.access.role, rux_layout::AccessRole::Image);
+        assert_eq!(canvas.access.label.as_deref(), Some("A heart"));
+        let listed = doc.canvases();
+        assert_eq!(listed.len(), 1);
+        let key = &canvas.children[0].image.as_ref().unwrap().src[rux_layout::CANVAS_FRAME.len()..];
+        assert_eq!(listed[0].0, key);
+        assert!(listed[0].1.get::<rux_native::gpu::Surface>().is_some(), "the shell can draw it");
+
+        // One side given: the other follows by the box's proportions.
+        let doc = Document::from_source(
+            "<template><screen><canvas :surface=\"view\" style=\"width: 200px\" /></screen></template>
+             <script>use native::rts_gpu;\nlet view = rts_gpu.view();</script>",
+        )
+        .expect("load");
+        let canvas = find_node(&doc.root, &|n| n.children.first().and_then(|c| c.image.as_ref()).is_some()).unwrap();
+        assert_eq!(canvas.style.aspect_ratio, Some(2.0));
+        assert_eq!(canvas.style.width, Some(rux_layout::Len::Px(200.0)));
+    }
+
+    #[test]
+    fn a_canvas_without_a_surface_says_what_to_write() {
+        let said = |src: &str| {
+            let doc = Document::from_source(src).expect("load");
+            doc.diagnostics.warnings.iter().map(|w| w.message.as_str()).collect::<Vec<_>>().join("\n")
+        };
+        let w = said("<template><screen><canvas /></screen></template>");
+        assert!(w.contains("no `:surface`"), "{w}");
+        let w = said("<template><screen><canvas surface=\"view\" /></screen></template>");
+        assert!(w.contains("`:surface`, with the colon"), "{w}");
+        let w = said("<template><screen><canvas :surface=\"name\" /></screen></template><script>let name = \"heart\";</script>");
+        assert!(w.contains("not a `Surface`"), "{w}");
+        let w = said("<template><screen><canvas :surface=\"name\"><text>x</text></canvas></screen></template><script>let name = \"heart\";</script>");
+        assert!(w.contains("never shown"), "{w}");
     }
 
     /// A resource's properties: read in a binding, which follows a change

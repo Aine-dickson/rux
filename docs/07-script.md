@@ -2633,6 +2633,78 @@ fn toggle() {
   `@play`, `@pause`, `@ended`, `@timeupdate` and `@error` (see the
   elements reference).
 
+## Drawing with the GPU
+
+**`<canvas :surface="view" />` shows what the app's own Rust draws.** The app's
+`native/` crate builds a `rux::gpu::Surface` from something that is `Draw`,
+returns it from an export, and the element shows it. Rux makes a texture the
+size of the box on its own GPU device, hands the device, the queue and the
+texture to the Rust code before each frame that shows it, and composes the
+result as it composes a `<video>`'s picture. So the box clips, scrolls,
+rounds, fades and layers like any other. It is how a renderer that wants a
+`wgpu` device (3D, charts, a map) lives inside a page without copying pixels
+through the CPU.
+
+```rust
+// native/src/organ.rs
+use rux::gpu::{Draw, Frame, Next, Surface};
+
+struct Organ { turn: f32 }
+
+impl Draw for Organ {
+    fn draw(&mut self, f: &Frame) -> Next {
+        // Render into `f.view`, `f.width` by `f.height` physical pixels.
+        self.turn += 0.01;
+        Next::Again      // `Next::Wait` once nothing moves
+    }
+    fn released(&mut self, _target: u64) {}
+}
+
+#[rux::export]
+pub fn organ() -> Surface { Surface::new(Organ { turn: 0.0 }) }
+```
+
+```rux
+<script>
+use native::organ;
+let view = organ.organ();
+</script>
+<canvas :surface="view" label="A beating heart" class="organ" />
+```
+
+- **`surface`**: the `Surface` to show, bound, so a new value shows the new
+  drawing. A `<canvas>` with none, or one that is not a `Surface`, says so on
+  the console.
+- **Size.** The box is 300 by 150 until CSS says otherwise, and takes the
+  other side by those proportions when CSS gives one. The texture is the box
+  in CSS pixels times the scale factor, so it stays sharp on a dense screen,
+  and is made again when either changes. Unlike HTML's, a `<canvas>` has no
+  `width` and `height` attributes: the box is the resolution.
+- **The texture.** `Rgba8Unorm` with an `Rgba8UnormSrgb` view in `Frame::view`,
+  which is what most renderers want to draw into. Its alpha is unpremultiplied.
+  Everything it held is gone when it is made again, so clear it each frame.
+- **When a frame is drawn.** The first time, after the box changes size or
+  scale, after `Next::Again`, and after `Surface::request_frame()`, which any
+  thread may call. A box out of sight (scrolled away, in a window that is
+  hidden) is not drawn, and is drawn once more as it comes back. An idle
+  surface spends no frames.
+- **Input** is the element's own: `@press`, `@release`, `@drag`, `@wheel`,
+  `@gesturechange` and `@key` give the position in the element, the buttons
+  and modifiers, a drag that goes on past the edge and a two-finger pinch,
+  rotate and pan. The handler calls an export that takes the `Surface`
+  (`orbit(view, event.totalX)`), and the export changes what `draw` reads.
+- **One surface, several places.** The same `Surface` may be shown in two
+  elements or two windows. Each has its texture and its own `Frame::target`;
+  `released(target)` says when one is gone, so a depth buffer kept for it can
+  go too.
+- **A panic in `draw`** is caught: that surface stops drawing, the console
+  says why once, and the page carries on.
+- **Name it** with `label` (or `aria-label`), as an `<image>` is named: a
+  screen reader meets an image with that label.
+- **2D drawing from script** (a context with `fillRect`, paths and text, as
+  HTML's canvas has) is planned for this same element; today the content
+  comes from Rust.
+
 ## Secrets
 
 **`secrets.get(key)`, `secrets.set(key, value)` and `secrets.remove(key)`**

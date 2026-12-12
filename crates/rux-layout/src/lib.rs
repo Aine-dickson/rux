@@ -2147,6 +2147,17 @@ pub fn images_arrived() -> u64 {
 /// never read from anywhere.
 pub const VIDEO_FRAME: &str = "rux-video:";
 
+/// The `src` of a `<canvas>`'s picture, before the element's key: drawn from
+/// the texture the shell puts up for it, as a `<video>`'s frame is (Mava's
+/// MS-035).
+pub const CANVAS_FRAME: &str = "rux-canvas:";
+
+/// Whether `src` is a picture the shell puts up each frame (a `<video>`'s or
+/// a `<canvas>`'s) rather than one read from anywhere.
+pub fn is_frame(src: &str) -> bool {
+    src.starts_with(VIDEO_FRAME) || src.starts_with(CANVAS_FRAME)
+}
+
 /// Whether `src` is fetched from the network (`http:` or `https:`) rather than
 /// read, so the painter waits for it instead of looking on the disk.
 pub fn is_remote(src: &str) -> bool {

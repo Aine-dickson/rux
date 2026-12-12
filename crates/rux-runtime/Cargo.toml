@@ -47,4 +47,4 @@ ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 # it must show on this machine.
 [dev-dependencies]
 jiff = "1"
-rux-native = { workspace = true, features = ["macros"] }
+rux-native = { workspace = true, features = ["macros", "gpu"] }

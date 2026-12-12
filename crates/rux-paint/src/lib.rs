@@ -183,7 +183,8 @@ impl ImageCache {
         self.held
     }
 
-    /// What a `<video>` shows now ([`rux_layout::VIDEO_FRAME`] and its key),
+    /// What a `<video>` or a `<canvas>` shows now ([`rux_layout::VIDEO_FRAME`] or
+    /// [`rux_layout::CANVAS_FRAME`], and its key),
     /// or `None` once it has gone. Not counted against the budget: a video
     /// replaces its one picture, and stops when out of sight.
     pub fn set_frame(&mut self, src: &str, frame: Option<ImageBrush>) {
@@ -199,7 +200,7 @@ impl ImageCache {
     }
 
     fn picture(&mut self, src: &str) -> Option<&Picture> {
-        if src.starts_with(rux_layout::VIDEO_FRAME) {
+        if rux_layout::is_frame(src) {
             if !self.frames_drawn.contains(src) {
                 self.frames_drawn.insert(src.to_string());
             }
@@ -1899,7 +1900,34 @@ fn build(
 
 #[cfg(test)]
 mod tests {
-    use super::decode_bounded;
+    use super::{decode_bounded, ImageCache};
+
+    /// A `<canvas>`'s picture is the shell's to give, as a `<video>`'s is
+    /// (Mava's MS-035): found under its key, never read from disk, and
+    /// reported as drawn once it was.
+    #[test]
+    fn a_canvas_frame_is_what_the_shell_put_up() {
+        use vello::peniko::{Blob, ImageAlphaType, ImageBrush, ImageData, ImageFormat};
+        let mut cache = ImageCache::new();
+        let src = format!("{}abc", rux_layout::CANVAS_FRAME);
+        assert!(cache.picture(&src).is_none(), "nothing up yet, and nothing read from disk");
+        assert!(cache.take_frames_drawn().contains(&src), "asked for, so it counts as drawn");
+        let image = ImageData {
+            data: Blob::new(std::sync::Arc::new([0u8; 4])),
+            format: ImageFormat::Rgba8,
+            alpha_type: ImageAlphaType::Alpha,
+            width: 1,
+            height: 1,
+        };
+        cache.set_frame(&src, Some(ImageBrush::new(image)));
+        assert!(cache.picture(&src).is_some());
+        assert!(cache.take_frames_drawn().contains(&src));
+        cache.set_frame(&src, None);
+        assert!(cache.picture(&src).is_none());
+        // A path that only looks like one is read as a path.
+        assert!(!rux_layout::is_frame("rux-canvas.png"));
+        assert!(rux_layout::is_frame("rux-video:x") && rux_layout::is_frame(&src));
+    }
 
     /// Four 64 x 64 pictures (16 KB each decoded) on disk.
     fn pictures(tag: &str) -> Vec<String> {
