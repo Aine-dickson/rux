@@ -3,6 +3,10 @@
 Read this first. Keep it short; history goes to an archive, not here.
 Last updated 2026-12-10 (Mava's MS-025 to MS-028 built, local on `build/v0.10`; see below). The `r-remote` line below it (2026-11-29) is unchanged.
 
+## 2026-12-12: Mava MS-031, MS-032, MS-033 built (local, unpushed, `build/v0.10`)
+
+Commits `384b138` (component `@keyframes` were never read), `56076ea` (ordinary window place trusted only after 250 ms, `window_memory::Ordinary`), `83144fc` (`focus()` finds a text field by model/row/instance; path was stale after a write in the same handler). Statuses in `docs/field-reports/mava-studio-2.md`. None driven in a window; Mava should re-run each. Left: `scrollIntoView`/`scrollBy`/`scrollTo`/`tap` handles still use paths (same flaw). Next: owner decides; `urbandrop.md` edits are not this work.
+
 ## 2026-12-10: Mava limits MS-025 to MS-028 (local, unpushed, on `build/v0.10`)
 
 Commits `5e18647` (MS-025 `resizeTo` under the overlay), `f2da709` (MS-028 `InputEvent.data` and key/input order), `214649e` (MS-027 CSS tab stops), `7eaaa38` (MS-026 step 1, `window.screens` and `window.screen`), and the MS-026 step 2 commit (`[window] remember`, `window_memory.rs`). Statuses are in `docs/field-reports/mava-studio-2.md`. Not driven in a window: MS-027, and MS-028's key burst (the agent cannot give the Rux window the foreground; Mava should re-run `HELLO{ENTER}  world`). Not run: a monitor unplugged, macOS, Linux. Decisions (owner, 2026-12-10): both `window.screens` and `remember`, off by default, main window only, 100 px reachable rule, taskbar not subtracted. Next: owner decides what follows; `docs/field-reports/urbandrop.md` has uncommitted edits that are not this work. Traps: linker out of memory with parallel test builds (use `-j 1`); disk fills (delete `target/debug/**/*.pdb`).
