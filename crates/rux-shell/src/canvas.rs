@@ -97,6 +97,11 @@ pub(crate) fn prepare(
     renderer: &mut vello::Renderer,
     images: &mut rux_paint::ImageCache,
 ) {
+    // A page with no canvas, and none left to let go, pays nothing: this runs
+    // every frame of every window.
+    if canvases.is_empty() && !ON_GPU.with(|on| on.borrow().keys().any(|(w, _)| *w == window)) {
+        return;
+    }
     let mut boxes: HashMap<&str, (f32, f32)> = HashMap::new();
     for p in paints {
         if let Paint::Image(i) = p {
