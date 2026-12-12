@@ -28,6 +28,8 @@ vello.workspace = true
 rux-layout.workspace = true
 rux-paint.workspace = true
 rux-runtime.workspace = true
+# `<canvas>` draws what `rux::gpu::Surface` holds.
+rux-native = { workspace = true, features = ["gpu"] }
 rux-text.workspace = true
 rux-reactive.workspace = true
 # `std::time::Instant` panics on wasm; web-time swaps in the browser clock there

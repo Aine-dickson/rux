@@ -817,8 +817,7 @@ pub(crate) fn upload(
 /// After a frame's scene is built: each video learns whether the painter drew
 /// it. One that came into sight with a newer picture than it drew asks for
 /// another frame at once.
-pub(crate) fn after_scene(players: &[(String, Arc<Player>)], images: &mut rux_paint::ImageCache) {
-    let drawn = images.take_frames_drawn();
+pub(crate) fn after_scene(players: &[(String, Arc<Player>)], drawn: &std::collections::HashSet<String>) {
     for (key, player) in players {
         let shown = drawn.contains(&format!("{}{key}", rux_layout::VIDEO_FRAME));
         let was = player.shown.swap(shown, Ordering::AcqRel);

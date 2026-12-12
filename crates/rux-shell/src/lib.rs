@@ -41,6 +41,10 @@ mod sound;
 /// `<video>`'s player and its pictures' road to the screen.
 #[cfg(not(target_arch = "wasm32"))]
 mod video;
+/// `<canvas :surface>`: what the app's Rust draws on the window's device
+/// (Mava's MS-035).
+#[cfg(not(target_arch = "wasm32"))]
+mod canvas;
 #[cfg(target_arch = "wasm32")]
 mod web_sound;
 mod files;
@@ -8685,6 +8689,19 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             let upload = web_sound::upload;
             upload(&videos, &device_handle.device, &device_handle.queue, &mut state.renderer, images);
+            // Each `<canvas>` the app's Rust draws, in the same place and for
+            // the same reason.
+            #[cfg(not(target_arch = "wasm32"))]
+            canvas::prepare(
+                u64::from(state.window.id()),
+                &document.canvases(),
+                &layout.paints,
+                scale,
+                &device_handle.device,
+                &device_handle.queue,
+                &mut state.renderer,
+                images,
+            );
         }
         // A `filter` or `backdrop-filter` is drawn apart, and run through its
         // passes just before the frame is drawn: see `filter`.
@@ -8693,8 +8710,16 @@ impl App {
         });
         // Which videos were drawn: one out of sight stops writing its
         // pictures in until it is back.
+        // The pictures the painter drew, taken once for the videos and the
+        // canvases both.
         #[cfg(not(target_arch = "wasm32"))]
-        video::after_scene(&videos, images);
+        {
+            let drawn = images.take_frames_drawn();
+            video::after_scene(&videos, &drawn);
+            if canvas::after_scene(u64::from(state.window.id()), &drawn) {
+                state.window.request_redraw();
+            }
+        }
         #[cfg(target_arch = "wasm32")]
         {
             self.video_frames = web_sound::after_scene(&videos, images);
@@ -10786,6 +10811,8 @@ impl Shell {
             window_module::as_window(Some(id), || app.document.shut_down());
         }
         let window = app.as_ref().and_then(|a| a.state.as_ref().map(|s| s.window.clone()));
+        // Every `<canvas>` in it lets go of its place.
+        canvas::window_gone(u64::from(id));
         // What holds the window besides its own state, or it would not close.
         window_module::detach(id);
         if let Some(window) = &window {
@@ -13459,6 +13486,12 @@ fn wake_on_answers(event_loop: &EventLoop<RuxEvent>) {
     let proxy = event_loop.create_proxy();
     #[cfg(not(target_arch = "wasm32"))]
     {
+        // A surface asking for a frame from another thread wakes the windows
+        // the same way.
+        let canvas_proxy = proxy.clone();
+        rux_runtime::native::gpu::set_waker(move || {
+            let _ = canvas_proxy.send_event(RuxEvent::VideoFrame);
+        });
         let proxy = proxy.clone();
         video::set_frame_wake(move || {
             let _ = proxy.send_event(RuxEvent::VideoFrame);

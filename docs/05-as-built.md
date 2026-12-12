@@ -878,6 +878,36 @@ behind. A 1080p60 H.264 file with its sound passes over 0 to 3 frames in
 300 on the dev machine. **Scrolled out of sight**, a video plays on, its
 sound too, and its pictures stop being drawn until it is back.
 
+### `<canvas>`: what the app's Rust draws on the GPU
+
+```rux
+<canvas :surface="view" label="A beating heart" class="organ" />
+```
+A box whose picture is a `rux::gpu::Surface` a native export returned
+(Mava's MS-035; the script side is "Drawing with the GPU" in `07-script`). It
+is a `<video>` without a decoder: the same texture road. One texture per
+element in each window, `Rgba8Unorm` with an `Rgba8UnormSrgb` view and the
+usage a renderer needs (`RENDER_ATTACHMENT`, `TEXTURE_BINDING`, `COPY_SRC`),
+registered with vello (`register_texture`) on the window's own device, and
+drawn by the painter as an `<image>` whose `src` is `rux-canvas:` and the
+element's key (`rux_layout::CANVAS_FRAME`, one `is_frame` test beside the
+video's). So the box clips, scrolls, rounds (the element clips its picture
+to its radius), fades and layers as an image does, with no copy through the
+CPU. `wgpu` is the version vello builds on (29.0.4 in `Cargo.lock`), so a
+renderer on the same version shares the device.
+
+`crates/rux-shell/src/canvas.rs` keeps the textures. Before each scene
+(`prepare`, beside `video::upload`) every canvas the layout shows is drawn if a
+frame is wanted: the first, a new size or scale (a new texture and a new
+`Frame::target`), `Next::Again` from the last frame, or a `request_frame`
+from any thread (it wakes the windows as a video's frame does). After the
+scene (`after_scene`, which shares the painter's drawn set with the videos) a
+box that was not drawn keeps what it wants and gets one frame as it comes
+back; one the layout stops showing keeps its texture for 30 seconds, so
+scrolling in and out is not a remake, then lets go. A panic in `draw` is
+caught, the console says so once, and the surface draws no more. A canvas in
+a remote view and the web build are not served (see the roadmap).
+
 ### Layout: **use `display: flex`**
 > Docs 01–04 describe an inline/block-by-role model. Rux does not have one:
 > the rules below are what applies.

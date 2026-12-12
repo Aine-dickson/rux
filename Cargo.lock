@@ -3414,6 +3414,7 @@ dependencies = [
  "rfd",
  "rux-audio",
  "rux-layout",
+ "rux-native",
  "rux-paint",
  "rux-reactive",
  "rux-runtime",

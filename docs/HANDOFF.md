@@ -1,7 +1,11 @@
 # Handoff
 
 Read this first. Keep it short; history goes to an archive, not here.
-Last updated 2026-12-10 (Mava's MS-025 to MS-028 built, local on `build/v0.10`; see below). The `r-remote` line below it (2026-11-29) is unchanged.
+Last updated 2026-12-12 (Mava's MS-035 `<canvas>` built, local on `build/v0.10`; see below). The `r-remote` line below it (2026-11-29) is unchanged.
+
+## 2026-12-12: Mava MS-035 `<canvas>` built (local, unpushed, `build/v0.10`)
+
+Opus planned (plan file `~/.claude/plans/joyful-dancing-parrot-of-bc1e5e8a-1897-4b5c-bad4-f11a2f36aeec.md`), Sonnet built. Commits: `0a2e350` (`rux::gpu`: `Surface`, `Draw`, `Frame`, `Next`, behind a `gpu` feature; `wgpu` 29.0.4 added to the workspace), `b7be0a1` (`Surface` nameable in script), `0c0f007` (`<canvas :surface>` in rux-style, `Document::canvases()`, painter treats `rux-canvas:` as a video frame) and the shell/docs commit after it (`crates/rux-shell/src/canvas.rs`, mirrors `video.rs`). Owner decisions: the element is `<canvas>` (to grow a 2D context later), input goes through the element's own script events. Driven on the desktop (fixture `C:/Users/USER/Mobile/rux-harness/canvas-gpu`, `use.ps1` against a running app; `rux run` needs the Windows-style absolute path). Left, all in `docs/06-roadmap.md` v0.10 item 0: 2D drawing from script (own Opus plan; API to the owner first), device loss, the web build, Android drive, a canvas in a remote view, a resize and a second window not driven. `swap_tests::a_leaving_page_is_visible_for_its_whole_transition` failed once in a full `rux-runtime --lib` run (timing) and passed alone three times. Next: owner decides; Mava re-runs with SVF. `urbandrop.md` edits are not this work.
 
 ## 2026-12-12: Mava MS-031, MS-032, MS-033 built (local, unpushed, `build/v0.10`)
 

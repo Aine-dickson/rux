@@ -2771,14 +2771,14 @@ fn build_canvas(
             deps.extend(read);
             match v {
                 Some(Value::Opaque(o)) if o.label == "Surface" => reg.canvases.push((key.clone(), Value::Opaque(o))),
-                other => located(el.attr_line(":surface"), || {
-                    let said = match other {
-                        None | Some(Value::Null) => "nothing yet".to_string(),
-                        Some(v) => describe_value(&v),
-                    };
+                // Nothing yet is no fault: a `Surface?` is set when its
+                // export has answered, and `rux check` has no code to call.
+                None | Some(Value::Null) => {}
+                Some(other) => located(el.attr_line(":surface"), || {
                     warn(format!(
-                        "`:surface` on a `<canvas>` is {said}, not a `Surface`. Give it what a native export \
-                         returns as `rux::gpu::Surface`: `<canvas :surface=\"view\" />`"
+                        "`:surface` on a `<canvas>` is {}, not a `Surface`. Give it what a native export \
+                         returns as `rux::gpu::Surface`: `<canvas :surface=\"view\" />`",
+                        describe_value(&other)
                     ))
                 }),
             }
@@ -2817,6 +2817,11 @@ fn build_canvas(
     }
     if style.display == Display::Inline {
         style.display = Display::Block;
+    }
+    // A replaced element's picture follows its rounded corners, as a
+    // browser's canvas does.
+    if style.overflow == rux_layout::Overflow::Visible {
+        style.overflow = rux_layout::Overflow::Clip;
     }
     let mut picture = ImageContent::new(format!("{}{key}", rux_layout::CANVAS_FRAME));
     picture.fit = ObjectFit::Fill;
