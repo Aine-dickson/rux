@@ -1943,6 +1943,48 @@ thread_local! {
         std::cell::RefCell::new(Rc::new(HashMap::new()));
 }
 
+thread_local! {
+    /// The `@keyframes` of the components' own `<style>`s, by name, read at
+    /// the start of a whole build. A document's `@keyframes` win over them.
+    static COMPONENT_KEYFRAMES: std::cell::RefCell<(u64, Rc<HashMap<String, Rc<[Keyframe]>>>)> =
+        std::cell::RefCell::new((0, Rc::new(HashMap::new())));
+}
+
+/// Read the `@keyframes` a component's `<style>` writes. CSS names them
+/// globally, so a box anywhere may run one a component declares; a rebuild of
+/// part of the tree keeps what the last whole build read.
+fn register_component_keyframes(components: &HashMap<String, Sfc>) {
+    use std::hash::{Hash, Hasher};
+    let mut names: Vec<&String> = components.keys().collect();
+    names.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for n in &names {
+        let c = &components[*n];
+        n.hash(&mut h);
+        c.style.hash(&mut h);
+        for i in &c.style_includes {
+            i.css.hash(&mut h);
+        }
+    }
+    let print = h.finish();
+    if COMPONENT_KEYFRAMES.with(|r| r.borrow().0 == print) {
+        return;
+    }
+    let mut frames = HashMap::new();
+    for n in names {
+        let c = &components[n];
+        for css in c.style_includes.iter().map(|i| i.css.as_str()).chain(std::iter::once(c.style.as_str())) {
+            if !css.contains("keyframes") {
+                continue;
+            }
+            if let Ok(sheet) = StyleSheet::parse(css, ParserOptions::default()) {
+                gather_keyframes(&sheet.rules.0, &mut frames);
+            }
+        }
+    }
+    COMPONENT_KEYFRAMES.with(|r| *r.borrow_mut() = (print, Rc::new(frames)));
+}
+
 /// One keyframe as written: where it sits, from 0 to 1, and its declarations.
 #[derive(Clone, Debug)]
 struct Keyframe {
@@ -3261,6 +3303,7 @@ pub fn build_styled_tree_stateful(
     // threaded, beside the two other build-scoped registers below.
     set_build_env(env);
     register_properties(sfc);
+    register_component_keyframes(components);
     forget_interpreted();
 
     // What a `to=` is checked against. Refreshed per build rather than per load
@@ -7289,9 +7332,10 @@ fn keyframe_animations(
         return None;
     }
     let all = KEYFRAMES.with(|k| Rc::clone(&k.borrow()));
+    let of_components = COMPONENT_KEYFRAMES.with(|k| Rc::clone(&k.borrow().1));
     let mut out = Vec::new();
     for spec in specs {
-        let Some(frames) = all.get(&spec.name) else {
+        let Some(frames) = all.get(&spec.name).or_else(|| of_components.get(&spec.name)) else {
             warn_once(format!("`animation` names `{}`, and there is no `@keyframes {}`", spec.name, spec.name));
             continue;
         };
@@ -17794,6 +17838,18 @@ mod tests {
         let chip = "<template>\n  <view class=\"chip\"></view>\n</template>\n\
                     <style>\n  .chip { width: 200px; }\n</style>\n";
         assert_eq!(component_root(DOC, chip).style.width, Some(Len::Px(200.0)));
+    }
+
+    /// A component's own `@keyframes` run (Mava MS-031): only the document's
+    /// sheets used to be read for them, so the animation named nothing.
+    #[test]
+    fn a_components_own_keyframes_animate_its_box() {
+        let chip = "<template>\n  <view class=\"chip\"></view>\n</template>\n\
+                    <style>\n  .chip { animation: blink 0.6s infinite alternate; }\n  @keyframes blink { from { opacity: 1; } to { opacity: 0; } }\n</style>\n";
+        let node = component_root(DOC, chip);
+        let list = node.style.animations().expect("the component's animation");
+        assert_eq!(list[0].name, "blink");
+        assert_eq!(list[0].steps.len(), 2);
     }
 
     /// `padding: 1rem` used to be dropped on the floor, with no warning.
