@@ -322,3 +322,23 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Mava workaround:** a `setInterval` toggles a signal.
 - **Not yet known:** what in the Mava app stops the animator (a native module, `title-bar = "overlay"`, the shell's idle redraw, a component's style scope).
 - **Status:** open; needs a reduction from the Mava app.
+
+## MS-032 Closing the window while it is maximized loses the size and place it had before
+
+- **Found:** 2026-12-11, Mava (driving `[window] remember = true`), `build/v0.10` at `7d9b9fc`, Windows at 150%.
+- **Mava record:** L-039.
+- **Limit:** a run that started at an ordinary size (1700 x 983 physical pixels at 150%, place 150,80) was maximized with the title-row button and closed. `window.json` then held `{"height":720,"maximized":true,"width":1280,"x":-11,"y":-11}`: the maximized rectangle, not the ordinary one. The next run came up maximized (correct), and restoring from maximized gave 1750 x 1028 at -11,-11 instead of the 1700 x 983 at 150,80 the window had before. The size and place are what `[window] remember` promises to keep.
+- **Reproduction:** `[window] remember = true`; start, move and resize, click maximize, close; read `window.json`; start, click restore.
+- **Mava workaround:** none.
+- **Not yet known:** whether `open.normal` is updated by the resize event that maximizing causes, before `is_maximized` reads true (see `window_module::remembered`). A maximized close after a maximized start kept the maximized rectangle too.
+- **Status:** open.
+
+## MS-033 The first click into a text field after a click on another element does not give it the keyboard
+
+- **Found:** 2026-12-11, Mava (the code editor, driven in a window), `build/v0.10` at `7d9b9fc`, Windows.
+- **Mava record:** L-040.
+- **Limit:** the editor's tap handler calls `query("#ce-cap")[0].focus()` on a hidden `<input r-model>` that follows the caret. After a tap on a different element (a fold chevron, the maximize button of the dock) the next tap on the text calls `focus()` and the runtime warns "focus() was called on an element that is not a text input, so nothing was focused"; typed keys then go nowhere. A second tap on the text works, and so does every tap after it, until another element is tapped.
+- **Reproduction:** in the Mava Studio code editor, tap a fold chevron, tap a line, type: nothing is typed. Tap the line again, type: it is typed. Seen on four of four first taps after a chevron or maximize tap, and on none after a tap on the text.
+- **Mava workaround:** none.
+- **Not yet known:** whether the `path` `query()` returns is stale after the earlier tap changed the tree (rows added or removed, the dock resized), so `node_at(path)` finds another node with no model.
+- **Status:** open; not isolated in a small document.
