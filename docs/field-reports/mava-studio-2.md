@@ -342,3 +342,13 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Mava workaround:** none.
 - **Not yet known:** whether the `path` `query()` returns is stale after the earlier tap changed the tree (rows added or removed, the dock resized), so `node_at(path)` finds another node with no model.
 - **Status:** fixed on `build/v0.10` (2026-12-12), reproduced in a unit test, not driven in a window. The guess about a stale path was right in kind: `query()` hands out a path as the tree stood when the handler began, and `focus()` is applied after the handler, so any write in the same handler that adds or removes nodes before the field (the tap handler also moves the caret and the current-line marks, which a tap after a chevron or maximize changes) leaves the path pointing at another node, with no model. A text field now carries what it is known by (`r-model`, row, instance) in its handle, and `focus()` finds it again by that (`ElementFacts.field`, `ElementAction::Focus`). Tests: `focus_after_a_write_that_moves_the_field_in_the_same_handler`, and a guard that a tap which changed the tree earlier is fine. **Left:** `scrollIntoView`, `scrollBy`, `scrollTo` and `tap` on a handle still use the path and have the same flaw if a handler moves the element after finding it. Please re-run the chevron, tap a line, type sequence.
+
+## MS-034 Restoring from a maximized start brings the window back 30 logical px taller
+
+- **Found:** 2026-12-12, Mava (re-driving MS-032), `build/v0.10` at `4a36719`, Windows at 150%.
+- **Mava record:** L-041.
+- **Limit:** with `[window] remember = true` and a saved normal rectangle of 1118.67 x 648 logical at 150,80 plus `maximized: true`, the window starts maximized. Restoring it gives 150,80 and the right width, but a height 30 logical px (the caption row of `title-bar = "overlay"`) too tall: 678 saved on the next close. A normal start after that comes up at 648 again.
+- **Reproduction:** start, move and resize (150,80, 1700 x 983 px), maximize, close; start (maximized), click restore, read the size, close and read `window.json`.
+- **Mava workaround:** none.
+- **Not yet known:** whether the saved size is applied to the normal rectangle after the window is maximized, past the fix of MS-025 which covers a normal start.
+- **Status:** open.
