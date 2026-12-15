@@ -198,7 +198,7 @@ pub fn prelude_types() -> Vec<(String, String)> {
 
 /// Where a pointer is, as every gesture's `event` has it.
 const POINTER_FIELDS: &str = "x: float, y: float, pageX: float, pageY: float, \
-    width: float, height: float, button: int, ctrl: bool, shift: bool, alt: bool, meta: bool, primary: bool,     touches: { id: int, x: float, y: float }[]";
+    width: float, height: float, button: int, buttons: int, ctrl: bool, shift: bool, alt: bool, meta: bool, primary: bool,     touches: { id: int, x: float, y: float }[]";
 /// How far a drag or a swipe has gone, from where it landed and from the last move.
 const TRAVEL_FIELDS: &str = "totalX: float, totalY: float, moveX: float, moveY: float";
 

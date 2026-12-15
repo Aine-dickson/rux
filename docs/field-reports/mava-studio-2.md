@@ -383,3 +383,63 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
   8. **Platforms** (9): driven on Windows, the Android emulator and a browser (WebGPU, Brave). Two web limits: a panic in `draw` ends the page (`panic = "abort"`), and `request_frame` from another thread does not wake the window, so on the web keep `Next::Again` going or call it from a handler. No physical phone. A canvas inside a remote view is not served. There is no recovery from a lost device (the roadmap names it).
   The reference is "Drawing with the GPU" in `docs/07-script.md`; the driven checks are in `docs/08-user-tests.md`. The answer to the open question: yes, vello composes a texture the application holds on the same device (`register_texture`), which is what `<video>` already did. Please re-run with SVF and say what a real renderer finds.
 - **Driven by Mava (2026-12-12, pin `7d46f97`, Windows at 150%):** the real SVF renderer (`svf-render` 0.1.0 at `e9ec6c9`, wgpu 29.0.4, one wgpu in the lock) draws the heartbeat item (a 3D heart with labels, a colour key and a caption) into the texture `<canvas :surface>` gives it, in the main window and in the preview window from one `Surface` (two textures). Play and Pause move it; a slider bound to the item's cycle position changes the picture (blood particles and the key appear mid-cycle); the canvas clips with its box and a sibling `<view>` with `z-index` shows over it. A headless test draws a frame into a texture built the way `Frame` describes (`Rgba8Unorm` with an `Rgba8UnormSrgb` view) and reads back more than 1000 non-transparent pixels. Nothing in Rux got in the way. **Not driven:** `@drag`, `@wheel` and gestures on the canvas (orbit and zoom come next), a resize or scale change with SVF's renderer (a renderer is made again when the texture size changes), a lost device. **Mava record:** L-044, fixed upstream, wired and driven.
+
+## MS-036 `@drag` is primary-button only; middle-button pan cannot be built
+
+- **Found:** 2026-12-12, Mava feature F14c (pick-and-pan on a structure node), `build/v0.10` at `3bc6161`.
+- **Mava record:** L-045.
+- **Limit:** `@drag` fires for the left (primary) button only. The middle button fires `@press` and `@release` but not `@drag`, and there is no raw mouse-move event a handler can use to track position while a non-primary button is held. Mava needs middle-button pan (press-move-release with the middle button) for the structure canvas, which is a common 3D navigation convention. Without position tracking on middle-button down, the gesture cannot be built.
+- **Reproduction:** add `@press="log(event.button)"` and `@drag="log(event.button)"` to any element, then click with the middle button: `@press` fires with `button = 1`, `@drag` never fires even as the pointer moves.
+- **Mava workaround:** none; the orbit button puts a primary-button capture layer. Middle-button pan is not provided.
+- **Suggested fix:** fire `@drag` for any button whose `@press` was handled, with `event.button` matching, so the app can distinguish primary and middle drags. Alternatively expose a low-level `@pointermove` with `event.button` and `event.buttons` (like the web's `PointerEvent`).
+- **Status:** built 2026-12-15 as `@pointermove` (owner chose one event for MS-036 and MS-038): any element, `event.buttons`, `event.button` is -1. Not yet re-run by Mava.
+
+## MS-037 `@gesturechange` requires a touchscreen; trackpad pinch does not fire it
+
+- **Found:** 2026-12-12, Mava feature F14c (pick-and-pan on a structure node), `build/v0.10` at `3bc6161`.
+- **Mava record:** L-046.
+- **Limit:** `@gesturestart`, `@gesturechange` and `@gestureend` fire only when two physical touch contacts are on a touchscreen simultaneously. The macOS trackpad sends a separate "magnify" event (not touch contacts), and the Windows Precision Touchpad sends pointer gestures, neither of which Rux translates to `@gesturechange`. Mava needs two-finger pinch to zoom a 3D structure, which is the natural gesture on a laptop trackpad. The `docs/07-script.md` entry for the events already says "Not built: a trackpad's pinch on macOS (the platform reports it as its own event) and a mouse standing in for two fingers."
+- **Reproduction:** open the Studio on a laptop with a Precision Touchpad; two-finger pinch over a structure canvas: `@gesturechange` does not fire.
+- **Mava workaround:** none; the wheel scroll (`@wheel`, which fires for two-finger vertical scroll) already zooms the structure on a trackpad. Pinch-to-zoom is not provided.
+- **Suggested fix:** on macOS, translate `NSMagnificationGestureRecognizer` events to `@gesturechange` with `event.scale`. On Windows, translate `WM_POINTER` pinch gesture messages. This fills the gap the note in the docs already names.
+- **Status:** open
+
+## MS-038 `<canvas :surface>` has no pointer-move event (and Rux has no hover event on any element)
+
+- **Found:** 2026-12-12, Mava feature F14c (hover-pick on a structure node), `build/v0.10` at `3bc6161`.
+- **Mava record:** L-047.
+- **Limit:** The `<canvas :surface>` element's declared input set (`docs/07-script.md`, "Drawing with the GPU") is `@press`, `@release`, `@drag`, `@wheel`, `@gesturechange` and `@key`. No event fires as the cursor moves over the canvas without a button held. This is not specific to the canvas: no element in Rux has a hover or pointer-move event (`@hover`, `@mouseenter`, `@pointermove`). Only the `:hover` style state exists, and it restyles a box without telling the app. The SVF Explorer updates the displayed part name on every `CursorMoved` platform event (hover tracking). Mava cannot replicate that: pick is only available on `@tap`, which requires a full press-and-release cycle.
+- **Reproduction:** add `@pointermove="log(event)"` (or `@hover`) to a `<canvas :surface>` element: the attribute is not in the vocabulary. Then move the pointer over it without pressing any button: no event fires.
+- **Mava workaround:** none; tap-to-pick is provided. Hover-pick is not.
+- **Suggested fix:** a general `@pointermove` event on any element, firing with `x` and `y` in element coordinates plus `event.button` and `event.buttons`, as the web's `PointerEvent` does. It would also answer MS-036. This is a new event, so it goes to the owner first (checked against the code 2026-12-15: only the `:hover` style state exists today).
+- **Status:** built 2026-12-15 as `@pointermove` (owner chose one event for MS-036 and MS-038): any element, `event.buttons`, `event.button` is -1. Not yet re-run by Mava.
+
+## MS-039 `rux::gpu::Draw` requires `Send`; a browser build cannot meet it for a renderer that keeps wgpu resources
+
+- **Found:** 2026-12-15, Mava day-1 web spike (SVF in the player), `build/v0.10` at `5291d0b`.
+- **Mava record:** L-048.
+- **Limit:** `pub trait Draw: Send + 'static` (`crates/rux-native/src/gpu.rs`). On `wasm32-unknown-unknown` wgpu 29's WebGPU backend holds `Rc` handles, so `wgpu::Buffer`, `Texture` and the rest are `!Send`. A `Draw` that keeps them between frames (SVF's `SceneRenderer`) fails with `Rc<...> cannot be sent between threads safely`. The browser page is one thread, so the bound has no use there. The canvas element itself works on the web since `5291d0b` (before it, `canvas::prepare` was not called on wasm32 and a canvas stayed empty).
+- **Reproduction:** `cargo check --target wasm32-unknown-unknown` on a crate whose `Draw` impl holds a `wgpu::Texture`.
+- **Mava workaround:** experiment only: an `unsafe impl Send` wrapper on branch `spike/player-svf-web`. With it, SVF's 3D circuit draws in Edge over WebGPU: labels, caption, a lit lamp, the story clock advancing, 16 draws in the first seconds, a 12.4 MB module. Not kept in `main`.
+- **Suggested fix:** on wasm32 relax the bound to `'static` (a `cfg`-split trait), with the draw held without `Send` there.
+- **Status:** open
+
+## MS-040 A `computed` built from a prop is one update behind when a template `r-for` reads it
+
+- **Found:** 2026-12-15, Mava dock tab add and delete, `build/v0.10` at `5291d0b`.
+- **Mava record:** L-049.
+- **Limit:** a component declares `prop view: View;` and `computed items: AssetEntry[] = view.assets.filter(a => a.kind == "item");`, and the template has `<view r-for="p in items" r-key="p.id">`. When the parent passes a new `view` (an asset added or removed), the list renders the previous value of `items`: it is always one update behind. Another component that loops `r-for="a in view.assets"` over the same prop is current.
+- **Reproduction:** as above. Remove two assets one after another: after the first removal the row stays, after the second the first row goes and the second stays. Replacing the loop with `r-for="p in view.assets"` and moving the filter into the `r-if` makes it exact.
+- **Mava workaround:** none kept; the inline loop was a diagnostic only.
+- **Suggested fix:** a computed read during a template pass should recompute when a prop it reads has changed in the same pass.
+- **Status:** open
+
+## MS-041 A component's `effect` is not woken when a prop changes after mount
+
+- **Found:** 2026-12-15, Mava dock code editor, `build/v0.10` at `5291d0b`.
+- **Mava record:** L-050.
+- **Limit:** `05-as-built.md` ("`computed` and `effect` work inside a component") says an effect re-runs when what it read moves, including its props. A component `code-editor` with `prop source: string; prop asset: string;` holds `effect { let s = source; let a = asset; if a != opened { opened = a; ed.open(s); ... } }`. The parent changes both props when another file is chosen. The component's template follows (`{{ asset }}` shows the new id), the effect does not run again. A reduced probe, `effect { let pa = asset; probe = pa; }`, also stays on the value from mount. Choosing A, B, A leaves it on A each time, so it is not one step late. In the parent component, effects reading the same signals re-run normally.
+- **Reproduction:** parent with `let id = signal("a");` and `<child :asset="id" />`; child with `prop asset: string; let probe = signal(""); effect { let pa = asset; probe = pa; }` and `{{ asset }} {{ probe }}`; a button in the parent sets `id = "b"`. Expected `b b`, seen `b a`. Not yet run as a standalone example: seen in the Studio.
+- **Mava workaround:** none; the code editor stays on the first file opened in the dock.
+- **Suggested fix:** wake a component's effects when a prop they read is set by the parent. See MS-040 for the `computed` case.
+- **Status:** open

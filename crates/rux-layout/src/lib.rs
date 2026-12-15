@@ -3898,6 +3898,11 @@ pub enum Gesture {
     GestureChange,
     /// One of the two fingers lifted, or the system took them.
     GestureEnd,
+    /// The pointer moved over the box, whatever button is or is not held.
+    /// Raw traffic like `@wheel`: it goes to the nearest element above the
+    /// pointer with `@pointermove` and never starts a press (Mava's MS-036 and
+    /// MS-038).
+    PointerMove,
 }
 
 impl Gesture {
@@ -3906,7 +3911,7 @@ impl Gesture {
     pub fn starts_press(self) -> bool {
         !matches!(
             self,
-            Gesture::ContextMenu | Gesture::DoubleTap | Gesture::Wheel | Gesture::GestureStart | Gesture::GestureChange | Gesture::GestureEnd
+            Gesture::ContextMenu | Gesture::DoubleTap | Gesture::Wheel | Gesture::GestureStart | Gesture::GestureChange | Gesture::GestureEnd | Gesture::PointerMove
         )
     }
 
@@ -3929,6 +3934,7 @@ impl Gesture {
             "gesturestart" => Some(Gesture::GestureStart),
             "gesturechange" => Some(Gesture::GestureChange),
             "gestureend" => Some(Gesture::GestureEnd),
+            "pointermove" => Some(Gesture::PointerMove),
             _ => None,
         }
     }
@@ -4095,6 +4101,8 @@ pub struct Owners {
     pub double: Option<u32>,
     /// The nearest element above with `@wheel`.
     pub wheel: Option<u32>,
+    /// The nearest element above with `@pointermove`.
+    pub moved: Option<u32>,
     /// The nearest element above with any of `@gesturestart`, `@gesturechange`
     /// and `@gestureend`.
     pub pinch: Option<u32>,
@@ -4130,6 +4138,11 @@ impl Owners {
                 Some(seq)
             } else {
                 above.wheel
+            },
+            moved: if node.gestures.iter().any(|(g, _)| *g == Gesture::PointerMove) {
+                Some(seq)
+            } else {
+                above.moved
             },
             pinch: if node.gestures.iter().any(|(g, _)| g.is_two_finger()) {
                 Some(seq)
@@ -4214,6 +4227,12 @@ pub fn double_at(hits: &[HitRegion], x: f32, y: f32) -> Option<&HitRegion> {
 /// topmost box's own, else the nearest ancestor's.
 pub fn wheel_at(hits: &[HitRegion], x: f32, y: f32) -> Option<&HitRegion> {
     finished_at(hits, x, y, Gesture::Wheel, |o| o.wheel)
+}
+
+/// The region whose `@pointermove` a pointer move at a point reaches: the
+/// topmost box's own, else the nearest ancestor's.
+pub fn move_at(hits: &[HitRegion], x: f32, y: f32) -> Option<&HitRegion> {
+    finished_at(hits, x, y, Gesture::PointerMove, |o| o.moved)
 }
 
 fn finished_at(

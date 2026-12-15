@@ -9371,6 +9371,7 @@ fn build_node_inner(
         ("gesturestart", rux_layout::Gesture::GestureStart),
         ("gesturechange", rux_layout::Gesture::GestureChange),
         ("gestureend", rux_layout::Gesture::GestureEnd),
+        ("pointermove", rux_layout::Gesture::PointerMove),
     ]
     .into_iter()
     .filter_map(|(name, kind)| {

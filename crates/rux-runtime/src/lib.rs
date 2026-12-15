@@ -601,7 +601,7 @@ pub struct ScrollRequest {
 const EVENT_NAMES: &[&str] = &[
     "tap", "press", "release", "longpress", "swipe", "drag", "contextmenu", "doubletap", "wheel",
     "dragstart", "dragmove", "dragenter", "dragover", "dragleave", "drop", "dragend",
-    "gesturestart", "gesturechange", "gestureend",
+    "gesturestart", "gesturechange", "gestureend", "pointermove",
     "scroll", "scrollend",
 ];
 
@@ -1322,7 +1322,7 @@ const INPUT_KINDS: &str =
 fn event_type(el: &rux_parser::Element, name: &str, tags: &TagProps) -> rux_script::types::Type {
     use rux_script::types::Type;
     let text = match name {
-        "tap" | "press" | "release" | "longpress" | "contextmenu" | "doubletap" => "TapEvent".to_string(),
+        "tap" | "press" | "release" | "longpress" | "contextmenu" | "doubletap" | "pointermove" => "TapEvent".to_string(),
         "key" => "KeyEvent".to_string(),
         "wheel" => "WheelEvent".to_string(),
         "drag" => "DragEvent".to_string(),

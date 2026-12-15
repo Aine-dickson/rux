@@ -2187,6 +2187,9 @@ struct App {
     /// Whether Shift is held (Shift+Tab reverse traversal; Shift+arrows extend a
     /// selection; Shift+wheel scrolls sideways).
     shift_held: bool,
+    /// The mouse buttons down, as a browser's `buttons`: 1 primary, 2
+    /// secondary, 4 middle.
+    buttons_held: u8,
     /// Whether Ctrl is held (Ctrl+A/C/X/V).
     ctrl_held: bool,
     /// Whether Alt is held (Alt+Left/Right walk the router's history).
@@ -2609,6 +2612,7 @@ impl App {
             focus_index: None,
             keyboard_modality: false,
             shift_held: false,
+            buttons_held: 0,
             ctrl_held: false,
             alt_held: false,
             meta_held: false,
@@ -5184,6 +5188,28 @@ impl App {
         true
     }
 
+    /// Run `@pointermove` for the pointer at `(fx, fy)`: the nearest element
+    /// above it that declared the event. `event.button` is -1, as a browser
+    /// has it for a move that is no button's change, and `event.buttons` says
+    /// which are down.
+    fn fire_pointer_move(&mut self, fx: f32, fy: f32) {
+        let Some(region) = rux_layout::move_at(&self.hits, fx, fy) else { return };
+        let Some((_, body)) = region.gestures.iter().find(|(g, _)| *g == rux_layout::Gesture::PointerMove).cloned() else {
+            return;
+        };
+        let (origin, size, instance) = ((region.frame.0, region.frame.1), (region.frame.2, region.frame.3), region.instance.clone());
+        let mut event = self.pointer_event(fx, fy, origin, size, 0);
+        if let rux_reactive::Value::Map(fields) = &mut event {
+            if let Some(b) = fields.iter_mut().find(|(k, _)| k == "button") {
+                b.1 = rux_reactive::Value::Number(-1.0);
+            }
+        }
+        if self.document.apply_handler_with_event(&body, instance.as_deref(), &event) {
+            self.request_redraw();
+        }
+        self.adopt_element_requests();
+    }
+
     /// Run `@wheel` for a turn of `(dx, dy)` logical px (positive down and
     /// right, as a browser has them) at the pointer: the nearest element above
     /// it that declared the event. Whether the handler took the wheel, by
@@ -5384,6 +5410,9 @@ impl App {
             ("height".to_string(), Value::Number(size.1 as f64)),
             // 0 primary, 1 middle, 2 secondary, as a browser numbers them.
             ("button".to_string(), Value::Number(button as f64)),
+            // The buttons down now, as a browser's `buttons`: 1 primary, 2
+            // secondary, 4 middle.
+            ("buttons".to_string(), Value::Number(self.buttons_held as f64)),
             // The keys held at the moment of the event, as `@key` has them
             // (Mava's MS-017): Shift-click to extend, Ctrl-click to toggle.
             ("ctrl".to_string(), Value::Bool(self.ctrl_held)),
@@ -9755,6 +9784,19 @@ impl ApplicationHandler<RuxEvent> for App {
         if activates {
             media::activate();
         }
+        if let WindowEvent::MouseInput { state, button, .. } = &event {
+            let bit = match button {
+                MouseButton::Left => 1,
+                MouseButton::Right => 2,
+                MouseButton::Middle => 4,
+                _ => 0,
+            };
+            if *state == ElementState::Pressed {
+                self.buttons_held |= bit;
+            } else {
+                self.buttons_held &= !bit;
+            }
+        }
         match event {
             WindowEvent::CloseRequested => self.close_requested(event_loop),
             // `window.position` follows a move.
@@ -9827,6 +9869,9 @@ impl ApplicationHandler<RuxEvent> for App {
                     p.1 = here;
                 }
                 self.move_gesture(here.0, here.1);
+                if moved {
+                    self.fire_pointer_move(here.0, here.1);
+                }
                 if self.resize_drag.is_some() {
                     self.drag_resize(self.pointer);
                 } else if self.bar_drag.is_some() {

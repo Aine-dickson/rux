@@ -793,3 +793,24 @@ fn wheel_has_its_own_owner_and_starts_no_press() {
     assert_eq!(body(wheel_at(&out.hits, 90.0, 90.0)).as_deref(), Some("zoom(event)"));
     assert!(gesture_at(&out.hits, 5.0, 5.0).is_none(), "a wheel is not a press");
 }
+
+/// `@pointermove` is raw traffic with its own owner (Mava's MS-036 and
+/// MS-038): the innermost box that declared it takes the move, a plain child
+/// reaches its parent's, and it starts no press.
+#[test]
+fn pointermove_has_its_own_owner_and_starts_no_press() {
+    let mut measure = |_: &TextContent, _: Option<f32>| (20.0, 10.0);
+    let sq = |n: f32| Node::new(Style { width: Some(Len::Px(n)), height: Some(Len::Px(n)), ..Default::default() });
+    let mut canvas = sq(100.0);
+    canvas.gestures = vec![(Gesture::PointerMove, "pick(event)".into())];
+    canvas.children.push(sq(20.0));
+    let out = layout(&on_screen(canvas), 200.0, 100.0, &mut measure);
+    let body = |h: Option<&HitRegion>| {
+        h.and_then(|h| h.gestures.iter().find(|(k, _)| *k == Gesture::PointerMove).map(|(_, b)| b.clone()))
+    };
+    assert_eq!(body(move_at(&out.hits, 5.0, 5.0)).as_deref(), Some("pick(event)"), "a plain child reaches its parent's");
+    assert_eq!(body(move_at(&out.hits, 90.0, 90.0)).as_deref(), Some("pick(event)"));
+    assert!(move_at(&out.hits, 150.0, 50.0).is_none());
+    assert!(gesture_at(&out.hits, 5.0, 5.0).is_none(), "a move is not a press");
+    assert_eq!(Gesture::from_attr("pointermove"), Some(Gesture::PointerMove));
+}

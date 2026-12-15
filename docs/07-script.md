@@ -2294,7 +2294,9 @@ resting, so once the pointer wanders past the tap slop the long press is off.
 them: `0` the primary, `1` the middle, `2` the secondary. A finger is always
 `0`. The middle and secondary buttons fire `@press` and `@release` and nothing
 else from the table above: `@tap`, `@drag`, `@swipe` and `@longpress` are the
-primary button's, as a browser's `click` is.
+primary button's, as a browser's `click` is. `event.buttons` says which buttons
+are down now, added together as a browser does: `1` primary, `2` secondary,
+`4` middle.
 
 Two more events are finished gestures, like `@tap`, and each goes to the
 nearest element that wrote it. Writing one never takes a `@press` or a `@drag`
@@ -2334,6 +2336,22 @@ scroll as well.
 <script>
   let zoom = signal(1.0);
   fn zoomAt(e: WheelEvent): bool { zoom = zoom * (1.0 - e.deltaY * 0.002); return false; }
+</script>
+```
+
+**`@pointermove`** runs on every move of a mouse or pen over the element, on
+the nearest element above the pointer that wrote it, with any button down or
+none. `event` is a `TapEvent`: `x` and `y` in the element, `event.button` is
+`-1` (a move changes no button, as in a browser) and `event.buttons` says which
+are down. It is the one way to follow a middle-button pan, which `@drag` does
+not report, or to pick what is under a bare pointer, which `:hover` can style
+but never tell the app. A finger has no move without a press, so a touch screen
+uses `@drag`. The handler runs on every move: keep it short.
+
+```rux
+<view class="canvas" @pointermove="track(event)">
+<script>
+  fn track(e: TapEvent) { if e.buttons == 4 { pan(e); } else { pick(e); } }
 </script>
 ```
 
@@ -2495,7 +2513,7 @@ can name these without a `use`:
 
 | Type | Handed over by | Adds to `x`, `y`, `pageX`, `pageY`, `width`, `height`, `button`, `touches` |
 |---|---|---|
-| `TapEvent` | `@tap`, `@press`, `@release`, `@longpress`, `@contextmenu`, `@doubletap` | `button` |
+| `TapEvent` | `@tap`, `@press`, `@release`, `@longpress`, `@contextmenu`, `@doubletap`, `@pointermove` | `button`, `buttons` |
 | `WheelEvent` | `@wheel` | `deltaX`, `deltaY` |
 | `DragEvent` | `@drag` | `totalX`, `totalY`, `moveX`, `moveY`, `phase` |
 | `DropEvent` | `@dragstart`, `@dragmove`, `@dragenter`, `@dragover`, `@dragleave`, `@drop`, `@dragend` | `data`, `group`, `index`, `before`, `dropped`, `grabX`, `grabY` (see "Drag and drop") |
@@ -2689,7 +2707,7 @@ let view = organ.organ();
   hidden) is not drawn, and is drawn once more as it comes back. An idle
   surface spends no frames.
 - **Input** is the element's own: `@press`, `@release`, `@drag`, `@wheel`,
-  `@gesturechange` and `@key` give the position in the element, the buttons
+  `@pointermove`, `@gesturechange` and `@key` give the position in the element, the buttons
   and modifiers, a drag that goes on past the edge and a two-finger pinch,
   rotate and pan. The handler calls an export that takes the `Surface`
   (`orbit(view, event.totalX)`), and the export changes what `draw` reads.
