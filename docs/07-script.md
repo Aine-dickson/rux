@@ -2720,7 +2720,10 @@ let view = organ.organ();
   In a browser a panic cannot be caught and ends the page.
 - **Where it runs.** Windows, Android and the browser (WebGPU). In a browser
   `request_frame()` from another thread cannot wake the window: call it from a
-  handler, or keep returning `Next::Again`.
+  handler, or keep returning `Next::Again`. A `Draw` must be `Send` everywhere
+  but the browser: a page has one thread and wgpu's WebGPU handles are not
+  `Send`, so a drawing that keeps a buffer or a texture between frames is a
+  `Draw` there with no `unsafe` of the app's own.
 - **Name it** with `label` (or `aria-label`), as an `<image>` is named: a
   screen reader meets an image with that label.
 - **2D drawing from script** (a context with `fillRect`, paths and text, as

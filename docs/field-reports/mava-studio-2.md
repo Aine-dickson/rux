@@ -422,7 +422,7 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Reproduction:** `cargo check --target wasm32-unknown-unknown` on a crate whose `Draw` impl holds a `wgpu::Texture`.
 - **Mava workaround:** experiment only: an `unsafe impl Send` wrapper on branch `spike/player-svf-web`. With it, SVF's 3D circuit draws in Edge over WebGPU: labels, caption, a lit lamp, the story clock advancing, 16 draws in the first seconds, a 12.4 MB module. Not kept in `main`.
 - **Suggested fix:** on wasm32 relax the bound to `'static` (a `cfg`-split trait), with the draw held without `Send` there.
-- **Status:** open
+- **Status:** built 2026-12-15: `Draw` is `MaybeSend` (`Send` everywhere but `wasm32`), and `Surface`'s inner is asserted `Send + Sync` on `wasm32`, where a page has one thread. A compile check holds an `Rc` in a `Draw` for `wasm32`. Not yet re-run by Mava with SVF in the player.
 
 ## MS-040 A `computed` built from a prop is one update behind when a template `r-for` reads it
 

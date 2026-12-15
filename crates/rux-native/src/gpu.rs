@@ -82,8 +82,25 @@ pub enum Next {
     Again,
 }
 
-/// What draws a [`Surface`].
-pub trait Draw: Send + 'static {
+/// `Send` where there are threads to send between, and nothing on the web.
+///
+/// A browser page runs on one thread, and wgpu's WebGPU backend keeps its
+/// buffers and textures behind `Rc`, which are not `Send`: a drawing that keeps
+/// them between frames could never be named there if the bound stayed (Mava's
+/// MS-039). Nobody writes this bound; it is implemented for every type that
+/// meets it.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MaybeSend: Send {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send> MaybeSend for T {}
+#[cfg(target_arch = "wasm32")]
+pub trait MaybeSend {}
+#[cfg(target_arch = "wasm32")]
+impl<T> MaybeSend for T {}
+
+/// What draws a [`Surface`]. It must be `Send` everywhere but the web, where a
+/// page has one thread and wgpu's handles are not `Send` (see [`MaybeSend`]).
+pub trait Draw: MaybeSend + 'static {
     /// Draw one frame into [`Frame::view`]. Everything the texture held is
     /// gone when it is made anew, so clear or fill it.
     fn draw(&mut self, frame: &Frame) -> Next;
@@ -103,6 +120,15 @@ struct Inner {
     /// It panicked, and draws no more.
     failed: AtomicBool,
 }
+
+// A page on `wasm32-unknown-unknown` is one thread (Rux builds it without
+// shared memory), so nothing here is ever reached from two, and a `Draw` that
+// is not `Send` is safe to hold. A `Resource` has to be `Send + Sync`, which
+// the `Mutex` would no longer give.
+#[cfg(target_arch = "wasm32")]
+unsafe impl Send for Inner {}
+#[cfg(target_arch = "wasm32")]
+unsafe impl Sync for Inner {}
 
 /// Something the app draws, shown by `<canvas :surface>`. Cloning gives
 /// another handle to the same drawing.
@@ -236,6 +262,20 @@ mod tests {
         fn released(&mut self, _: u64) {
             self.released.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    /// On the web a drawing that keeps `Rc` handles (as wgpu's WebGPU
+    /// backend does) is a `Draw`: this stays a compile error anywhere else.
+    #[cfg(target_arch = "wasm32")]
+    #[allow(dead_code)]
+    fn a_drawing_that_is_not_send_is_one_on_the_web() {
+        struct Holds(std::rc::Rc<u8>);
+        impl Draw for Holds {
+            fn draw(&mut self, _: &Frame) -> Next {
+                Next::Wait
+            }
+        }
+        let _ = Surface::new(Holds(std::rc::Rc::new(0)));
     }
 
     /// A surface, how many frames its drawing was run for, and how many
