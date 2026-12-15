@@ -432,7 +432,7 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Reproduction:** as above. Remove two assets one after another: after the first removal the row stays, after the second the first row goes and the second stays. Replacing the loop with `r-for="p in view.assets"` and moving the filter into the `r-if` makes it exact.
 - **Mava workaround:** none kept; the inline loop was a diagnostic only.
 - **Suggested fix:** a computed read during a template pass should recompute when a prop it reads has changed in the same pass.
-- **Status:** open
+- **Status:** built 2026-12-15 (`build/v0.10`), by test, not driven in a window. The cause: a component's computeds were worked out before the build that handed the instance its new prop, so they read the old one. A rebuild or an in-place splice that gives a kept instance a changed prop now works its computeds that read it out again, and builds once more if one moved. Test `a_computed_built_from_a_prop_is_current_in_an_r_for` (`crates/rux-runtime/tests/prop_updates.rs`, failed first). Please re-run the dock removal.
 
 ## MS-041 A component's `effect` is not woken when a prop changes after mount
 
@@ -442,4 +442,4 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Reproduction:** parent with `let id = signal("a");` and `<child :asset="id" />`; child with `prop asset: string; let probe = signal(""); effect { let pa = asset; probe = pa; }` and `{{ asset }} {{ probe }}`; a button in the parent sets `id = "b"`. Expected `b b`, seen `b a`. Not yet run as a standalone example: seen in the Studio.
 - **Mava workaround:** none; the code editor stays on the first file opened in the dock.
 - **Suggested fix:** wake a component's effects when a prop they read is set by the parent. See MS-040 for the `computed` case.
-- **Status:** open
+- **Status:** built 2026-12-15 (`build/v0.10`), by test, not driven in a window. Two causes: an effect's recorded reads dropped a prop's name (only the page's signals and the instance's own state were kept, on the guess that the caller's signal woke it, which fails when the caller's expression is not a signal the effect read), and nothing woke an instance whose prop moved. Props are now kept in its reads and a changed prop wakes it (shared with MS-040). Test `a_components_effect_runs_again_when_the_parent_changes_a_prop` (`prop_updates.rs`, failed first). Please re-run choosing A, B, A in the dock editor.

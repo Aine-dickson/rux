@@ -264,6 +264,9 @@ pub struct Document {
     effect_writers: HashMap<String, Vec<usize>>,
     /// The same for components' effects, by instance key and index.
     instance_effect_writers: HashMap<String, Vec<(String, usize)>>,
+    /// Props a rebuild found changed on a kept instance, and the computeds
+    /// they moved, by instance: what wakes that instance's effects.
+    prop_wake: HashMap<String, HashSet<String>>,
     /// A `<boundary>` was failed since the tree was built, so the next
     /// settling rebuilds it into its fallback: see [`Document::attribute_fault`].
     boundary_dirty: bool,
@@ -3653,6 +3656,7 @@ impl Document {
             effects,
             effect_writers: HashMap::new(),
             instance_effect_writers: HashMap::new(),
+            prop_wake: HashMap::new(),
             boundary_dirty: false,
             fault_attributed: 0,
             task_catchers: HashMap::new(),
@@ -3889,6 +3893,7 @@ impl Document {
             effects,
             effect_writers: HashMap::new(),
             instance_effect_writers: HashMap::new(),
+            prop_wake: HashMap::new(),
             boundary_dirty: false,
             fault_attributed: 0,
             task_catchers: HashMap::new(),
@@ -4310,6 +4315,8 @@ impl Document {
         // changed without a signal saying so, so no kept row is trusted.
         self.rows.clear();
         self.whole += 1;
+        let props_before: HashMap<String, Vec<(String, rux_reactive::Value)>> =
+            self.instances.iter().map(|(k, e)| (k.clone(), e.props.clone())).collect();
         if let Ok((mut root, registry)) = rux_style::build_styled_tree_stateful(
             &self.sfc,
             &self.components,
@@ -4327,6 +4334,7 @@ impl Document {
             self.registry = registry;
             self.root.set(root);
             self.sync_remotes();
+            self.note_moved_props(&props_before);
             // A boundary failed in this build after its siblings were counted
             // from the end: build again, with the failure known, so what counts
             // from the end counts the fallback it shows.
@@ -4343,6 +4351,59 @@ impl Document {
             // author code, and it must not run while the tree it will look at is
             // half expanded.
             self.settle_lifecycle(0);
+            self.wake_for_props();
+        }
+    }
+
+    /// A kept instance whose caller handed it a new prop in this build: its
+    /// computeds that read the prop are worked out again (the build made them
+    /// from the old one, so a list over one was a step behind: Mava's
+    /// MS-040), and what moved, props included, is kept in `prop_wake` for
+    /// its effects (MS-041).
+    fn note_moved_props(&mut self, before: &HashMap<String, Vec<(String, rux_reactive::Value)>>) {
+        let mut any_computed = false;
+        for (key, was) in before {
+            let Some(now) = self.instances.get(key).map(|e| e.props.clone()) else { continue };
+            let names: HashSet<String> = now
+                .iter()
+                .filter(|(n, v)| was.iter().find(|(m, _)| m == n).is_none_or(|(_, w)| w != v))
+                .map(|(n, _)| n.clone())
+                .collect();
+            if names.is_empty() {
+                continue;
+            }
+            let moved = self.refresh_computeds_of(vec![key.clone()], Some(&names)).remove(key).unwrap_or_default();
+            any_computed |= !moved.is_empty();
+            let wake = self.prop_wake.entry(key.clone()).or_default();
+            wake.extend(names);
+            wake.extend(moved);
+        }
+        if any_computed {
+            // The tree still shows the old values.
+            self.rebuild_untimed();
+        }
+    }
+
+    /// Run the effects of the instances `note_moved_props` found a prop or a
+    /// computed moved in, and put what they wrote on the screen.
+    fn wake_for_props(&mut self) {
+        let wake = std::mem::take(&mut self.prop_wake);
+        if wake.is_empty() {
+            return;
+        }
+        let before = self.instance_states();
+        let mut writes = HashSet::new();
+        for (key, names) in wake {
+            writes.extend(self.run_own_effects(&key, names));
+        }
+        if self.instance_states() != before {
+            self.refresh_instance_computeds(None);
+            if !self.patch_instances(&before) {
+                self.rebuild_untimed();
+            }
+        }
+        if !writes.is_empty() {
+            self.apply_change(&writes);
         }
     }
 
@@ -4368,7 +4429,10 @@ impl Document {
             return false;
         }
         // r-if/r-for: reconcile just the affected subtrees in place.
+        let props_before: HashMap<String, Vec<(String, rux_reactive::Value)>> =
+            self.instances.iter().map(|(k, e)| (k.clone(), e.props.clone())).collect();
         self.reconcile(changed);
+        self.note_moved_props(&props_before);
         // Text, input values, and r-show update in place.
         self.patch_values(changed);
         true
@@ -6734,10 +6798,17 @@ impl Document {
                 let started = self.engine.take_started_tasks();
                 self.own_tasks(started, Some(&key));
                 self.engine.put_back_started_tasks(earlier);
-                // Of the names in scope, only the instance's own state is
-                // something that can move under it; a prop moves with the
-                // caller's signals, which the effect read as well.
-                reads.retain(|n| self.engine.declares(n) || state_names.contains(n));
+                // Of the names in scope, the instance's own state and its
+                // props can move under it. A prop is kept: the caller's
+                // expression need not be a signal the effect read as well
+                // (`:asset="files[open].id"`), and `note_moved_props` wakes
+                // the effect by the prop's name (Mava's MS-041).
+                let prop_names: Vec<String> = self
+                    .instances
+                    .get(&key)
+                    .map(|i| i.props.iter().map(|(n, _)| n.clone()).collect())
+                    .unwrap_or_default();
+                reads.retain(|n| self.engine.declares(n) || state_names.contains(n) || prop_names.contains(n));
                 let mut own_writes = HashSet::new();
                 if let Some(instance) = self.instances.get_mut(&key) {
                     for (name, value) in after {
@@ -7552,6 +7623,8 @@ impl Document {
         if !patched {
             self.rebuild();
         }
+        // A component given a new prop by the patch: its effects run now.
+        self.wake_for_props();
         let before = self.instance_states();
         let mut writes = self.run_effects(&changed);
         let (instance_writes, own) = self.run_instance_effects(Wake::Signals(&changed, &computeds_moved));
