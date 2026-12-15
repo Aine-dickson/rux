@@ -69,6 +69,18 @@ Built against `rux 0.9.0-dev` from `build/v0.9`.
 - **Already built, used as is:** the camera through `capture`, the picker with `accept` (images and PDFs), and the preview with `<image :src="file.url">`.
 - **Urbandrop meanwhile:** the hand-over step tells the rider to finish it in the web partner app; papers upload is not built in the mobile app.
 - **Status:** open.
+- **Reported again 2026-11-28 (piece 1), desktop, installed CLI `rux 0.9.0-dev` (7aeadb4):** a `File` bound by
+  `<input type="file" r-model="photo">` cannot be passed to an export taking `rux::File`. The call throws
+  `` a File's `size` is a whole number, not a float `` before the export runs. Cause, as far as read: the file input
+  builds the value in the runtime with `size` as a number (`Value::Number`, as in `crates/rux-runtime/tests/file_input.rs`),
+  which crosses as `Any::Float`, while `pickFile` builds it in the shell with `Any::Int` (`crates/rux-shell/src/files.rs`),
+  and `File::from_rux` (`crates/rux-native/src/files.rs`) takes only `Any::Int`. The Android probe passed because it
+  used `pickFile`. Either the input should give an int (the checker already types `size` as `int`) or `from_rux` should
+  take a whole float. Steps: `mobile/partner`, My job on an in-transit order, type the code, choose any file in
+  "Photo of the handover", press Complete delivery (`api.deliver(id, code, photo)`); the same happens on the Papers tab
+  (`fleet.uploadPaper(..., file)`, a real 800x600 JPEG). The same on the Android emulator `rux_test` (Papers tab, a
+  JPEG chosen in the system's document picker): the same message, nothing sent. Urbandrop does not switch to `pickFile`, since the hand-over needs the input's
+  `capture` (the camera) and the web uses a file input for both.
 
 ## UD-005 Handing over to other apps
 
@@ -182,6 +194,33 @@ Built against `rux 0.9.0-dev` from `build/v0.9`.
 - **Impact:** after signing in on My orders, the list appears only on the next visit (the app loads from `mounted`).
   Signing in during a booking leaves the step stuck until the app is restarted.
 - **Status:** partly fixed 2026-11-12 on `build/v0.9`. The `effect` cases: an `effect`'s tasks were never given an owner. Run as the page was made, with no `mounted` to claim them, the task was owned by nobody and its answer was dropped; run again by another instance's code (the sign-in case), it was filed under that instance and went on in its scope. Each effect run now owns what it starts. Test: `an_effects_async_fn_started_as_the_page_is_made_goes_on_after_its_await` in `crates/rux-runtime/tests/async_listeners.rs`. **Still open: the Android case.** Its shape (a component's `async fn` awaiting a native call that sets a native signal the page reads) passes on the desktop after the fix (`a_native_signal_set_during_a_components_await_reaches_the_page_and_the_task_goes_on`), so it has to be tried again on the emulator with a CLI built from this tree.
+- **Re-tried 2026-11-12, desktop, CLI installed from `build/v0.9` at `10c7b3f` (dev build):** the effect cases are
+  fixed in the app. `pages/account.rux` is back to `effect { if signedIn { load(); } }` with no `mounted`, and My
+  orders loads on the first visit with the session known and again on a second visit in the same run.
+  **The sign-in case still fails on the desktop, so it is not Android-only.** Steps: My orders, Sign out, type the
+  email, Send code, type the code, Verify (the `sign-in` component's own `verify()` awaiting `api.verifyCode`; Rust
+  sets the native `api.session` signal from the Tokio thread during that await; the page shows `<sign-in />` under
+  `r-elif="!signedIn"` and has the effect above). Three runs, two outcomes:
+  1. (2 of 3) The button stays on "Checking..." and the page stays on the sign-in card for good (waited 10 s; clicks
+     elsewhere do not wake it). Going to Track and back to My orders then shows the account signed in with its
+     orders, so Rust did set the signal; the open page never reacted, and `verify()` never ran past its `await`.
+  2. (1 of 3) The page switches to the signed-in view, but the list says "No orders yet." with `loading` false while
+     the account has an order (it shows on the next visit). So the effect's `load()` either never ran or its result
+     was dropped, probably with the `sign-in` instance that the switch removes.
+  Nothing on the app's stdout or stderr. The scratch API answered each verify (code consumed, token kept).
+  Without a probe app it is not narrowed further; the flow above reproduces it in `mobile/client`.
+- **Desktop fixed 2026-11-24 (431787e):** a component's `effect` reading a `computed` never re-ran when the computed moved.
+- **Android, reported again 2026-11-24, fixed the same day on `build/v0.10`:** on the booking's You step the page stayed
+  on the sign-in in 2 of 3 tries, with `` `email` is not defined `` (and `code`, `phone`) in logcat. Cause: when the
+  answer and the session arrive in one wake, the shell settles the answer first, and the resumed `verify()` re-reads the
+  native signal itself. Its run moved the component's own `busy`, and refreshing that component's computeds refreshed
+  **every** instance's, keeping only the component's moves: the page's `signedIn` was already true when the change
+  reached it, so nothing moved and its `r-if` was never patched. Now only the running instance's computeds are
+  refreshed there (`refresh_own_computeds` in `crates/rux-runtime/src/lib.rs`); the change pipeline refreshes and
+  patches the rest. Test, failing 5 of 5 before: `the_you_step_signs_in_when_the_answer_is_settled_before_the_session_is_read`
+  in `crates/rux-runtime/tests/async_listeners.rs`. The logcat lines are most likely Android's autofill (`publish_autofill`
+  in `rux-shell`) reading the component's three fields, each with an `autocomplete`, in the page's scope; not confirmed.
+  Not yet driven on the emulator.
 
 ## UD-013 Date and time inputs
 
@@ -197,6 +236,23 @@ Built against `rux 0.9.0-dev` from `build/v0.9`.
   3. **Soon.** Disabled options in a select.
 - **Urbandrop meanwhile:** Normal bookings are flexible only; the step says choosing a time is on the website.
 - **Status:** open.
+- **Used 2026-11-28 (installed CLI 7aeadb4), two gaps left:**
+  1. **Needed now.** `:min` and `:max` on `<input type="datetime-local">` (and `date`): `rux check` says
+     `` `:min` on <input> is thrown away: `min` has no bound form ``. The web's earliest pickup has `min` now and `max`
+     14 days ahead, which change with the clock, so they cannot be written as text. The client app's field has none;
+     the app's own check gives the web's refusals ("cannot be in the past", "up to 14 days ahead"), but the picker
+     offers any day. Steps: `mobile/client/pages/book.rux`, Service step, `window-start`.
+  2. **Needed now.** An option whose `value` is `""` does not show its `label` in the closed field. Desktop: the
+     partner app's paper list (`[{ value: "", label: "Add a paper..." }, { value: "photo", label: "Photo" }, ...]`,
+     `components/record-card.rux`, Papers tab) shows an empty field while the open list marks "Add a paper..." as the
+     current row. The rider editor's "Vehicle used" (`{ value: "", label: "None yet" }` first,
+     `components/driver-fields.rux`) shows "None yet" in grey when it appears, then an empty field once its list has
+     been opened. On the Android emulator the same: the account card's paper field was empty, then showed "Add a
+     paper..." in grey after another card's select changed, then empty again after the page redrew; the Material
+     dialog itself lists the label and marks it current. Options with other values show their labels ("photo" shows "Photo", "mtn" "MTN", a vehicle id its
+     plate), and a disabled option ("XL (coming soon)") is dimmed and cannot be picked, as written, in the drawn
+     dropdown and in Android's dialog. Number values work on both (`60` shown as "1 hour", the pick writes an int). HTML shows the
+     `""` option's text like any other, and the web apps use it as the "choose one" row.
 
 ## UD-014 Reading a scroller's position
 
@@ -237,6 +293,23 @@ Built against `rux 0.9.0-dev` from `build/v0.9`.
 - **Urbandrop meanwhile:** the receipt is shown without the button.
 - **Status:** open.
 
+## UD-017 Digits in a monospace text drawn in another font on Android
+
+- **Found:** 2026-11-24, both apps on the Android emulator `rux_test` (Android 15); seen again 2026-11-28 with the CLI
+  installed from 7aeadb4.
+- **Limit:** text in the apps' monospace class, `font-family: ui-monospace, "SFMono-Regular", Menlo, monospace`
+  (`.mono`, `.code-input`), draws its digits in a different typeface from its letters on Android. The partner app's
+  tracking code `UD-9SBBUXUS` (My job, `pages/job.rux`, class `mono`) reads "UD- 9 SBBUXUS": the `9` is another
+  font, with space around it that the letters do not have. The client app's 4-digit delivery code (`pages/track.rux`
+  and `pages/account.rux`, `mono text-3xl tracking-[0.4em] text-brand-700`) draws its digits grey and in another font,
+  while on the desktop all of it is the green monospace. It looks like the font chosen for the stack has no digit
+  glyphs and each digit falls back to another font (and loses the text's colour), not confirmed.
+- **What Urbandrop needs:** **Needed now.** A monospace stack resolving on Android to a font with digits (or the
+  fallback keeping the text's colour and the letter spacing), so codes read as one word. They are what a customer
+  reads out to the rider.
+- **Urbandrop meanwhile:** nothing changed in the app.
+- **Status:** open.
+
 ## Small notes (no entry needed unless they matter)
 
 - (2026-11-12) A `<` inside a string in a template binding, `<text>{{ "<45 min" }}</text>`, is read as the start of a
@@ -250,6 +323,11 @@ Built against `rux 0.9.0-dev` from `build/v0.9`.
   reads "Pickup time(optional)". HTML keeps one space there.
 - (2026-11-12, Android emulator) Hiding the keyboard with its own hide key after typing in a field turned the whole
   window white for a few seconds before the page came back as it was. The partner app saw the same once.
+- (2026-11-28) Not a Rux bug, for the docs: a `[dev] watch` command of `tailwindcss ... --watch` stops at once
+  ("`watch` command ... stopped (exit code 0)") because Tailwind v4 stops watching when its stdin closes, and
+  `rux run` gives it none. `--watch=always` keeps it running (checked: rebuilds on a change with stdin closed).
+  Urbandrop's `rux.toml` files now say `--watch=always`. A line in the docs where `watch` is described would save
+  the next Tailwind app the search; keeping stdin open for watch commands would also do it.
 - (2026-11-12) On the desktop, the mouse wheel over a row that scrolls only sideways (`overflow-x: auto`) does not
   scroll the page around it; a browser passes the vertical wheel on.
 
