@@ -821,6 +821,17 @@ struct Pinch {
     last: two_finger::Update,
 }
 
+/// A trackpad's pinch (macOS reports it as its own event, with no touch
+/// contacts) over a box with `@gesture*` handlers: Mava's MS-037.
+struct PadPinch {
+    origin: (f32, f32),
+    size: (f32, f32),
+    handlers: Vec<(rux_layout::Gesture, String)>,
+    instance: Option<String>,
+    /// The magnification so far, 1 when it began.
+    scale: f32,
+}
+
 /// The middle or right button held down on an element with pointer handlers.
 #[derive(Clone, Debug)]
 struct SecondaryPress {
@@ -2312,6 +2323,7 @@ struct App {
     /// had ended, which do nothing until they lift: a third finger, or the one
     /// left after the other let go, which must not start a scroll.
     pinch_tail: Vec<u64>,
+    pad_pinch: Option<PadPinch>,
     /// The `r-model` of the currently focused input, if any.
     focused: Option<String>,
     /// The `r-key` of the row that input is in, when it is inside an `r-for`.
@@ -2643,6 +2655,7 @@ impl App {
             points: Vec::new(),
             pinch: None,
             pinch_tail: Vec::new(),
+            pad_pinch: None,
             touch: None,
             touch_track: Vec::new(),
             scroll_target: None,
@@ -5333,6 +5346,66 @@ impl App {
         self.fire_pinch(rux_layout::Gesture::GestureEnd, "end", last);
         self.pinch = None;
         self.pinch_tail.push(other);
+    }
+
+    /// One report of a trackpad pinch (`delta` is the change in magnification,
+    /// positive zooming in). It runs the same `@gesturestart`, `@gesturechange`
+    /// and `@gestureend` a touchscreen's two fingers do, at the pointer, with
+    /// `scale` and `deltaScale` and no rotation or pan.
+    fn pad_pinch(&mut self, delta: f64, phase: TouchPhase) {
+        use rux_reactive::Value;
+        let kind = match phase {
+            TouchPhase::Started => {
+                let scale = self.scale();
+                let (fx, fy) = ((self.pointer.0 / scale) as f32, (self.pointer.1 / scale) as f32);
+                self.pad_pinch = rux_layout::pinch_at(&self.hits, fx, fy).map(|r| PadPinch {
+                    origin: (r.frame.0, r.frame.1),
+                    size: (r.frame.2, r.frame.3),
+                    handlers: r.gestures.clone(),
+                    instance: r.instance.clone(),
+                    scale: 1.0,
+                });
+                rux_layout::Gesture::GestureStart
+            }
+            TouchPhase::Moved => rux_layout::Gesture::GestureChange,
+            TouchPhase::Ended | TouchPhase::Cancelled => rux_layout::Gesture::GestureEnd,
+        };
+        let Some(p) = self.pad_pinch.as_mut() else { return };
+        let step = if delta.is_finite() { 1.0 + delta as f32 } else { 1.0 };
+        let before = p.scale;
+        if kind == rux_layout::Gesture::GestureChange {
+            p.scale *= step.max(0.0);
+        }
+        let (scale_now, origin, size, instance) = (p.scale, p.origin, p.size, p.instance.clone());
+        let body = p.handlers.iter().find(|(g, _)| *g == kind).map(|(_, b)| b.clone());
+        if kind == rux_layout::Gesture::GestureEnd {
+            self.pad_pinch = None;
+        }
+        let Some(body) = body else { return };
+        let dpi = self.scale();
+        let (fx, fy) = ((self.pointer.0 / dpi) as f32, (self.pointer.1 / dpi) as f32);
+        let mut event = self.pointer_event(fx, fy, origin, size, 0);
+        if let Value::Map(fields) = &mut event {
+            let n = |k: &str, v: f32| (k.to_string(), Value::Number(v as f64));
+            let name = match kind {
+                rux_layout::Gesture::GestureStart => "start",
+                rux_layout::Gesture::GestureChange => "change",
+                _ => "end",
+            };
+            fields.extend([
+                n("scale", scale_now),
+                n("rotation", 0.0),
+                n("deltaScale", if before > 0.0 { scale_now / before } else { 1.0 }),
+                n("deltaRotation", 0.0),
+                n("deltaX", 0.0),
+                n("deltaY", 0.0),
+                ("phase".to_string(), Value::Text(name.to_string())),
+            ]);
+        }
+        if self.document.apply_handler_with_event(&body, instance.as_deref(), &event) {
+            self.request_redraw();
+        }
+        self.adopt_element_requests();
     }
 
     /// Run a two-finger handler: the pointer's `event`, at the middle between
@@ -9832,6 +9905,7 @@ impl ApplicationHandler<RuxEvent> for App {
                 self.update_viewport();
                 self.request_redraw();
             }
+            WindowEvent::PinchGesture { delta, phase, .. } => self.pad_pinch(delta, phase),
             WindowEvent::MouseWheel { delta, .. } => {
                 // A line of wheel travel is ~ one line of text.
                 let (dx, dy) = match delta {

@@ -2386,8 +2386,15 @@ them, or its nearest ancestor.
   and tap as they did.
 - **The scroll under the box does not move** while the box has the fingers,
   so a zoomable image inside a scroller can be pinched.
-- **Not built:** a trackpad's pinch on macOS (the platform reports it as its own
-  event) and a mouse standing in for two fingers. The fingers need a touchscreen.
+- **A trackpad's pinch on macOS** runs the same three events at the pointer,
+  with `scale` and `deltaScale` and nothing in `rotation`, `deltaRotation`,
+  `deltaX` or `deltaY`. (Written, not run on a Mac.)
+- **A pinch on a Windows precision touchpad** reaches the app as a wheel turn
+  with Ctrl held, as it does a browser, so it is `@wheel` with `event.ctrl`
+  true and `event.deltaY` (negative zooms in). It cannot be told from a real
+  Ctrl and wheel.
+- **Not built:** a mouse standing in for two fingers. Two fingers on a
+  touchscreen are the only source of rotation and pan.
 
 ### Drag and drop
 

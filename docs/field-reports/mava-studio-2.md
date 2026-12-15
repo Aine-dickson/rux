@@ -402,7 +402,7 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Reproduction:** open the Studio on a laptop with a Precision Touchpad; two-finger pinch over a structure canvas: `@gesturechange` does not fire.
 - **Mava workaround:** none; the wheel scroll (`@wheel`, which fires for two-finger vertical scroll) already zooms the structure on a trackpad. Pinch-to-zoom is not provided.
 - **Suggested fix:** on macOS, translate `NSMagnificationGestureRecognizer` events to `@gesturechange` with `event.scale`. On Windows, translate `WM_POINTER` pinch gesture messages. This fills the gap the note in the docs already names.
-- **Status:** open
+- **Status:** built 2026-12-15 (`build/v0.10`) in part. macOS: the trackpad's pinch (winit's `PinchGesture`) runs `@gesturestart`, `@gesturechange` and `@gestureend` at the pointer with `scale` and `deltaScale`; written, not run on a Mac. Windows: winit 0.30 reports no pinch at all, and the precision touchpad sends a pinch as a wheel turn with Ctrl held, as it does a browser, so it arrives as `@wheel` with `event.ctrl` true and `event.deltaY` (negative zooms in); that cannot be told from a real Ctrl and wheel, and it needs no new code (documented in 07, Pinch and rotate).
 
 ## MS-038 `<canvas :surface>` has no pointer-move event (and Rux has no hover event on any element)
 
