@@ -4405,6 +4405,23 @@ impl Document {
         if !writes.is_empty() {
             self.apply_change(&writes);
         }
+        // What those effects wrote may be a prop of a component further down.
+        if !self.prop_wake.is_empty() {
+            self.wake_for_props_nested();
+        }
+    }
+
+    /// [`Document::wake_for_props`] again for props that moved while it ran,
+    /// a bounded number of times (a chain of components each writing the props
+    /// of the next is as long as the tree is deep).
+    fn wake_for_props_nested(&mut self) {
+        for _ in 0..8 {
+            if self.prop_wake.is_empty() {
+                return;
+            }
+            self.wake_for_props();
+        }
+        self.prop_wake.clear();
     }
 
     /// Apply a set of changed signals *in place* where possible: re-evaluate the
@@ -6550,7 +6567,13 @@ impl Document {
             }
             // `r-if`, `r-for`, `:class`, `:style` and components inside it are
             // built again from the live state, which is what reconciling does.
+            // A component inside that is handed a prop built from this
+            // instance's state is given it here, and its effects are woken
+            // by it (Mava MS-041: a caller's own effect wrote the props).
+            let props_before: HashMap<String, Vec<(String, rux_reactive::Value)>> =
+                self.instances.iter().map(|(k, e)| (k.clone(), e.props.clone())).collect();
             self.reconcile(&moved);
+            self.note_moved_props(&props_before);
             self.patch_values(&moved);
         });
         true
@@ -7652,6 +7675,7 @@ impl Document {
             if !self.patch_instances(&before) {
                 self.rebuild();
             }
+            self.wake_for_props_nested();
         }
         // An effect that failed inside a `<boundary>` has failed it.
         self.settle_boundaries();

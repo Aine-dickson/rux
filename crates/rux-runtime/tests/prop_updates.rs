@@ -87,3 +87,84 @@ fn a_components_effect_runs_again_when_the_parent_changes_a_prop() {
     tap(&mut doc, "go");
     assert!(shown(&doc).contains("b b"), "{}", shown(&doc));
 }
+
+// MS-041, Mava's shape: two props, an effect guarded by `opened`, A, B, A.
+#[test]
+fn ms041_two_props_and_a_guarded_effect_follow_a_b_a() {
+    let dir = project(&[
+        (
+            "components/ed.rux",
+            "<template><text>{{ asset }} {{ shown }}</text></template>\n\
+             <script>\nprop source: string;\nprop asset: string;\nlet opened = signal(\"\");\nlet shown = signal(\"\");\n\
+             effect { let s = source; let a = asset; if a != opened { opened = a; shown = s; } }\n</script>",
+        ),
+        (
+            "app.rux",
+            "<template><screen><view @tap=\"pick(`b`)\"><text>B</text></view><view @tap=\"pick(`a`)\"><text>A</text></view>\
+             <ed :source=\"textOf(sel)\" :asset=\"sel\" /></screen></template>\n\
+             <script>\nuse components::ed;\nlet sel = signal(\"a\");\nlet texts = signal({a: \"text-a\", b: \"text-b\"});\n\
+             fn textOf(k: string) { texts[k] }\nfn pick(k: string) { sel = k; }\n</script>",
+        ),
+    ]);
+    let mut doc = Document::load(dir.join("app.rux")).expect("loads");
+    assert!(shown(&doc).contains("a text-a"), "{}", shown(&doc));
+    tap(&mut doc, "B");
+    assert!(shown(&doc).contains("b text-b"), "after B: {}", shown(&doc));
+    tap(&mut doc, "A");
+    assert!(shown(&doc).contains("a text-a"), "after A: {}", shown(&doc));
+}
+
+// MS-041 batch 4: the host rewrites the text of the open item (same asset).
+#[test]
+fn ms041_the_host_rewrites_the_open_text() {
+    let dir = project(&[
+        (
+            "components/ed.rux",
+            "<template><text>{{ shown }}</text></template>\n\
+             <script>\nprop source: string;\nlet shown = signal(\"\");\neffect { let s = source; shown = s; }\n</script>",
+        ),
+        (
+            "app.rux",
+            "<template><screen><view @tap=\"edit()\"><text>edit</text></view>\
+             <ed :source=\"texts[`a`]\" /></screen></template>\n\
+             <script>\nuse components::ed;\nlet texts = signal({a: \"one\"});\n\
+             fn edit() { texts = {a: \"two\"}; }\n</script>",
+        ),
+    ]);
+    let mut doc = Document::load(dir.join("app.rux")).expect("loads");
+    assert!(shown(&doc).contains("one"), "{}", shown(&doc));
+    tap(&mut doc, "edit");
+    assert!(shown(&doc).contains("two"), "after edit: {}", shown(&doc));
+}
+
+// MS-041, the Studio's real shape: the props are the caller component's own
+// signals, and an effect of that caller writes them.
+#[test]
+fn ms041_props_written_by_the_callers_own_effect_reach_the_child() {
+    let dir = project(&[
+        (
+            "components/ed.rux",
+            "<template><text>{{ asset }} {{ shown }}</text></template>\n\
+             <script>\nprop source: string;\nprop asset: string;\nlet opened = signal(\"\");\nlet shown = signal(\"\");\n\
+             effect { let s = source; let a = asset; if a != opened || s != shown { opened = a; shown = s; } }\n</script>",
+        ),
+        (
+            "components/dock.rux",
+            "<template><view><ed :source=\"loaded\" :asset=\"asset\" /></view></template>\n\
+             <script>\nuse components::ed;\nprop sel: string;\nlet loaded = signal(\"\");\nlet asset = signal(\"\");\n\
+             effect { let s = sel; if s != asset { asset = s; loaded = `text-` + s; } }\n</script>",
+        ),
+        (
+            "app.rux",
+            "<template><screen><view @tap=\"pick(`b`)\"><text>B</text></view><view @tap=\"pick(`a`)\"><text>A</text></view>\
+             <dock :sel=\"sel\" /></screen></template>\n\
+             <script>\nuse components::dock;\nlet sel = signal(\"a\");\nfn pick(k: string) { sel = k; }\n</script>",
+        ),
+    ]);
+    let mut doc = Document::load(dir.join("app.rux")).expect("loads");
+    assert!(shown(&doc).contains("a text-a"), "{}", shown(&doc));
+    tap(&mut doc, "B");
+    assert!(shown(&doc).contains("b text-b"), "after B: {}", shown(&doc));
+    tap(&mut doc, "A");
+    assert!(shown(&doc).contains("a text-a"), "after A: {}", shown(&doc));
+}
