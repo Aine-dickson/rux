@@ -5436,6 +5436,14 @@ struct Built {
     /// What each subtree passed over answers for, made the first time it is
     /// passed over. See `Folded`.
     folded: std::cell::RefCell<IdMap<Folded>>,
+    /// Overflow containers a hoisted absolute child passes through on the way
+    /// from its original DOM position to its containing block. The containing
+    /// block stops the hoisting, so its own overflow clip is applied via the
+    /// normal clip stack; only the intermediate overflow containers are listed
+    /// here. Used by `collect` to cut hit regions that are otherwise unclipped
+    /// because the taffy tree no longer carries the intermediate ancestry.
+    /// See MS-043.
+    hoisted_clips: IdMap<Box<[NodeId]>>,
 }
 
 /// What a subtree passed over answers for (see `collect_folded`), made once
@@ -5751,6 +5759,11 @@ fn build(
     // what makes the *size* right too: `left: 0; right: 0` means "as wide as the
     // containing block", which is a question only the layout can answer.
     hoisted: &mut Vec<(NodeId, bool)>,
+    // For each hoisted child still in `hoisted` after a node with an overflow
+    // clip has been processed: the taffy id of that overflow node. These are
+    // the clips the child passes through on the way to its containing block.
+    // Used by `collect` to cut hit regions. See `Built::hoisted_clips`.
+    hoisted_clips: &mut IdMap<Vec<NodeId>>,
     // What decides where each node paints among the others, in document order.
     // A node's index here is its place in the document, which `collect` sorts
     // on: see `Stack`.
@@ -5804,6 +5817,10 @@ fn build(
     // The text's own cap: it wraps inside this box, so its own padding and
     // border come out of the width available to the glyphs.
     let mut text_cap = None;
+    // Snapshot of the hoisted queue before this node's subtree is processed,
+    // so we can identify items that are still hoisting past this node after
+    // the containing-block drain. Used for MS-043 hoisted_clips tracking.
+    let mark = hoisted.len();
     if skip.is_some() {
         // Nothing inside is built: no children, no text to measure.
     } else if node.text.is_some() {
@@ -5843,7 +5860,6 @@ fn build(
             ts.size.height = length(bounds.map_or(0.0, |b| b.3.max(0.0)));
         }
     } else {
-        let mark = hoisted.len();
         // Each child is matched to last frame's child with the same key, or,
         // unkeyed, to the unkeyed one at the same index. Rotating a list then
         // reuses every row and changes only the order under its parent.
@@ -5877,7 +5893,7 @@ fn build(
             // cache on the parent size, and tests/stretch_text.rs, which
             // fails on 0.7 without that exception, passes on 0.15 without
             // it, so the exception is gone.
-            let (cid, kept) = build(tree, c, paint, handlers, models, focus_labels, hidden, opacities, scrolls, transforms, states, access, &cp, paths, vp, child_cap, caps, row, stickies, snaps, multicols, hoisted, stacks, anchoring, skipping, prev, None, owners, garbage);
+            let (cid, kept) = build(tree, c, paint, handlers, models, focus_labels, hidden, opacities, scrolls, transforms, states, access, &cp, paths, vp, child_cap, caps, row, stickies, snaps, multicols, hoisted, hoisted_clips, stacks, anchoring, skipping, prev, None, owners, garbage);
             kept_children.push(kept);
             match hoists(&c.style) {
                 Some(fixed) => hoisted.push((cid, fixed)),
@@ -5954,6 +5970,15 @@ fn build(
     let joined = (skip.is_none() && inline::is_sentence(node)).then(|| inline::join(node, path));
     let text = if skip.is_some() { None } else { joined.as_ref().map(|(tc, _)| tc).or(node.text.as_deref()) };
     let id = node_for(tree, old_id, ts, text, &child_ids);
+    // Any hoisted item still in `hoisted[mark..]` at this point is continuing
+    // past this node toward a higher containing block. If this node clips its
+    // overflow, those items will never see this clip via the normal stack, so
+    // record it here for `collect` to add back when it defers them.
+    if clips(&node.style, skip.is_some()) {
+        for &(hid, _) in &hoisted[mark..] {
+            hoisted_clips.entry(hid).or_default().push(id);
+        }
+    }
     if old_id.is_some() && (text_cap != old_cap || skip != old_intrinsic) {
         tree.mark_dirty(id).expect("taffy dirty");
     }
@@ -6814,6 +6839,13 @@ struct Walk {
     contained_at: Vec<Rect4>,
     /// See [`LayoutState::set_nudges`].
     nudges: std::rc::Rc<HashMap<Vec<usize>, (f32, f32)>>,
+    /// Window-space clip rects for every overflow box seen so far this walk,
+    /// by taffy NodeId. Set when the clip is pushed (before it is ever popped),
+    /// so it is available after the box has been fully painted. Used by
+    /// `collect` to include missing clips for hoisted absolute children that
+    /// were moved out of an overflow container during the taffy tree build.
+    /// See MS-043 and `Built::hoisted_clips`.
+    overflow_boxes: IdMap<Clip>,
 }
 
 /// A rectangle as `(x, y, width, height)`.
@@ -7523,6 +7555,10 @@ fn collect(
         let c = Clip { x, y, width: layout.size.width, height: layout.size.height, radius: clip_radius, radius_y: clip_radius_y };
         out.paints.push(Paint::PushClip { x: c.x, y: c.y, width: c.width, height: c.height, radius: c.radius, radius_y: c.radius_y });
         walk.clips.push(c);
+        // Record window coords for hoisted absolute children that escaped this
+        // box during tree build (MS-043). The clip is kept until it is looked up
+        // from drain; walk.clips itself pops it once this subtree is done.
+        walk.overflow_boxes.insert(id, c);
     }
 
     // A scroller shifts its children by the current offset and registers itself
@@ -7646,18 +7682,36 @@ fn collect(
         // goes with it, as CSS says.
         let pinned = at.stack.seq == 0 && ca.stack.position == Position::Fixed;
         match layer(&ca, items) {
-            Some((z, own)) => ctx.pending.push(Deferred {
-                z,
-                seq: ca.stack.seq,
-                context: own,
-                id: child,
-                origin: if pinned { (x, y) } else { origin },
-                holder,
-                inside_scroll: if pinned { inside_scroll } else { child_scroll },
-                xform: child_xform,
-                dim: child_dim,
-                clips: std::rc::Rc::clone(held.get_or_insert_with(|| walk.clips[ctx.clip_base..].into())),
-            }),
+            Some((z, own)) => {
+                // A hoisted absolute child may have been moved in the taffy tree
+                // past one or more overflow containers whose clips it should still
+                // be cut by (MS-043). Look up any such containers and append their
+                // window-space clips to the normal stack slice.
+                let extra: Option<Vec<Clip>> = b.hoisted_clips.get(&child).and_then(|ids| {
+                    let v: Vec<Clip> = ids.iter()
+                        .filter_map(|hid| walk.overflow_boxes.get(hid))
+                        .copied()
+                        .collect();
+                    if v.is_empty() { None } else { Some(v) }
+                });
+                let d_clips: std::rc::Rc<[Clip]> = if let Some(extra) = extra {
+                    walk.clips[ctx.clip_base..].iter().copied().chain(extra).collect::<Vec<_>>().into()
+                } else {
+                    std::rc::Rc::clone(held.get_or_insert_with(|| walk.clips[ctx.clip_base..].into()))
+                };
+                ctx.pending.push(Deferred {
+                    z,
+                    seq: ca.stack.seq,
+                    context: own,
+                    id: child,
+                    origin: if pinned { (x, y) } else { origin },
+                    holder,
+                    inside_scroll: if pinned { inside_scroll } else { child_scroll },
+                    xform: child_xform,
+                    dim: child_dim,
+                    clips: d_clips,
+                })
+            },
             // **A box the clips cut wholly away is passed over** (AW-018):
             // its paint and its pointer regions would all be thrown away, by
             // the scene and by the cut above, and making them was what a
@@ -8663,6 +8717,7 @@ impl LayoutState {
         let mut snaps: Vec<(NodeId, SnapArea)> = Vec::new();
         let mut multicols: Vec<(NodeId, Columns)> = Vec::new();
         let mut hoisted: Vec<(NodeId, bool)> = Vec::new();
+        let mut hoisted_clips: IdMap<Vec<NodeId>> = IdMap::default();
         let mut stacks: Vec<(NodeId, Stack)> = Vec::new();
         let mut anchoring = Anchoring::default();
         let (root_id, kept) = build(
@@ -8690,6 +8745,7 @@ impl LayoutState {
             &mut snaps,
             &mut multicols,
             &mut hoisted,
+            &mut hoisted_clips,
             &mut stacks,
             &mut anchoring,
             &mut skipping,
@@ -8999,6 +9055,9 @@ impl LayoutState {
             at,
             folds: IdMap::default(),
             folded: Default::default(),
+            hoisted_clips: hoisted_clips.into_iter()
+                .map(|(k, v)| (k, v.into_boxed_slice()))
+                .collect(),
         };
         let mut folds = IdMap::default();
         fold(tree, root_id, &built, (false, false), measure, &mut folds);
@@ -9327,5 +9386,57 @@ mod transform_tests {
         assert_eq!(Uppercase.apply(s), "STRAßE");
         assert_eq!(Uppercase.apply(s).len(), s.len());
         assert!(matches!(None.apply(s), std::borrow::Cow::Borrowed(_)));
+    }
+}
+
+#[cfg(test)]
+mod ms043_tests {
+    use super::*;
+
+    fn scroll_clip() -> Clip {
+        // A 300px-tall scroll container at y=100.
+        Clip { x: 0.0, y: 100.0, width: 400.0, height: 300.0, radius: Corners::default(), radius_y: None }
+    }
+
+    /// The core invariant the MS-043 fix relies on: when the scroll container's
+    /// clip is in d.clips for the hoisted absolute child, `seen_through` +
+    /// `cut` removes any hit region that lies below the fold.
+    ///
+    /// Before the fix, d.clips was empty for the hoisted child, so no cut
+    /// happened and the child stole taps from the sibling dock below.
+    #[test]
+    fn an_absolute_child_scrolled_below_the_fold_is_not_hittable() {
+        // The absolute child's layout box is 100px below the scroll container's
+        // visible bottom edge (y=400).
+        let abs_hit: Rect4 = (0.0, 400.0, 400.0, 100.0);
+        let clips = [scroll_clip()];
+        let view = seen_through(&clips).expect("clip present");
+        assert!(
+            cut(abs_hit, view).is_none(),
+            "a hit region below the scroll container's clip must be cut to nothing"
+        );
+    }
+
+    /// A hit region that is still inside the scroll container is kept.
+    #[test]
+    fn an_absolute_child_inside_the_fold_remains_hittable() {
+        let abs_hit: Rect4 = (0.0, 150.0, 400.0, 50.0);
+        let clips = [scroll_clip()];
+        let view = seen_through(&clips).expect("clip present");
+        assert!(
+            cut(abs_hit, view).is_some(),
+            "a hit region inside the scroll container must survive the cut"
+        );
+    }
+
+    /// A sibling (dock) that has no scroll clip applied to it is unaffected.
+    /// seen_through returns None when there are no clips, so no cutting runs.
+    #[test]
+    fn a_sibling_with_no_scroll_clip_is_hittable() {
+        let clips: &[Clip] = &[];
+        assert!(
+            seen_through(clips).is_none(),
+            "no clips on the sibling means seen_through returns None — no cut"
+        );
     }
 }
