@@ -168,3 +168,91 @@ fn ms041_props_written_by_the_callers_own_effect_reach_the_child() {
     tap(&mut doc, "A");
     assert!(shown(&doc).contains("a text-a"), "after A: {}", shown(&doc));
 }
+
+// MS-041, Mava Styles step 4: the prop reaches the effect's component three
+// levels down, as a template expression of the level above.
+fn three_levels(start: &str) -> Document {
+    let dir = project(&[
+        (
+            "components/swatch.rux",
+            "<template><text>{{ value }}|{{ draft }}</text></template>\n\
+             <script>\nprop value: string;\nlet draft = signal(\"\");\neffect { let v = value; draft = v; }\n</script>",
+        ),
+        (
+            "components/field.rux",
+            "<template><view><swatch :value=\"node.fill\" /></view></template>\n\
+             <script>\nuse components::swatch;\nprop node: any;\n</script>",
+        ),
+        (
+            "components/holder.rux",
+            "<template><view><field :node=\"node\" /></view></template>\n\
+             <script>\nuse components::field;\nprop node: any;\n</script>",
+        ),
+        (
+            "app.rux",
+            &format!(
+                "<template><screen><view @tap=\"pick(`b`)\"><text>B</text></view><view @tap=\"pick(`a`)\"><text>A</text></view>\
+                 <holder :node=\"nodes[sel]\" /></screen></template>\n\
+                 <script>\nuse components::holder;\nlet sel = signal(\"{start}\");\n\
+                 let nodes = signal({{a: {{fill: \"red\"}}, b: {{fill: \"blue\"}}}});\nfn pick(k: string) {{ sel = k; }}\n</script>"
+            ),
+        ),
+    ]);
+    Document::load(dir.join("app.rux")).expect("loads")
+}
+
+#[test]
+fn ms041_three_levels_through_a_template_expression() {
+    let mut doc = three_levels("a");
+    assert!(shown(&doc).contains("red|red"), "{}", shown(&doc));
+    tap(&mut doc, "B");
+    assert!(shown(&doc).contains("blue|blue"), "after B: {}", shown(&doc));
+    tap(&mut doc, "A");
+    assert!(shown(&doc).contains("red|red"), "after A: {}", shown(&doc));
+}
+
+// The prop is absent at mount (nothing is selected), so the first run of the
+// effect fails and reads nothing.
+#[test]
+fn ms041_a_prop_absent_at_mount_wakes_the_effect_when_it_arrives() {
+    let mut doc = three_levels("none");
+    tap(&mut doc, "B");
+    assert!(shown(&doc).contains("blue|blue"), "after B: {}", shown(&doc));
+    tap(&mut doc, "A");
+    assert!(shown(&doc).contains("red|red"), "after A: {}", shown(&doc));
+}
+
+// The middle component's own effect writes what it hands on.
+#[test]
+fn ms041_a_callers_effect_in_a_chain_of_props() {
+    let dir = project(&[
+        (
+            "components/swatch.rux",
+            "<template><text>{{ value }}|{{ draft }}</text></template>\n\
+             <script>\nprop value: string;\nlet draft = signal(\"\");\neffect { let v = value; draft = v; }\n</script>",
+        ),
+        (
+            "components/field.rux",
+            "<template><view><swatch :value=\"cur\" /></view></template>\n\
+             <script>\nuse components::swatch;\nprop node: any;\nlet cur = signal(\"\");\neffect { let n = node; cur = n.fill; }\n</script>",
+        ),
+        (
+            "components/holder.rux",
+            "<template><view><field :node=\"node\" /></view></template>\n\
+             <script>\nuse components::field;\nprop node: any;\n</script>",
+        ),
+        (
+            "app.rux",
+            "<template><screen><view @tap=\"pick(`b`)\"><text>B</text></view><view @tap=\"pick(`a`)\"><text>A</text></view>\
+             <holder :node=\"nodes[sel]\" /></screen></template>\n\
+             <script>\nuse components::holder;\nlet sel = signal(\"a\");\n\
+             let nodes = signal({a: {fill: \"red\"}, b: {fill: \"blue\"}});\nfn pick(k: string) { sel = k; }\n</script>",
+        ),
+    ]);
+    let mut doc = Document::load(dir.join("app.rux")).expect("loads");
+    assert!(shown(&doc).contains("red|red"), "{}", shown(&doc));
+    tap(&mut doc, "B");
+    assert!(shown(&doc).contains("blue|blue"), "after B: {}", shown(&doc));
+    tap(&mut doc, "A");
+    assert!(shown(&doc).contains("red|red"), "after A: {}", shown(&doc));
+}

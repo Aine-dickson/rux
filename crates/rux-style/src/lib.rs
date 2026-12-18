@@ -10513,8 +10513,21 @@ fn expand_component(
             // unreadable by any script, so nothing depended on it staying one.
             let (value, deps) = engine.eval_value_tracked(expr, parent_locals);
             prop_deps.extend(deps);
-            if let Some(value) = value {
-                props.push((name.replace('-', "_"), value));
+            let name = name.replace('-', "_");
+            match value {
+                Some(value) => props.push((name, value)),
+                // A document read on its own has no caller to give it the
+                // props this expression reads, so it fails here and the
+                // prop would be left out, and the component below would
+                // report a prop it *was* passed as not defined (Mava's
+                // MS-041). A value of the declared type stands in for it.
+                None if rux_script::is_fragment() => {
+                    let named = |n: &str| component.types.get(n).cloned();
+                    if let Some(sample) = component.prop_type(&name).and_then(|ty| rux_script::validate::sample(ty, &named)) {
+                        props.push((name, sample));
+                    }
+                }
+                None => {}
             }
             continue;
         }

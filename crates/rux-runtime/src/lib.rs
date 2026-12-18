@@ -6801,7 +6801,7 @@ impl Document {
                             && last.get(d).is_none_or(|by| by.iter().any(|(k, j)| *k != key || *j != i)))
                             || computeds.get(&key).is_some_and(|m| m.contains(d))
                     }),
-                    Wake::Own(_, names) => effect.deps.iter().any(|d| names.contains(d)),
+                    Wake::Own(_, names) => effect.unsettled || effect.deps.iter().any(|d| names.contains(d)),
                 };
                 if !stale {
                     continue;
@@ -6817,6 +6817,7 @@ impl Document {
                 let faults_before = rux_script::faults();
                 let (after, wrote, mut reads) =
                     self.engine.run_scoped_effect(&effect.body, &locals);
+                let failed = rux_script::faults() != faults_before;
                 self.attribute_fault(Some(&key), None, faults_before);
                 let started = self.engine.take_started_tasks();
                 self.own_tasks(started, Some(&key));
@@ -6858,6 +6859,7 @@ impl Document {
                 if let Some(list) = self.instance_effects.get_mut(&key) {
                     if let Some(slot) = list.get_mut(i) {
                         slot.deps = reads;
+                        slot.unsettled = failed;
                     }
                 }
                 writes.extend(wrote);
@@ -7907,6 +7909,11 @@ struct Effect {
     /// Signals the body read when it last ran. Recorded per run, so an effect
     /// whose reads depend on a condition subscribes to what it actually touched.
     deps: HashSet<String>,
+    /// Its last run failed, or it has not run: what it read is not known, so a
+    /// move of anything its instance holds may be what it needed (Mava's
+    /// MS-041: a prop absent at mount failed the first run, which read
+    /// nothing, and no later prop ever woke it).
+    unsettled: bool,
 }
 
 /// Pull `computed`, `effect`, `mounted` and `unmounted` declarations out of a
@@ -7952,7 +7959,7 @@ fn extract_reactives(script: &str) -> (String, Vec<Computed>, Vec<Effect>, Hooks
                 let inner = &script[body.span.start as usize + 1..body.span.end as usize - 1];
                 let body = inner.trim_end().to_string();
                 match kind {
-                    Lifecycle::Effect => effects.push(Effect { body, deps: HashSet::new() }),
+                    Lifecycle::Effect => effects.push(Effect { body, deps: HashSet::new(), unsettled: true }),
                     Lifecycle::Mounted => mounted.push(body),
                     Lifecycle::Unmounted => unmounted.push(body),
                 }

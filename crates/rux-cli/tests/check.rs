@@ -1056,3 +1056,33 @@ fn a_remote_view_is_checked_where_it_is_written() {
     let (code, text) = run("remote_view_on_text", r#"<text r-remote src="https://example.com/c.rux">x</text>"#);
     assert_eq!(code, Some(1), "{text}");
 }
+
+/// MS-041: a component read on its own has no value for the prop it passes
+/// on (`node.fill` of a prop nobody handed it), so the prop it hands the
+/// component below used to be left out and that one reported `value` as not
+/// defined, a prop it was in fact given.
+#[test]
+fn a_prop_passed_on_from_one_read_alone_is_not_reported_undefined_below() {
+    let dir = fixture(
+        "passed_on",
+        &[
+            (
+                "app.rux",
+                "<template><screen><field :node=\"n\" /></screen></template>\n\
+                 <script>\n  use components::field;\n  let n = signal({fill: \"red\"});\n</script>",
+            ),
+            (
+                "components/field.rux",
+                "<template><view><swatch :value=\"node.fill\" /></view></template>\n\
+                 <script>\n  use components::swatch;\n  prop node: any;\n</script>",
+            ),
+            (
+                "components/swatch.rux",
+                "<template><text>{{ value }}</text></template>\n<script>\n  prop value: string;\n</script>",
+            ),
+        ],
+    );
+    let out = check(&[dir.to_str().unwrap()]);
+    assert!(out.status.success(), "{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(stdout(&out), "");
+}
