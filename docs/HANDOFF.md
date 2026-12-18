@@ -1,7 +1,11 @@
 # Handoff
 
 Read this first. Keep it short; history goes to an archive, not here.
-Last updated 2026-12-12 (Mava's MS-035 `<canvas>` built, local on `build/v0.10`; see below). The `r-remote` line below it (2026-11-29) is unchanged.
+Last updated 2026-12-18 (Mava MS-044/045/046 fixed, local on `build/v0.10`; see below). The `r-remote` line below it (2026-11-29) is unchanged.
+
+## 2026-12-18: Mava MS-044, MS-045, MS-046 fixed; MS-043 fixed-box regression (local, unpushed, `build/v0.10`)
+Commits `61ca7c4` (MS-045: slider node now carries `node.instance`), `951eb78` (MS-046: section tags matched by whole name, `names_whole_tag` in rux-parser), `bee63a5` (MS-044: `STYLE_MAY_DEFINE_VARS` in rux-style hides undefined-var warnings while a bound `:style` has set no custom property; MS-043 `4d321d0` had broken `anchor.rs::a_fixed_menu_is_not_cut_by_the_button_s_panel`, a fixed box is now left out of the hoisted clips). Verified: parser, layout, style, runtime tests all green (91 binaries, `-j2`; a full `--workspace` build exhausts memory here, os error 1450). None driven in a window.
+Open, needs Opus: (1) MS-041 follow-up, a prop three levels down as a template expression, and a prop written by an effect of a caller itself reached through props; (2) tap leak under a `transform` (hit regions under a transform are not cut by outside clips): ask Mava whether the page has a transform. Not done in MS-044: `rux.toml` names list; a component checked alone still warns.
 
 ## 2026-12-15 (later): Mava MS-040 and MS-041 built (`build/v0.10`)
 A kept component given a changed prop by a rebuild or an in-place splice now has its prop-reading computeds worked out again (`note_moved_props`, `rux-runtime/src/lib.rs`), and its effects are woken by the prop's name (`wake_for_props`; an effect's reads keep prop names). Tests `crates/rux-runtime/tests/prop_updates.rs` (failed first); all 65 `rux-runtime` suites pass. Not driven in a window; A, B, A not tested; Mava to re-run. Statuses in `docs/field-reports/mava-studio-2.md`. MS-040 and MS-041 driven in a window (`rux-harness/prop-wake`, A, B, A and a shrinking list). **MS-037 built:** macOS `PinchGesture` runs `@gesture*` with `scale` (`pad_pinch`, `rux-shell/src/lib.rs`, checks clean, not run on a Mac); Windows needs no code, a touchpad pinch is `@wheel` with `ctrl` (docs 07). No Mava limit is open. Pushed to `3689ad2`; the MS-037 commit follows it, unpushed. `urbandrop.md` edits are not this work.
