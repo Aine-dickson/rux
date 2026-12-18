@@ -445,6 +445,7 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Seen again 2026-12-16 (Mava architecture 18, batch 4):** the same stale editor when the host itself changes the open text: a helper appended a line to the open action and a rename rewrote a name in it. The stored text was right (the card showed it, and the editor showed it after a switch to another tab and back), the editor kept the old text, and typing into it would store the old text over the change. Build was on the Mava pin `5291d0b`.
 - **Suggested fix:** wake a component's effects when a prop they read is set by the parent. See MS-040 for the `computed` case.
 - **Status:** built 2026-12-15 (`build/v0.10`), by test, not driven in a window. Two causes: an effect's recorded reads dropped a prop's name (only the page's signals and the instance's own state were kept, on the guess that the caller's signal woke it, which fails when the caller's expression is not a signal the effect read), and nothing woke an instance whose prop moved. Props are now kept in its reads and a changed prop wakes it (shared with MS-040). Test `a_components_effect_runs_again_when_the_parent_changes_a_prop` (`prop_updates.rs`, failed first). Please re-run choosing A, B, A in the dock editor. **Re-run 2026-12-16 (Mava, built against `ff85e7a`, driven in the window): the first fix did not cover the dock.** Choosing another card still left the editor on the old text. The dock's `loaded` and `asset` are the dock component's own signals, written by its own effect, and handed on as props. That write reaches the child through `patch_instance`, which reconciled the child's props without telling `note_moved_props`, so the child's effect was never woken (the child saw `asset` move but kept the old `source`, or nothing at all). Fix: `patch_instance` notes the moved props, and `apply_change_depth` and `wake_for_props` wake the effects of props that moved while they ran, a bounded number of rounds. Test `ms041_props_written_by_the_callers_own_effect_reach_the_child` (`prop_updates.rs`, failed first, reduced from the dock). Driven in the Mava Studio window after the fix: choosing another card, and a helper appending a line to the open action, both show the right text in the editor at once.
+- **Seen again 2026-12-18 (Mava Styles step 4, `4d321d0`):** `8df7eb7` does not cover a prop that reaches the component three levels down as a template expression, nor one the caller's own effect writes when the caller is itself reached through props: a child's `effect { let v = value; draft = v; }` ran at mount only, while template parts bound to the same prop followed. Driven: select another node and the colour swatch changes but the `r-model` input keeps the first node's text. Mava now fills the input's signal in the tap handler instead (see L-050). Also: `rux check` reports "`value` is not defined" inside a child's template when the caller's expression reads a prop that has no default.
 
 ## MS-042 A component cannot be shared between apps: `use` reaches only the app's own folder
 
@@ -465,3 +466,34 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Mava workaround:** `position: relative; z-index: 10` on the dock root. Taps then reach the dock. The workaround can go.
 - **Expected:** a point outside an ancestor's clip box is not a hit for a descendant of that ancestor, and a later sibling that paints over a point receives the tap there, as in a browser.
 - **Status:** fixed `build/v0.10`. During `build`, any `position: static; overflow: auto/hidden/clip/scroll` container that a hoisted absolute child passes through on its way to its containing block is now recorded in `Built::hoisted_clips`. In `collect`, when that absolute child is deferred, its `d.clips` is extended with those recorded clip rects (looked up in `Walk::overflow_boxes`, which is populated as clips are pushed). The clip-cutting pass in `collect` and `drain` then correctly removes any hit region that falls outside the scroll container's visible area. Three unit tests added to `ms043_tests` in `crates/rux-layout/src/lib.rs`.
+
+## MS-044 `rux check` cannot see custom properties that a root `:style` sets at run time
+
+- **Found:** 2026-12-18, Mava Styles step 1, `build/v0.10` at `8df7eb7`.
+- **Mava record:** L-053.
+- **Limit:** a host sets its palette as custom properties in a bound `:style` on the root `<screen>` (`:style="frame.theme"`, text such as `--mava-text: #101a14; --mava-accent: #1f6f4a`), and the document's `<style>` reads them with `var(--mava-text)`. In the window this draws correctly. `rux check` warns for every use that the property "is not defined, the declaration ... is ignored (give it a fallback)", and for `background: var(--x)` adds "`var(--x)` is not an image Rux draws in a background". While the bound value is still empty (before the first frame), the dev window shows these warnings in its overlay.
+- **Reproduction:** `<screen :style="vars">` with `let vars: string = signal("--brand: #1f6f4a;");` and `.b { background: var(--brand); }`; `rux check .`.
+- **Mava workaround:** none; a fallback on every `var()` would restore the fixed colours the theme replaces.
+- **Suggested fix:** treat a custom property that a `:style` binding on an ancestor can set as possibly defined (no warning), or accept a `rux.toml` list of names defined at run time; do not report `var()` in `background` as an image when it holds a colour.
+- **Status:** open.
+
+## MS-045 A slider's `r-model` inside a nested component is evaluated in the page scope
+
+- **Found:** 2026-12-18, Mava Styles step 2, `build/v0.10` at `4d321d0`.
+- **Mava record:** L-054.
+- **Limit:** a component `slider_field` owns `let sliderPos: float = signal(0)` and has `<input type="slider" :min=".." :max=".." r-model="sliderPos">`. It is placed in another component (`properties`), which `app.rux` uses. Dragging or tapping the slider raises "rux: 1 error(s) in app.rux: expression `if event?.x != none { let __before = sliderPos; if event.width > 2...` failed: `sliderPos` is not defined". The slider's generated handler is evaluated in the page scope instead of the owning component's. A text or select input with `r-model`, and `@tap` handlers calling the component's own `fn`s, in the same nesting work.
+- **Reproduction:** `components/slider_field.rux` as above; `components/pane.rux` using `<slider-field ...>`; `app.rux` using `<pane>`; drag the slider.
+- **Mava workaround:** none.
+- **Suggested fix:** evaluate the slider's `r-model` handler in the scope of the component that declares the binding, as for other inputs.
+- **Also (MS-043 follow-up):** a leak of taps from a positioned page node into a sibling pane, in a shape the MS-043 fix does not cover; see L-052 (2026-12-18 note): the node's containing block (`.page`, `position: relative`) lies inside the scroll container (`overflow: auto`), and the pane is a later sibling with no `position`. Taps in the pane at the node's extent selected the node. A `position: relative; z-index: 10` on the pane avoids it.
+- **Status:** fixed `build/v0.10`, by test, not driven in a window. The slider node never carried its component instance (`node.instance`), so its tap and drag handlers ran in the page scope; the other controls set it. Test `a_slider_in_a_nested_component_writes_that_components_signal` (`new_controls.rs`, failed first). The tap-leak follow-up below is not fixed and stays open.
+
+## MS-046 A component tag that begins with `style` is read as the `<style>` section
+
+- **Found:** 2026-12-18, Mava Styles step 4, `build/v0.10` at `4d321d0`.
+- **Mava record:** L-055.
+- **Limit:** `<styles-tab :view="view" />` in a component's template makes `rux check` fail with "<style> is opened here and never closed: add `</style>`. The section is not missing, it has no end", pointing at the tag. The section reader seems to compare the start of the tag name with `style`, not the whole name, so a custom element named `styles-tab` or `style-label` is taken for the style section.
+- **Reproduction:** `components/styles_tab.rux` (any content), `<styles-tab />` in another component's template; `rux check .`.
+- **Mava workaround:** the components were renamed (`appearance-tab`, `changed-label`).
+- **Suggested fix:** match the section tags by their whole name; or say in the error that the tag name starts with a section name.
+- **Status:** open.

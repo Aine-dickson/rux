@@ -10040,6 +10040,9 @@ fn build_node_inner(
         node.field =
             rux_layout::Field { disabled, ..form_part.clone().unwrap_or_default() }.boxed();
         node.hidden = hidden;
+        // The handlers above read and write the owning component's own state,
+        // so they must run in that instance (MS-045).
+        node.instance = instance.map(str::to_string);
         node.id = el.attr("id").map(str::to_string);
         node.state_path = state_path.clone();
         node.access = Access {

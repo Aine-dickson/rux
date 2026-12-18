@@ -481,3 +481,39 @@ fn show_fn(doc: &mut Document, call: &str) -> f64 {
     doc.apply_handler(&format!("probe = {call};"));
     number(doc, "probe")
 }
+
+/// MS-045: a slider inside a component, itself inside a component, writes the
+/// component's own signal. The handler has to run in the owning instance, as
+/// a text field's and a button's do.
+#[test]
+fn a_slider_in_a_nested_component_writes_that_components_signal() {
+    let dir = std::env::temp_dir().join(format!("rux_ms045_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("components")).unwrap();
+    let files = [
+        (
+            "components/slider_field.rux",
+            "<template><view><input type=\"slider\" min=\"0\" max=\"10\" step=\"1\" r-model=\"pos\" /><text>pos {{ pos }}</text></view></template>\n<script>\nlet pos: float = signal(0);\n</script>",
+        ),
+        (
+            "components/pane.rux",
+            "<template><view><slider-field /></view></template>\n<script>\nuse components::slider_field;\n</script>",
+        ),
+        (
+            "app.rux",
+            "<template><screen><pane /></screen></template>\n<script>\nuse components::pane;\n</script>",
+        ),
+    ];
+    for (rel, body) in files {
+        std::fs::write(dir.join(rel), body).unwrap();
+    }
+    let mut d = Document::load(dir.join("app.rux")).expect("loads");
+    let node = slider(&d).clone();
+    assert!(node.instance.is_some(), "the slider node names its component instance");
+    let tap = node.on_tap.clone().expect("a tap handler");
+    d.apply_handler_with_event(&tap, node.instance.as_deref(), &pointer(110.0, 220.0, None));
+    assert!(
+        find(&d.root, &|n| n.text.as_ref().is_some_and(|t| t.text.trim() == "pos 5")).is_some(),
+        "the component's own signal moved to 5",
+    );
+}
