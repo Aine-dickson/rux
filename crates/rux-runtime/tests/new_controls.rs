@@ -582,3 +582,25 @@ fn a_transformed_positioned_node_in_a_scroller_does_not_take_taps_in_the_pane_be
     assert!(at(150.0).is_some_and(|t| t.contains("on_node")), "{:?}", at(150.0));
     assert!(at(500.0).is_some_and(|t| t.contains("on_pane")), "{:?}", at(500.0));
 }
+
+/// Mava L-056: `border-radius: var(--r)` is not called "not a length" while
+/// the root `:style` that will set `--r` is still empty, and a variable that
+/// is set to something that is not a length is still reported as one.
+#[test]
+fn a_radius_from_a_run_time_variable_is_not_reported_as_not_a_length() {
+    let src = |vars: &str| {
+        format!(
+            "<template><screen :style=\"vars\"><view class=\"b\"><text>x</text></view></screen></template>\n\
+             <style>.b {{ border-radius: var(--r); background: #f00; width: 40px; height: 40px; }}</style>\n\
+             <script>\nlet vars: string = signal(\"{vars}\");\n</script>"
+        )
+    };
+    let empty = Document::from_source(&src("")).expect("loads");
+    let text = problems(&empty);
+    assert!(!text.contains("not a length"), "{text}");
+    // And once set, the radius is drawn.
+    let set = Document::from_source(&src("--r: 12px;")).expect("loads");
+    let layout = laid_out(&set);
+    let drawn = layout.paints.iter().any(|p| matches!(p, rux_layout::Paint::Rect(r) if r.radius.iter().any(|c| *c == 12.0)));
+    assert!(drawn, "{:?}", layout.paints);
+}

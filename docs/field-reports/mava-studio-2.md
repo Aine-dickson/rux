@@ -498,3 +498,12 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Mava workaround:** the components were renamed (`appearance-tab`, `changed-label`).
 - **Suggested fix:** match the section tags by their whole name; or say in the error that the tag name starts with a section name.
 - **Status:** fixed `build/v0.10`. A section tag is now matched by its whole name (`names_whole_tag` in `rux-parser`): `<style` must be followed by whitespace, `>` or `/`. Test `a_tag_that_begins_with_style_is_not_the_style_section` (`rux-parser`); the repro project gave the error before the change and checks clean after, with the CLI built from this tree. The same applies to `<template` and `<script`.
+
+## MS-047 `border-radius: var(--name)` is reported as "not a length" when a root `:style` sets the variable at run time
+
+- **Found:** 2026-12-18, Mava (`rux check`), `build/v0.10` at `b762d98`.
+- **Mava record:** L-056.
+- **Limit:** `studio/windows/preview.rux:6` and `player/app.rux:11` write `border-radius: var(--mava-radius-sm)`, the variable set by the root `:style` at run time. `rux check` said "is not a length Rux understands, so the declaration is ignored", though the radius is drawn once the variable is set.
+- **Reproduction:** a root `:style` bound to a signal that holds `--r: 4px;` (empty at first) and `.b { border-radius: var(--r); }`; `rux check .`.
+- **Mava workaround:** none needed; the warning was wrong.
+- **Status:** fixed `build/v0.10`, by test. The length check ran on a `var()` that had no value yet (MS-044 hid the undefined-variable warning, not this one); it now leaves an unresolved `var()` alone. Test `a_radius_from_a_run_time_variable_is_not_reported_as_not_a_length` (`new_controls.rs`, failed first); it also checks the radius is drawn once the variable is set (it is, as 12px). A variable set to a bad length is still reported as that length.

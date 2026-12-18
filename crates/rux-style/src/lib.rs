@@ -6052,6 +6052,13 @@ fn warn_unparseable_lengths(props: &HashMap<String, String>) {
             continue;
         }
         for token in split_top_level(value) {
+            // A `var()` that is still here has no value yet: undefined, or set
+            // at run time by a root `:style` (STYLE_MAY_DEFINE_VARS). Said by
+            // the undefined-variable warning when that is the case, and not
+            // a length that failed to parse (Mava L-056).
+            if token.contains("var(") {
+                continue;
+            }
             // Keywords (`auto`, `none`, `inherit`, `fit-content`) are legitimate
             // here and are not lengths.
             if token.chars().all(|c| c.is_ascii_alphabetic() || c == '-') {
