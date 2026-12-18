@@ -4080,6 +4080,12 @@ pub struct HitRegion {
     pub seq: u32,
     /// Where a tap that lands here goes when this box does not answer it.
     pub owners: Owners,
+    /// Clips the box is inside that are in another `transform` than its own,
+    /// each as the rectangle and the transform it is in. A tap is tested
+    /// against them after the box's own rectangle: they cannot be folded into
+    /// it, because the two are in different coordinates (an `overflow` outside
+    /// a `transform`, whose box is inside).
+    pub outside: Vec<((f32, f32, f32, f32), Option<Transform>)>,
 }
 
 /// The boxes a pointer event on a box reaches, by its place in the document:
@@ -4156,6 +4162,7 @@ impl Owners {
 
 impl HitRegion {
     pub fn contains(&self, px: f32, py: f32) -> bool {
+        let (wx, wy) = (px, py);
         // Undo the transform on the *point* rather than transforming the rect:
         // a rotated or skewed box is no longer a rectangle, and the inverse
         // point test stays correct for every affine.
@@ -4167,7 +4174,20 @@ impl HitRegion {
             },
             None => (px, py),
         };
-        px >= self.x && px <= self.x + self.width && py >= self.y && py <= self.y + self.height
+        if !(px >= self.x && px <= self.x + self.width && py >= self.y && py <= self.y + self.height) {
+            return false;
+        }
+        // Cut by the clips that are in another space, in theirs.
+        self.outside.iter().all(|((cx, cy, cw, ch), space)| {
+            let (qx, qy) = match space {
+                Some(m) => match invert(*m) {
+                    Some(inv) => apply(inv, wx, wy),
+                    None => return false,
+                },
+                None => (wx, wy),
+            };
+            qx >= *cx && qx <= cx + cw && qy >= *cy && qy <= cy + ch
+        })
     }
 }
 
@@ -6348,6 +6368,10 @@ struct Clip {
     height: f32,
     radius: Corners,
     radius_y: Option<Corners>,
+    /// The `transform` the clip's rectangle is in: that of the box that made
+    /// it, as its children see it. A region in another one tests the tap
+    /// against this clip in the clip's own space (Mava MS-043 follow-up).
+    space: Option<Transform>,
 }
 
 /// A box held back until its stacking context reaches its layer, with
@@ -7490,6 +7514,7 @@ fn collect(
                 instance: own.and_then(|h| h.5.clone()),
                 seq: at.stack.seq,
                 owners,
+                outside: Vec::new(),
             });
         }
 
@@ -7506,7 +7531,14 @@ fn collect(
         // clips the box is inside, and dropped where none of it is left.
         // Only where nothing above is transformed: a clip pushed outside a
         // transform is in other coordinates than the box.
-        if let Some(seen) = seen_through(&walk.clips).filter(|_| xform.is_none()) {
+        // Clips in another transform's space than the box are not cut into
+        // it but kept on the region, to be tested in their own (they were
+        // dropped altogether, so a transformed node took taps in the pane
+        // below the scroller it is in).
+        let same: Vec<Clip> = walk.clips.iter().filter(|c| c.space == child_xform).copied().collect();
+        let outside: Vec<(Rect4, Option<Transform>)> =
+            walk.clips.iter().filter(|c| c.space != child_xform).map(|c| ((c.x, c.y, c.width, c.height), c.space)).collect();
+        if let Some(seen) = seen_through(&same) {
             let mut kept = hits_from;
             for i in hits_from..out.hits.len() {
                 let h = &out.hits[i];
@@ -7518,6 +7550,13 @@ fn collect(
                 }
             }
             out.hits.truncate(kept);
+        }
+        if !outside.is_empty() {
+            for h in &mut out.hits[hits_from..] {
+                h.outside = outside.clone();
+            }
+        }
+        if let Some(seen) = seen_through(&walk.clips).filter(|_| xform.is_none()) {
             let mut kept = states_from;
             for i in states_from..out.states.len() {
                 let r = &out.states[i];
@@ -7552,7 +7591,7 @@ fn collect(
 
     // overflow: clip/scroll, bound the subtree to this box (following its corners).
     if clip {
-        let c = Clip { x, y, width: layout.size.width, height: layout.size.height, radius: clip_radius, radius_y: clip_radius_y };
+        let c = Clip { x, y, width: layout.size.width, height: layout.size.height, radius: clip_radius, radius_y: clip_radius_y, space: child_xform };
         out.paints.push(Paint::PushClip { x: c.x, y: c.y, width: c.width, height: c.height, radius: c.radius, radius_y: c.radius_y });
         walk.clips.push(c);
         // Record window coords for hoisted absolute children that escaped this
@@ -9097,6 +9136,7 @@ mod hit_transform_tests {
             instance: None,
             seq: 0,
             owners: Owners::default(),
+            outside: Vec::new(),
         }
     }
 
@@ -9396,7 +9436,7 @@ mod ms043_tests {
 
     fn scroll_clip() -> Clip {
         // A 300px-tall scroll container at y=100.
-        Clip { x: 0.0, y: 100.0, width: 400.0, height: 300.0, radius: Corners::default(), radius_y: None }
+        Clip { x: 0.0, y: 100.0, width: 400.0, height: 300.0, radius: Corners::default(), radius_y: None, space: None }
     }
 
     /// The core invariant the MS-043 fix relies on: when the scroll container's

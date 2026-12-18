@@ -561,3 +561,24 @@ fn a_positioned_node_in_a_scroller_does_not_take_taps_in_the_pane_below() {
     // Below the scroller's edge (y = 300), where the pane is: the pane.
     assert!(at(500.0).is_some_and(|t| t.contains("on_pane")), "{:?}", at(500.0));
 }
+
+// Mava MS-043 follow-up: the same shape, the node carrying a `transform`
+// (an identity one too). The clip outside it is in window coordinates.
+#[test]
+fn a_transformed_positioned_node_in_a_scroller_does_not_take_taps_in_the_pane_below() {
+    let d = doc(
+        r#"<view style="display: flex; flex-direction: column; width: 400px; height: 700px">
+             <view style="overflow: auto; height: 300px; width: 400px">
+               <view style="position: relative; height: 1200px; width: 400px">
+                 <view style="position: absolute; left: 0px; top: 100px; width: 200px; height: 800px; transform: rotate(0deg) scale(1)" @tap="on_node = 1"><view style="width: 200px; height: 800px"></view></view>
+               </view>
+             </view>
+             <view style="height: 400px; width: 400px" @tap="on_pane = 1"></view>
+           </view>"#,
+        "let on_node = signal(0); let on_pane = signal(0);",
+    );
+    let layout = laid_out(&d);
+    let at = |y: f32| rux_layout::tap_at(&layout.hits, 50.0, y).and_then(|h| h.on_tap.clone());
+    assert!(at(150.0).is_some_and(|t| t.contains("on_node")), "{:?}", at(150.0));
+    assert!(at(500.0).is_some_and(|t| t.contains("on_pane")), "{:?}", at(500.0));
+}

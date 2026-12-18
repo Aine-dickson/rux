@@ -396,6 +396,7 @@ pub(crate) fn part_regions(
                 // the rest to the sentence's owners.
                 seq: u32::MAX,
                 owners,
+                outside: Vec::new(),
             });
         }
     }
