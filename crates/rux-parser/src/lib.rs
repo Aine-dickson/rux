@@ -801,7 +801,7 @@ fn find_section(src: &str, name: &str) -> Result<(String, usize, String), Sectio
     let start = src
         .match_indices(&open)
         .map(|(i, _)| i)
-        .find(|&i| !in_html_comment(src, i))
+        .find(|&i| !in_html_comment(src, i) && names_whole_tag(src, i, name))
         .ok_or(SectionProblem::Absent)?;
     let open_end = start
         + src[start..]
@@ -837,7 +837,10 @@ fn style_blocks(src: &str) -> Result<Vec<(String, usize, String)>, SectionProble
     let mut from = 0;
     while let Some(found) = src[from..].find("<style") {
         let start = from + found;
-        if in_html_comment(src, start) || inside.iter().any(|r| r.contains(&start)) {
+        if in_html_comment(src, start)
+            || !names_whole_tag(src, start, "style")
+            || inside.iter().any(|r| r.contains(&start))
+        {
             from = start + "<style".len();
             continue;
         }
@@ -868,6 +871,16 @@ fn joined_styles(src: &str, blocks: &[(String, usize, String)]) -> (String, usiz
         style.push_str(body.trim());
     }
     (style, first)
+}
+
+/// Whether the `<name` at byte `at` is the whole tag name, and not the start
+/// of a longer one: `<styles-tab />` and `<style-label>` are components, not
+/// the `<style>` section (MS-046).
+fn names_whole_tag(src: &str, at: usize, name: &str) -> bool {
+    match src[at + 1 + name.len()..].chars().next() {
+        Some(c) => c.is_whitespace() || c == '>' || c == '/',
+        None => true,
+    }
 }
 
 /// Whether byte `at` of `src` is inside an `<!-- … -->` at the top level.
@@ -1526,6 +1539,16 @@ mod tests {
         // And a file with no `<style>` at all is still perfectly fine.
         assert!(parse_sfc("<template>\n  <screen></screen>\n</template>\n").is_ok());
     }
+    /// MS-046: a component tag that begins with a section's name is a
+    /// component, not the section.
+    #[test]
+    fn a_tag_that_begins_with_style_is_not_the_style_section() {
+        let src = "<template><view><styles-tab /><style-label>x</style-label></view></template>\n<style>.a{color:red}</style>\n";
+        let sfc = parse_sfc(src).expect("parses");
+        assert!(sfc.style.contains("color:red"), "{:?}", sfc.style);
+        assert!(parse_sfc("<template><view><styles-tab /></view></template>\n").is_ok());
+    }
+
     /// A template with more than one root element says so, and says where.
     ///
     /// It used to take the first element and drop the rest without a word. A

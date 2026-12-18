@@ -496,4 +496,4 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Reproduction:** `components/styles_tab.rux` (any content), `<styles-tab />` in another component's template; `rux check .`.
 - **Mava workaround:** the components were renamed (`appearance-tab`, `changed-label`).
 - **Suggested fix:** match the section tags by their whole name; or say in the error that the tag name starts with a section name.
-- **Status:** open.
+- **Status:** fixed `build/v0.10`. A section tag is now matched by its whole name (`names_whole_tag` in `rux-parser`): `<style` must be followed by whitespace, `>` or `/`. Test `a_tag_that_begins_with_style_is_not_the_style_section` (`rux-parser`); the repro project gave the error before the change and checks clean after, with the CLI built from this tree. The same applies to `<template` and `<script`.
