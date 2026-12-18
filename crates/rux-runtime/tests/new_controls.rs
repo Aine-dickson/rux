@@ -517,3 +517,47 @@ fn a_slider_in_a_nested_component_writes_that_components_signal() {
         "the component's own signal moved to 5",
     );
 }
+
+/// MS-044: custom properties a root `:style` sets at run time are not
+/// reported undefined while that text is still empty, and a name the text
+/// does not define is still reported once it holds some.
+#[test]
+fn a_root_style_that_will_set_custom_properties_is_not_warned_about() {
+    let src = |vars: &str| {
+        format!(
+            "<template><screen :style=\"vars\"><view class=\"b\"><text class=\"t\">x</text></view></screen></template>\n\
+             <style>.b {{ background: var(--brand); }} .t {{ color: var(--ink); }}</style>\n\
+             <script>\nlet vars: string = signal(\"{vars}\");\n</script>"
+        )
+    };
+    let empty = Document::from_source(&src("")).expect("loads");
+    let text = problems(&empty);
+    assert!(!text.contains("not defined") && !text.contains("not an image"), "{text}");
+    let set = Document::from_source(&src("--brand: #1f6f4a;")).expect("loads");
+    let text = problems(&set);
+    assert!(text.contains("--ink") && !text.contains("--brand"), "{text}");
+}
+
+/// MS-043 follow-up: a positioned node whose containing block sits inside a
+/// scroll container does not take taps below that container's edge, where a
+/// later sibling pane is.
+#[test]
+fn a_positioned_node_in_a_scroller_does_not_take_taps_in_the_pane_below() {
+    let d = doc(
+        r#"<view style="display: flex; flex-direction: column; width: 400px; height: 700px">
+             <view style="overflow: auto; height: 300px; width: 400px">
+               <view style="position: relative; height: 1200px; width: 400px">
+                 <view style="position: absolute; left: 0px; top: 100px; width: 200px; height: 800px" @tap="on_node = 1"></view>
+               </view>
+             </view>
+             <view style="height: 400px; width: 400px" @tap="on_pane = 1"></view>
+           </view>"#,
+        "let on_node = signal(0); let on_pane = signal(0);",
+    );
+    let layout = laid_out(&d);
+    let at = |y: f32| rux_layout::tap_at(&layout.hits, 50.0, y).and_then(|h| h.on_tap.clone());
+    // Inside the scroller, at the node: the node.
+    assert!(at(150.0).is_some_and(|t| t.contains("on_node")), "{:?}", at(150.0));
+    // Below the scroller's edge (y = 300), where the pane is: the pane.
+    assert!(at(500.0).is_some_and(|t| t.contains("on_pane")), "{:?}", at(500.0));
+}

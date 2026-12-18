@@ -2278,8 +2278,20 @@ fn warn_unknown_env(name: &str) {
     }
 }
 
+thread_local! {
+    /// Whether a bound `:style` in this build has set no custom property yet,
+    /// so a `var()` that finds nothing may be waiting for it (MS-044). A host
+    /// sets its palette as `--name: value` text from a signal that is empty
+    /// until the first frame, and a check or a first build would otherwise
+    /// warn about every name the palette is about to define.
+    static STYLE_MAY_DEFINE_VARS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Warn once per name that a `var()` referenced an undefined custom property.
 fn warn_undefined_var(name: &str) {
+    if STYLE_MAY_DEFINE_VARS.with(|c| c.get()) {
+        return;
+    }
     use std::sync::{Mutex, OnceLock};
     static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     let message = format!(
@@ -9208,6 +9220,14 @@ fn build_node_inner(
             None => {}
         }
     }
+    // A bound `:style` that has set no custom property yet may be about to
+    // (MS-044); the root starts the answer over for a new build.
+    if path.is_empty() {
+        STYLE_MAY_DEFINE_VARS.with(|c| c.set(false));
+    }
+    if el.attr(":style").is_some() && !inline.iter().any(|(k, _)| k.starts_with("--")) {
+        STYLE_MAY_DEFINE_VARS.with(|c| c.set(true));
+    }
     // What a browser would throw away goes before it can override the cascade,
     // as a sheet's does in `rule_decls`.
     if !inline.is_empty() {
@@ -14308,7 +14328,9 @@ fn background_layer(part: &str, last: bool) -> (Option<Background>, BgLayer, Opt
             _ if is_position => position.push(tok.to_string()),
             _ if tok.contains('(') && !tok.starts_with("rgb") && !tok.starts_with("hsl") => {
                 image = parse_background(tok).filter(|b| !matches!(b, Background::Color(_)));
-                if image.is_none() {
+                // An unresolved `var()` is the undefined-property warning's to
+                // report, not a colour mistaken for an image.
+                if image.is_none() && !tok.starts_with("var(") {
                     warn(format!("`{tok}` is not an image Rux draws in a background; use a gradient or `url(…)`"));
                 }
             }

@@ -7687,7 +7687,8 @@ fn collect(
                 // past one or more overflow containers whose clips it should still
                 // be cut by (MS-043). Look up any such containers and append their
                 // window-space clips to the normal stack slice.
-                let extra: Option<Vec<Clip>> = b.hoisted_clips.get(&child).and_then(|ids| {
+                // A `fixed` box is not: escaping those clips is what `fixed` is for.
+                let extra: Option<Vec<Clip>> = b.hoisted_clips.get(&child).filter(|_| ca.stack.position != Position::Fixed).and_then(|ids| {
                     let v: Vec<Clip> = ids.iter()
                         .filter_map(|hid| walk.overflow_boxes.get(hid))
                         .copied()
