@@ -239,10 +239,7 @@ impl Server {
             let Some(doc) = self.docs.get(&uri) else { continue };
             // Every open buffer, not just this one: a component being edited is
             // read by the page being checked.
-            let overlay = diagnostics::Overlay::new(
-                self.docs.iter().map(|(u, d)| (path_of(u), d.text.as_str())),
-            );
-            let found = diagnostics::check(&doc.text, &path_of(&uri), overlay);
+            let found = diagnostics::check(&doc.text, &path_of(&uri), self.overlay());
             publish(connection, uri.clone(), found, doc.version)?;
         }
         Ok(())
@@ -275,7 +272,8 @@ impl Server {
                 let Some((text, offset)) = self.locate(&at.text_document.uri, at.position) else {
                     return Ok(serde_json::Value::Null);
                 };
-                let mut items = features::complete(text, offset);
+                let components = self.components_of(&at.text_document.uri);
+                let mut items = features::complete(text, offset, &components);
                 if let Some(range) = features::completion_range(text, offset) {
                     for item in &mut items {
                         let new_text = item.insert_text.take().unwrap_or_else(|| item.label.clone());
@@ -290,7 +288,8 @@ impl Server {
                 let Some((text, offset)) = self.locate(&at.text_document.uri, at.position) else {
                     return Ok(serde_json::Value::Null);
                 };
-                json(serde_json::to_value(features::hover(text, offset)))
+                let components = self.components_of(&at.text_document.uri);
+                json(serde_json::to_value(features::hover(text, offset, &components)))
             }
             DocumentSymbolRequest::METHOD => {
                 let (_, p) = params::<DocumentSymbolRequest>(req)?;
@@ -306,10 +305,7 @@ impl Server {
                 let Some((text, offset)) = self.locate(&uri, at.position) else {
                     return Ok(serde_json::Value::Null);
                 };
-                let overlay = diagnostics::Overlay::new(
-                    self.docs.iter().map(|(u, d)| (path_of(u), d.text.as_str())),
-                );
-                let found = diagnostics::with_overlay(overlay, || {
+                let found = diagnostics::with_overlay(self.overlay(), || {
                     symbols::definition(text, offset, &path_of(&uri))
                 });
                 json(serde_json::to_value(found.map(GotoDefinitionResponse::Scalar)))
@@ -332,6 +328,17 @@ impl Server {
             }
             other => Err(Answer::Unknown(other.to_string())),
         }
+    }
+
+    /// Every open buffer, in front of the disk, for the runtime to read.
+    fn overlay(&self) -> diagnostics::Overlay {
+        diagnostics::Overlay::new(self.docs.iter().map(|(u, d)| (path_of(u), d.text.as_str())))
+    }
+
+    /// The tags this document's imports make writable in its template. See
+    /// [`components_of`].
+    fn components_of(&self, uri: &Url) -> Vec<String> {
+        components_of(&path_of(uri), self.overlay())
     }
 
     /// The text of an open document and the byte offset of `pos` in it.
@@ -357,6 +364,20 @@ fn publish(
     let note = Notification::new(PublishDiagnostics::METHOD.to_string(), params);
     connection.sender.send(Message::Notification(note))?;
     Ok(())
+}
+
+/// The tags `path`'s imports make writable in its template, as the runtime
+/// resolves them: a `use` of a component, and not of a script module (which
+/// has no template) or of the app's Rust (which names no file).
+pub(crate) fn components_of(path: &std::path::Path, overlay: diagnostics::Overlay) -> Vec<String> {
+    diagnostics::with_overlay(overlay, || {
+        rux_runtime::imports_of(path)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, file)| !rux_runtime::is_module_file(file))
+            .map(|(tag, _)| tag.replace('_', "-"))
+            .collect()
+    })
 }
 
 /// The path a document is checked at. An unsaved buffer (`untitled:`) has

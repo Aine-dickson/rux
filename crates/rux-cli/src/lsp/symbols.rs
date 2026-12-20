@@ -3,8 +3,9 @@
 //! The outline is the one the VS Code extension's `symbols.js` draws, so the
 //! two editors agree: the three sections, then every element carrying a `class`
 //! or an `id` named as its selector would be (`view.row.spread`, `text#total`),
-//! every rule in the sheet with `@media` owning its own, and the `let`, `fn`,
-//! `computed` and lifecycle declarations in the script.
+//! every rule in the sheet with `@media` owning its own, and the script's
+//! declarations: `let`, `fn`, `prop`, `type` and `computed`, exported or not,
+//! and the lifecycle blocks.
 
 #![allow(deprecated)] // `DocumentSymbol::deprecated` is a field every literal must name.
 
@@ -234,20 +235,32 @@ fn script_symbols(text: &str, index: &LineIndex, span: &Span) -> Vec<DocumentSym
     for line in text[span.body_start..span.body_end].split_inclusive('\n') {
         let trimmed = line.trim_start();
         let indent = line.len() - trimmed.len();
-        let line_start = at + indent;
         let line_end = at + line.trim_end().len();
+        // `export` shares a declaration with the files that import this one,
+        // and `async` marks a function that may wait. Neither changes what is
+        // declared, so both are read past to the keyword that does.
+        let mut decl = trimmed;
+        for modifier in ["export ", "async "] {
+            if let Some(rest) = decl.strip_prefix(modifier) {
+                decl = rest.trim_start();
+            }
+        }
+        let line_start = at + indent;
+        let decl_start = at + indent + (trimmed.len() - decl.len());
         let found = [
             ("let ", SymbolKind::VARIABLE),
             ("const ", SymbolKind::CONSTANT),
             ("computed ", SymbolKind::PROPERTY),
+            ("prop ", SymbolKind::PROPERTY),
+            ("type ", SymbolKind::STRUCT),
             ("fn ", SymbolKind::FUNCTION),
         ]
         .iter()
         .find_map(|(kw, kind)| {
-            let rest = trimmed.strip_prefix(kw)?;
+            let rest = decl.strip_prefix(kw)?;
             let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
             (!name.is_empty()).then(|| {
-                let name_start = line_start + kw.len();
+                let name_start = decl_start + kw.len();
                 (name.clone(), *kind, name_start, name_start + name.len())
             })
         })
@@ -335,6 +348,23 @@ mod tests {
 
         let script = outline[2].children.as_ref().unwrap();
         assert_eq!(names(script), ["count", "double", "bump", "mounted"]);
+    }
+
+    /// The script as it is written today: typed props, exported state and
+    /// functions, declared types, and `async fn`.
+    #[test]
+    fn script_outline_reads_exports_props_and_types() {
+        let doc = "<template>\n  <view />\n</template>\n<script>\n  prop label: string;\n  prop step = 1;\n  export type Line = { name: string };\n  export let lines: Line[] = signal([]);\n  export fn total(): string {\n    let local = 1;\n  }\n  async fn pay() {\n  }\n</script>\n";
+        let outline = outline(doc);
+        let script = outline.iter().find(|s| s.name == "script").unwrap().children.as_ref().unwrap();
+        assert_eq!(names(script), ["label", "step", "Line", "lines", "total", "pay"]);
+        let total = &script[4];
+        assert_eq!(total.kind, SymbolKind::FUNCTION);
+        // The selection is the name itself, after `export fn `.
+        let line = doc.lines().nth(total.selection_range.start.line as usize).unwrap();
+        let s = total.selection_range.start.character as usize;
+        let e = total.selection_range.end.character as usize;
+        assert_eq!(&line[s..e], "total");
     }
 
     #[test]

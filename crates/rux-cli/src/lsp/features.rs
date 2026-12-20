@@ -60,16 +60,22 @@ fn css_usage(name: &str) -> Option<&'static str> {
 }
 
 /// What to offer at `offset`.
-pub fn complete(text: &str, offset: usize) -> Vec<CompletionItem> {
+///
+/// `components` is the tags this file's imports make writable in its
+/// template. Not every `use` is one: `use stores::cart;` brings in a script
+/// module and `use native::shop;` the app's Rust, and offering `<cart>` would
+/// be offering a tag that renders nothing. The caller asks the runtime, which
+/// knows which is which ([`components_of`](super::components_of)).
+pub fn complete(text: &str, offset: usize, components: &[String]) -> Vec<CompletionItem> {
     let Some(span) = context::section_at(text, offset) else { return Vec::new() };
     match span.section {
-        Section::Template => complete_template(text, span.body_start, offset),
+        Section::Template => complete_template(text, span.body_start, offset, components),
         Section::Style => complete_style(text, span.body_start, offset),
         Section::Script => complete_script(text, offset),
     }
 }
 
-fn complete_template(text: &str, body_start: usize, offset: usize) -> Vec<CompletionItem> {
+fn complete_template(text: &str, body_start: usize, offset: usize, components: &[String]) -> Vec<CompletionItem> {
     // `</` closes the innermost open tag, which is the only useful answer.
     if text[..offset].ends_with("</") {
         return context::unclosed_tag_at(text, body_start, offset.saturating_sub(2))
@@ -88,7 +94,7 @@ fn complete_template(text: &str, body_start: usize, offset: usize) -> Vec<Comple
     if open.on_name {
         let mut items: Vec<_> =
             vocab::ELEMENTS.iter().map(|e| item(e, CompletionItemKind::CLASS, "1")).collect();
-        for (tag, path, _) in context::imports(text) {
+        for (tag, path, _) in context::imports(text).into_iter().filter(|(t, _, _)| components.contains(t)) {
             items.push(CompletionItem {
                 sort_text: Some(format!("0{tag}")),
                 ..plain(&tag, CompletionItemKind::MODULE, Some(format!("component, from `use {path};`")))
@@ -167,15 +173,15 @@ fn complete_script(text: &str, offset: usize) -> Vec<CompletionItem> {
     vocab::SCRIPT_GLOBALS.iter().map(|e| item(e, CompletionItemKind::FUNCTION, "0")).collect()
 }
 
-/// What to show for the word at `offset`.
-pub fn hover(text: &str, offset: usize) -> Option<Hover> {
+/// What to show for the word at `offset`. `components` is as for [`complete`].
+pub fn hover(text: &str, offset: usize, components: &[String]) -> Option<Hover> {
     let span = context::section_at(text, offset)?;
     let (start, end) = word_at(text, offset)?;
     let word = &text[start..end];
     let before = text[..start].chars().next_back();
     let after = text[end..].chars().next();
     let markdown = match span.section {
-        Section::Template => hover_template(text, start, word, before, after)?,
+        Section::Template => hover_template(text, start, word, before, after, components)?,
         Section::Style => hover_style(text, span.body_start, start, word, before)?,
         Section::Script => hover_script(word, before)?,
     };
@@ -196,6 +202,7 @@ fn hover_template(
     word: &str,
     before: Option<char>,
     after: Option<char>,
+    components: &[String],
 ) -> Option<String> {
     // A tag name: `<view` or `</view`.
     if before == Some('<') || (before == Some('/') && text[..start].ends_with("</")) {
@@ -203,7 +210,10 @@ fn hover_template(
             return Some(entry_markdown(&format!("<{word}>"), e));
         }
         let imports = context::imports(text);
-        let (_, path, _) = context::component_named(&imports, word)?;
+        let (tag, path, _) = context::component_named(&imports, word)?;
+        if !components.contains(tag) {
+            return None;
+        }
         return Some(format!("**<{word}>**: a component, from `use {path};`"));
     }
     let open = context::open_tag_at(text, start)?;
@@ -313,11 +323,26 @@ mod tests {
 
     const HEAD: &str = "<template>\n  <screen>\n    ";
 
+    /// What the runtime would say `use components::task_card;` contributes.
+    fn comps() -> Vec<String> {
+        vec!["task-card".to_string()]
+    }
+
+    /// A `use` that names a script module or the app's Rust is not a tag.
+    #[test]
+    fn modules_are_not_offered_as_tags() {
+        let text = format!("{HEAD}<\n  </screen>\n</template>\n<script>\n  use stores::cart;\n  use components::task_card;\n</script>\n");
+        let at = text.find("<\n").unwrap() + 1;
+        let names: Vec<String> = complete(&text, at, &comps()).into_iter().map(|i| i.label).collect();
+        assert!(names.iter().any(|n| n == "task-card"), "{names:?}");
+        assert!(!names.iter().any(|n| n == "cart"), "{names:?}");
+    }
+
     #[test]
     fn template_tag_names_include_imported_components() {
         let text = format!("{HEAD}<\n  </screen>\n</template>\n<script>\n  use components::task_card;\n</script>\n");
         let at = text.find("<\n").unwrap() + 1;
-        let items = complete(&text, at);
+        let items = complete(&text, at, &comps());
         let names = labels(&items);
         assert!(names.contains(&"view") && names.contains(&"image"), "{names:?}");
         assert!(names.contains(&"task-card"), "{names:?}");
@@ -326,7 +351,7 @@ mod tests {
     #[test]
     fn attributes_are_directives_then_the_element_s_own() {
         let text = format!("{HEAD}<input ");
-        let names: Vec<String> = complete(&text, text.len()).into_iter().map(|i| i.label).collect();
+        let names: Vec<String> = complete(&text, text.len(), &[]).into_iter().map(|i| i.label).collect();
         assert!(names.iter().any(|n| n == "r-model"), "{names:?}");
         assert!(names.iter().any(|n| n == "placeholder"), "{names:?}");
         assert!(names.iter().any(|n| n == "@tap"), "{names:?}");
@@ -337,26 +362,26 @@ mod tests {
     #[test]
     fn a_closed_value_set_is_offered_and_an_open_one_is_not() {
         let text = format!("{HEAD}<input type=\"");
-        let names: Vec<String> = complete(&text, text.len()).into_iter().map(|i| i.label).collect();
+        let names: Vec<String> = complete(&text, text.len(), &[]).into_iter().map(|i| i.label).collect();
         // Exactly the set the vocabulary declares, in its order.
         let declared: Vec<&str> = attribute_values("input", "type").iter().map(|e| e.name).collect();
         assert!(declared.contains(&"checkbox"), "{declared:?}");
         assert_eq!(names, declared);
         let text = format!("{HEAD}<input placeholder=\"");
-        assert!(complete(&text, text.len()).is_empty());
+        assert!(complete(&text, text.len(), &[]).is_empty());
     }
 
     #[test]
     fn closing_tag_completes_the_innermost_open_one() {
         let text = format!("{HEAD}<view>\n      <image src=\"a.png\">\n      </");
-        let items = complete(&text, text.len());
+        let items = complete(&text, text.len(), &[]);
         assert_eq!(labels(&items), ["view"]);
     }
 
     #[test]
     fn style_offers_only_honored_properties() {
         let text = "<style>\n  .a { ";
-        let names: Vec<String> = complete(text, text.len()).into_iter().map(|i| i.label).collect();
+        let names: Vec<String> = complete(text, text.len(), &[]).into_iter().map(|i| i.label).collect();
         assert!(names.iter().any(|n| n == "display"));
         for n in &names {
             assert!(rux_style::honored_properties().contains(&n.as_str()), "{n}");
@@ -367,31 +392,31 @@ mod tests {
     #[test]
     fn style_values_and_pseudo_classes() {
         let text = "<style>\n  .a { position: ";
-        let names: Vec<String> = complete(text, text.len()).into_iter().map(|i| i.label).collect();
+        let names: Vec<String> = complete(text, text.len(), &[]).into_iter().map(|i| i.label).collect();
         assert!(names.iter().any(|n| n == "sticky"), "{names:?}");
         let text = "<style>\n  .a { width: ";
-        assert!(complete(text, text.len()).is_empty());
+        assert!(complete(text, text.len(), &[]).is_empty());
         let text = "<style>\n  .a { transition: ";
-        let names: Vec<String> = complete(text, text.len()).into_iter().map(|i| i.label).collect();
+        let names: Vec<String> = complete(text, text.len(), &[]).into_iter().map(|i| i.label).collect();
         assert!(names.iter().any(|n| n == "opacity") && names.iter().any(|n| n == "ease-out"), "{names:?}");
         let text = "<style>\n  .a:";
-        let names: Vec<String> = complete(text, text.len()).into_iter().map(|i| i.label).collect();
+        let names: Vec<String> = complete(text, text.len(), &[]).into_iter().map(|i| i.label).collect();
         assert!(names.iter().any(|n| n == "hover"), "{names:?}");
     }
 
     #[test]
     fn script_globals_and_members() {
         let text = "<script>\n  let n = sig";
-        assert!(labels(&complete(text, text.len())).contains(&"signal"));
+        assert!(labels(&complete(text, text.len(), &[])).contains(&"signal"));
         let text = "<script>\n  let el = query(\"#a\")[0];\n  el.";
-        let items = complete(text, text.len());
+        let items = complete(text, text.len(), &[]);
         assert!(labels(&items).contains(&"scrollIntoView"));
         assert!(!labels(&items).contains(&"signal"));
     }
 
     fn hover_at(text: &str, needle: &str) -> Option<String> {
         let at = text.find(needle).unwrap() + 1;
-        hover(text, at).map(|h| match h.contents {
+        hover(text, at, &comps()).map(|h| match h.contents {
             HoverContents::Markup(m) => m.value,
             _ => unreachable!(),
         })
