@@ -1042,6 +1042,8 @@ impl Swaps {
     /// [`Instance::touched`] does and for the same reason.
     pub fn begin(&mut self) {
         self.building.clear();
+        SHOWN_LOG.with(|l| l.borrow_mut().clear());
+        INSTANCE_LOG.with(|l| l.borrow_mut().clear());
         for swap in self.pending.values_mut() {
             swap.touched = false;
         }
@@ -1060,6 +1062,8 @@ impl Swaps {
     /// happens only when no swap is pending, so there is nothing to mark.
     fn begin_part(&mut self) {
         self.building.clear();
+        SHOWN_LOG.with(|l| l.borrow_mut().clear());
+        INSTANCE_LOG.with(|l| l.borrow_mut().clear());
     }
 
     /// [`end`](Self::end) for a build of the children of the parent at
@@ -1189,18 +1193,22 @@ impl Swaps {
     /// `wanted` is what the condition (or the collection) says. The return is
     /// whether to emit it at all, and if so which side it is on.
     fn resolve(&mut self, key: &SwapKey, wanted: bool, animated: bool) -> Option<Option<SwapSide>> {
-        // A reused row would skip this bookkeeping. See `RowCache`.
-        UNREPLAYABLE.with(|u| u.set(u.get() + 1));
         if !animated {
             // No `r-transition`: the old behaviour exactly, and no bookkeeping
             // beyond recording what was shown, so an element that gains the
             // attribute later does not think it has been there all along.
+            //
+            // What was shown is logged too, so that a kept row or component
+            // replayed in place of this build records it again ([`replay_shown`]).
             if wanted {
                 self.building.insert(key.clone());
+                SHOWN_LOG.with(|l| l.borrow_mut().push(key.clone()));
             }
             self.pending.remove(key);
             return wanted.then_some(None);
         }
+        // A reused row would skip the bookkeeping of a swap. See `RowCache`.
+        UNREPLAYABLE.with(|u| u.set(u.get() + 1));
         let was = self.shown.contains(key);
         if let Some(swap) = self.pending.get_mut(key) {
             swap.touched = true;
@@ -10504,9 +10512,6 @@ fn expand_component(
     // pseudo-classes land on the component's own root either way.
     swap: Option<SwapSide>,
 ) -> LayoutNode {
-    // An instance is touched, mounted and given state here, none of which a
-    // reused row would do. See `RowCache`.
-    UNREPLAYABLE.with(|u| u.set(u.get() + 1));
     let mut props: Locals = Vec::new();
     let mut prop_deps: HashSet<String> = HashSet::new();
     let mut listeners: Vec<(String, String)> = Vec::new();
@@ -10699,6 +10704,7 @@ fn expand_component(
     // State first, so a prop of the same name wins: the caller's input is more
     // specific than the component's own default.
     let mut locals: Locals = entry.state.clone();
+    let prop_count = props.len();
     locals.extend(props);
 
     // The component expands in place at this element's path, so its root node
@@ -10714,7 +10720,73 @@ fn expand_component(
     // And from here down the *tags* are the component's too: `<task>` inside it
     // means whatever its own `use` says, which is not necessarily what the same
     // word means in the file that called it.
-    in_file(component.file.clone(), || {
+    //
+    // An instance whose state, props and everything else it is built from
+    // are as they were last build comes out the same, so a whole build takes
+    // it from the last one instead (Compose calls this skipping). A change to
+    // one prop of one row used to expand every instance on the screen again:
+    // 63% of a frame on the editor screen in `rux-runtime/tests/frame_cost.rs`.
+    // What it cannot compare it refuses, as a kept row does: see `RowCache`.
+    let boundary = OPEN_BOUNDARIES.with(|b| b.borrow().last().cloned());
+    // What a replay can stand in for: an instance given no slot content, no
+    // route and no swap, that nothing the person is doing is inside. Its
+    // touch, and the props, listeners and caller set above, are all its
+    // expansion does besides building, and a kept row or component that
+    // replays it does them again ([`replay_instances`]). Anything else is
+    // bookkeeping a replay would skip, so the row or component around it is
+    // not kept.
+    let replayable = supplied.is_empty()
+        && outlet.is_none()
+        && route.is_none()
+        && extra_props.is_empty()
+        && swap.is_none()
+        && !state_in_instance(state, path, &key);
+    if replayable {
+        INSTANCE_LOG.with(|l| l.borrow_mut().push((key.clone(), locals[..locals.len() - prop_count].to_vec())));
+    } else {
+        UNREPLAYABLE.with(|u| u.set(u.get() + 1));
+    }
+    let memo = replayable && !fresh && ROWS.with(|r| r.borrow().as_ref().is_some_and(|b| !b.off));
+    if memo {
+        let kept = ROWS.with(|r| r.borrow_mut().as_mut().and_then(|b| b.comps_old.remove(&key)));
+        if let Some(mut kept) = kept {
+            let moved = kept.row.path != path;
+            if kept.boundary == boundary
+                && !(moved && kept.row.baked)
+                && row_unchanged(&kept.row, &locals, None, caller_ancestors, inherited, engine)
+                && instances_alive(instances, &kept.row.instances)
+            {
+                // Its node and entries stay at the path they were built at,
+                // and every replay rebases them from there, as a row's do.
+                let node = replay_row(&kept.row, path, None, None, reg);
+                kept.row.at = path.to_vec();
+                replay_shown(swaps, &kept.row.shown);
+                replay_instances(instances, &kept.row.instances);
+                rux_script::note_reads(kept.row.reads.iter().map(|(n, _)| n.as_str()));
+                if kept.row.baked {
+                    BAKED.with(|b| b.set(b.get() + 1));
+                }
+                ROWS.with(|r| {
+                    if let Some(b) = r.borrow_mut().as_mut() {
+                        b.comp_hits += 1;
+                        b.comps_kept.insert(key.clone(), kept);
+                    }
+                });
+                return node;
+            }
+        }
+    }
+    let marks = Marks::of(reg);
+    let shown = shown_mark();
+    let expanded = instance_mark();
+    let warned = WARN_CALLS.with(std::cell::Cell::get);
+    let unreplayable = UNREPLAYABLE.with(std::cell::Cell::get);
+    let baked = BAKED.with(std::cell::Cell::get);
+    let effects = rux_script::effects();
+    if memo {
+        rux_script::begin_reads();
+    }
+    let node = in_file(component.file.clone(), || {
         in_namespace(comp_tag, || {
         build_node(
             &component.template,
@@ -10741,7 +10813,77 @@ fn expand_component(
             swap,
         )
         })
-    })
+    });
+    if !memo {
+        return node;
+    }
+    let names = rux_script::end_reads();
+    ROWS.with(|r| {
+        if let Some(b) = r.borrow_mut().as_mut() {
+            b.comp_misses += 1;
+        }
+    });
+    // Kept only when building it did nothing a replay would skip: no warning,
+    // nothing raised, printed or emitted, no swap, slot or instance inside it
+    // that a replay cannot stand in for, no structural read and no canvas.
+    // An instance inside it that can be is kept with its state, and touched
+    // again by the replay.
+    let keep = WARN_CALLS.with(std::cell::Cell::get) == warned
+        && UNREPLAYABLE.with(std::cell::Cell::get) == unreplayable
+        && rux_script::effects() == effects
+        && reg.structural.len() == marks.structural
+        && reg.canvases.len() == marks.canvases;
+    if keep {
+        // What it read of the state outside it: its own state and props are
+        // its locals, compared whole, and a name it reads that is one of
+        // them is that local, whatever else the document calls by it.
+        let reads = names
+            .into_iter()
+            .filter(|n| engine.declares(n) && !locals.iter().any(|(l, _)| l == n))
+            .map(|n| {
+                let value = signal_now(engine, &n);
+                (n, value)
+            })
+            .collect();
+        let frag = marks.fragment(reg);
+        let row = CachedRow {
+            shown: shown_since(shown),
+            instances: instances_since(expanded),
+            other_place: false,
+            node: node.clone(),
+            path: path.to_vec(),
+            at: path.to_vec(),
+            live: None,
+            frag,
+            locals,
+            place: None,
+            baked: BAKED.with(std::cell::Cell::get) != baked,
+            ancestors: caller_ancestors.to_vec(),
+            inherited: inherited.clone(),
+            reads,
+        };
+        ROWS.with(|r| {
+            if let Some(b) = r.borrow_mut().as_mut() {
+                b.comps_kept.insert(key, Box::new(CachedComp { row, boundary }));
+            }
+        });
+    }
+    node
+}
+
+/// Whether the interaction state reaches into the component instance `key`
+/// expanded at `path`: something in it hovered, pressed, focused, dragged
+/// over or left, or anything being dragged at all. The state is not
+/// compared, so an instance it touches is expanded.
+fn state_in_instance(state: &InteractionState, path: &[usize], key: &str) -> bool {
+    let inside = |p: &Option<Vec<usize>>| p.as_ref().is_some_and(|p| p.starts_with(path));
+    inside(&state.hovered)
+        || inside(&state.active)
+        || inside(&state.focused_path)
+        || inside(&state.drag_over)
+        || state.dragging.is_some()
+        || state.focused_instance.as_deref() == Some(key)
+        || state.touched.iter().any(|(_, _, i)| i.as_deref() == Some(key))
 }
 
 /// Match a `<route path="…">` pattern against the current path, capturing the
@@ -12445,9 +12587,19 @@ thread_local! {
     /// a sandboxed document's `max_nodes`. Every row is at least one element.
     static ROW_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static ROWS_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// The structural elements without `r-transition` a build has shown so
+    /// far, in order. A kept row or component records the stretch its build
+    /// added, and puts it back in [`Swaps`] when it is replayed, which is all
+    /// the bookkeeping such an element has. See [`replay_shown`].
+    static SHOWN_LOG: std::cell::RefCell<Vec<SwapKey>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The component instances a build has expanded so far that a replay
+    /// can stand in for, in order. A kept row or component records the
+    /// stretch its build added, and touches them again when it is replayed,
+    /// so the build still finds them on screen. See [`replay_instances`].
+    static INSTANCE_LOG: std::cell::RefCell<Vec<(String, Locals)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Bumped by everything a build does that a reused row would skip: an
-    /// instance expanded, a swap consulted, a slot or an outlet filled. A row
-    /// whose build moved it is never kept.
+    /// instance expanded, a swap of an `r-transition` consulted, a slot or an
+    /// outlet filled. A row whose build moved it is never kept.
     static UNREPLAYABLE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Bumped each time a handler is baked with the locals in scope. A row
     /// that baked one carries its place in its list inside a string, so it
@@ -12494,6 +12646,10 @@ thread_local! {
 #[derive(Default)]
 pub struct RowCache {
     rows: RowMap,
+    /// Component instances as they were last expanded, by instance key, for
+    /// a whole build to take instead of expanding them again when nothing
+    /// they are built from has changed. See [`expand_component`].
+    comps: CompMap,
     env: Option<Environment>,
     /// What the last whole build found about its rules, which a build of
     /// one list must repeat: `KEEP_SIBLINGS`, and whether any rule has a
@@ -12506,6 +12662,10 @@ pub struct RowCache {
     rules: Option<(u64, Environment, Vec<Rule>)>,
     /// How many rows the last build reused.
     pub hits: usize,
+    /// How many component instances the last whole build reused, and how
+    /// many it had to expand that it could have kept.
+    pub comp_hits: usize,
+    pub comp_misses: usize,
     /// How many keyed rows the last build had to build.
     pub misses: usize,
 }
@@ -12518,6 +12678,7 @@ impl RowCache {
     /// Forget every row, so the next build builds them all.
     pub fn clear(&mut self) {
         self.rows.clear();
+        self.comps.clear();
         self.shape = None;
         self.rules = None;
     }
@@ -12528,6 +12689,7 @@ impl RowCache {
     pub fn after_whole_build(&mut self, env: Environment) {
         if self.env != Some(env) {
             self.rows.clear();
+            self.comps.clear();
             self.env = Some(env);
         }
         self.shape = Some((KEEP_SIBLINGS.with(std::cell::Cell::get), SIBLING_STEP.with(std::cell::Cell::get)));
@@ -12543,9 +12705,28 @@ type RowId = (usize, Option<String>, Option<String>, String);
 /// time it grew, 1.4 of a 300-row list's 4.9 ms reconcile (track (g).7a).
 type RowMap = HashMap<RowId, Box<CachedRow>>;
 
+/// The component instances a build keeps, by instance key: a [`CachedRow`]
+/// each, its locals being the instance's state and props.
+type CompMap = HashMap<String, Box<CachedComp>>;
+
+/// A component instance as it was expanded: what a row keeps, and the
+/// `<boundary>` it was expanded inside, which its bindings carry.
+struct CachedComp {
+    row: CachedRow,
+    boundary: Option<String>,
+}
+
 /// One row as it was built, and everything that built it.
 struct CachedRow {
     node: LayoutNode,
+    /// The structural elements without `r-transition` its build showed, to
+    /// show again when it is replayed. See [`SHOWN_LOG`].
+    shown: Vec<SwapKey>,
+    /// The component instances its build expanded, each with its own state
+    /// as the build found it: a replay touches them again, and is refused when
+    /// one's state has moved since, which nothing the row read would show.
+    /// See [`INSTANCE_LOG`].
+    instances: Vec<(String, Locals)>,
     /// Where `node` and `frag` were built, which their paths are relative to.
     path: Vec<usize>,
     /// Where the row is now, in the tree the last build made: where a build
@@ -12574,11 +12755,16 @@ struct CachedRow {
 struct BuildRows {
     old: RowMap,
     kept: RowMap,
+    /// The component instances the last whole build kept, and this one's.
+    comps_old: CompMap,
+    comps_kept: CompMap,
     /// Each signal's value, read once per build however many rows ask.
     values: HashMap<String, Option<Value>>,
     off: bool,
     hits: usize,
     misses: usize,
+    comp_hits: usize,
+    comp_misses: usize,
 }
 
 /// A row of the live tree, taken out of it to be put back where the build
@@ -12611,19 +12797,25 @@ pub fn build_styled_tree_cached(
     begin_rows();
     if cache.env != Some(env) {
         cache.rows.clear();
+        cache.comps.clear();
         cache.env = Some(env);
     }
     let old = std::mem::take(&mut cache.rows);
+    let comps_old = std::mem::take(&mut cache.comps);
     ROWS.with(|r| {
         *r.borrow_mut() = Some(BuildRows {
             kept: HashMap::with_capacity(old.len()),
             old,
+            comps_kept: HashMap::with_capacity(comps_old.len()),
+            comps_old,
             values: HashMap::new(),
             // A tried submission marks fields by their form's path, which
             // the rows do not compare. Rare, and short-lived.
             off: !state.attempted.is_empty(),
             hits: 0,
             misses: 0,
+            comp_hits: 0,
+            comp_misses: 0,
         })
     });
     let out = build_styled_tree_stateful(sfc, components, namespaces, engine, instances, swaps, state, env);
@@ -12632,15 +12824,20 @@ pub fn build_styled_tree_cached(
     });
     if let Some(built) = ROWS.with(|r| r.borrow_mut().take()) {
         cache.rows = built.kept;
+        // An instance this build did not expand is gone, or is somewhere a
+        // build did not reach, and either way is expanded afresh next time.
+        cache.comps = built.comps_kept;
         cache.hits = built.hits;
         cache.misses = built.misses;
+        cache.comp_hits = built.comp_hits;
+        cache.comp_misses = built.comp_misses;
     }
     // Debug builds prove every reuse the way `Engine::tracking` proves its
     // writes: the same build again, reusing nothing, must come out the same,
     // and the test suite is what drives it. Skipped mid-swap, where a second
     // build would advance the swap and differ for that reason alone.
     #[cfg(debug_assertions)]
-    if cache.hits > 0 && swaps.is_empty() && rux_layout::self_checking() {
+    if cache.hits + cache.comp_hits > 0 && swaps.is_empty() && rux_layout::self_checking() {
         if let Ok((node, reg)) = &out {
             let mut instances = instances.clone();
             let mut swaps = swaps.clone();
@@ -12756,10 +12953,16 @@ pub fn rebuild_children(
         *r.borrow_mut() = Some(BuildRows {
             kept: HashMap::with_capacity(old.len()),
             old,
+            // A list built alone holds no component (see `plain_subtree`),
+            // and the instances it does not reach stay kept as they were.
+            comps_old: HashMap::new(),
+            comps_kept: HashMap::new(),
             values: HashMap::new(),
             off: sibling_step || !state.attempted.is_empty(),
             hits: 0,
             misses: 0,
+            comp_hits: 0,
+            comp_misses: 0,
         })
     });
     swaps.begin_part();
@@ -13062,12 +13265,14 @@ fn build_row(
     if !touched {
         let entry = ROWS.with(|r| r.borrow_mut().as_mut().and_then(|b| b.old.remove(&id)));
         if let Some(mut entry) = entry {
-            if row_unchanged(&entry, rest, place, ancestors, inherited, engine) {
+            if row_unchanged(&entry, rest, place, ancestors, inherited, engine) && instances_alive(instances, &entry.instances) {
                 let node = match entry.live.take() {
                     Some(live) => adopt_row(live, &entry.at, path, place_name, place),
                     None => replay_row(&entry, path, place_name, place, reg),
                 };
                 entry.at = path.to_vec();
+                replay_shown(swaps, &entry.shown);
+                replay_instances(instances, &entry.instances);
                 // Whatever encloses this row read what it read, and baked
                 // what it baked, as surely as if it had just been built.
                 rux_script::note_reads(entry.reads.iter().map(|(n, _)| n.as_str()));
@@ -13086,6 +13291,8 @@ fn build_row(
     }
 
     let marks = Marks::of(reg);
+    let shown = shown_mark();
+    let expanded = instance_mark();
     let warned = WARN_CALLS.with(std::cell::Cell::get);
     let unreplayable = UNREPLAYABLE.with(std::cell::Cell::get);
     let baked = BAKED.with(std::cell::Cell::get);
@@ -13119,6 +13326,8 @@ fn build_row(
         let frag = marks.fragment(reg);
         let other_place = frag_has_other_place(&frag, place_name);
         let entry = CachedRow {
+            shown: shown_since(shown),
+            instances: instances_since(expanded),
             other_place,
             node: node.clone(),
             path: path.to_vec(),
@@ -13139,6 +13348,66 @@ fn build_row(
         });
     }
     node
+}
+
+/// How far [`INSTANCE_LOG`] has come, to take what a build adds after it.
+fn instance_mark() -> usize {
+    INSTANCE_LOG.with(|l| l.borrow().len())
+}
+
+/// What a build added to [`INSTANCE_LOG`] since `mark`.
+fn instances_since(mark: usize) -> Vec<(String, Locals)> {
+    INSTANCE_LOG.with(|l| l.borrow().get(mark..).map(<[(String, Locals)]>::to_vec).unwrap_or_default())
+}
+
+/// Whether every instance a kept build expanded is still there with the
+/// state it had: one a build has since dropped would have to be made again,
+/// and one whose own handler or effect moved its state would build
+/// differently, though nothing around it changed.
+fn instances_alive(instances: &Instances, kept: &[(String, Locals)]) -> bool {
+    kept.iter().all(|(k, state)| instances.get(k).is_some_and(|i| i.state == *state))
+}
+
+/// A kept build's component instances touched again, as expanding them
+/// would, their own kept expansions carried to the next build, and logged
+/// again for whatever encloses them. Their props, listeners and caller are
+/// what the kept build gave them, since everything it read is unchanged.
+fn replay_instances(instances: &mut Instances, kept: &[(String, Locals)]) {
+    for (key, _) in kept {
+        if let Some(i) = instances.get_mut(key) {
+            i.touched = true;
+        }
+    }
+    ROWS.with(|r| {
+        if let Some(b) = r.borrow_mut().as_mut() {
+            for (key, _) in kept {
+                if let Some(entry) = b.comps_old.remove(key) {
+                    b.comps_kept.insert(key.clone(), entry);
+                }
+            }
+        }
+    });
+    INSTANCE_LOG.with(|l| l.borrow_mut().extend(kept.iter().cloned()));
+}
+
+/// How far [`SHOWN_LOG`] has come, to take what a build adds after it.
+fn shown_mark() -> usize {
+    SHOWN_LOG.with(|l| l.borrow().len())
+}
+
+/// What a build added to [`SHOWN_LOG`] since `mark`.
+fn shown_since(mark: usize) -> Vec<SwapKey> {
+    SHOWN_LOG.with(|l| l.borrow().get(mark..).map(<[SwapKey]>::to_vec).unwrap_or_default())
+}
+
+/// A kept build's structural elements shown again, as [`Swaps::resolve`]
+/// shows them, and logged again for whatever encloses it.
+fn replay_shown(swaps: &mut Swaps, shown: &[SwapKey]) {
+    for key in shown {
+        swaps.pending.remove(key);
+        swaps.building.insert(key.clone());
+    }
+    SHOWN_LOG.with(|l| l.borrow_mut().extend(shown.iter().cloned()));
 }
 
 /// Whether the interaction state reaches into the row at `path` (keyed `key`):

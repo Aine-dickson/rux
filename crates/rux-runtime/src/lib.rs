@@ -3966,6 +3966,13 @@ impl Document {
         (self.rows.hits, self.rows.misses)
     }
 
+    /// How many component instances the last reconcile that built the whole
+    /// document took from the build before it, and how many it expanded
+    /// again. See [`rux_style::RowCache`].
+    pub fn component_reuse(&self) -> (usize, usize) {
+        (self.rows.comp_hits, self.rows.comp_misses)
+    }
+
     /// How many times the whole document has been built so far, a load
     /// included. A change that patches in place adds none.
     pub fn whole_builds(&self) -> usize {
@@ -4728,13 +4735,24 @@ impl Document {
         }
         // Components and :class/:style nodes: replace the whole node subtree,
         // re-applying focus scoped to it (the subtree may hold inputs).
-        for p in &node_splices {
+        //
+        // Each once, and only the outermost: a component's root that also has
+        // a `:class` is one splice, and a splice inside another comes with it.
+        // So no subtree is read twice, each is moved out of the fresh tree
+        // rather than copied. Copying 520 of them, half of them twice, was a
+        // fifth of a frame that selected a row on the editor screen in
+        // `tests/frame_cost.rs`.
+        node_splices.sort();
+        node_splices.dedup();
+        let inner = |p: &Vec<usize>| node_splices.iter().any(|q| q.len() < p.len() && p.starts_with(q));
+        let outer: Vec<Vec<usize>> = node_splices.iter().filter(|p| !inner(p)).cloned().collect();
+        for p in &outer {
             if covered(p) {
                 continue;
             }
-            if let Some(fresh) = node_at(&fresh_root, p) {
-                let fresh_node = fresh.clone();
-                let row = row_at(&fresh_root, p);
+            let row = row_at(&fresh_root, p);
+            if let Some(fresh) = node_at_mut(&mut fresh_root, p) {
+                let fresh_node = std::mem::replace(fresh, LayoutNode::new(Default::default()));
                 let real = self.focused_shown();
                 if let Some(live) = node_at_mut(self.root.get_mut(), p) {
                     *live = fresh_node;
