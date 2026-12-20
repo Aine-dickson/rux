@@ -136,16 +136,26 @@ fn reindent_lines(text: &str, unit: &str) -> String {
     let mut pending = Pending::None;
     let mut in_script = false;
     let mut previous: Option<Previous> = None;
+    // The line that opened a start tag still waiting for its `>`.
+    let mut wrapped: Option<Wrapped> = None;
 
     for raw in text.split('\n') {
-        // The attributes of a start tag written over several lines. They keep
-        // the author's alignment, as a comment does: lining them up under the
-        // first attribute is a choice, and the tag's own line already carries
-        // the indent. What follows the tag's `>` on the same line counts as
-        // usual.
+        // The attributes of a start tag written over several lines. Each one
+        // sits a level in from the tag, and the `>` or `/>` that closes it
+        // sits level with the tag, so a change of indent unit reaches them
+        // as it reaches every other line. They used to be left as typed,
+        // which after `rux fmt` and then `rux fmt --indent tab` left a
+        // tab-indented tag over space-indented attributes. Attributes lined
+        // up under the first one keep that: it is a choice, and it is kept
+        // relative to where the tag now starts. What follows the tag's `>`
+        // on the same line counts as usual.
         if let Pending::Tag { counted } = pending {
-            out.push(raw.to_string());
             let trimmed = raw.trim();
+            out.push(match &wrapped {
+                _ if trimmed.is_empty() => String::new(),
+                Some(tag) => tag.place(raw, trimmed, unit),
+                None => raw.to_string(),
+            });
             let Some(end) = tag_end(trimmed.as_bytes()) else { continue };
             if counted && trimmed[..end].ends_with('/') {
                 close_levels(&mut levels, 1);
@@ -203,6 +213,14 @@ fn reindent_lines(text: &str, unit: &str) -> String {
         };
         let written = lead.len();
         let continued = previous.as_ref().is_some_and(|p| in_script && p.open_ended);
+        wrapped = match next_pending {
+            Pending::Tag { .. } => Some(Wrapped {
+                author: columns(raw),
+                lead: lead.clone(),
+                align: open_tag_name(trimmed).map_or(0, |name| name.len() + 2),
+            }),
+            _ => None,
+        };
         out.push(lead + trimmed);
         // A section's own tag is never part of an expression.
         let code = in_script && !trimmed.starts_with('<');
@@ -243,6 +261,66 @@ fn apply(levels: &mut Vec<i32>, delta: Delta) {
         std::cmp::Ordering::Less => close_levels(levels, -delta.net),
         std::cmp::Ordering::Equal => {}
     }
+}
+
+/// A start tag whose attributes carry on onto the lines after it.
+struct Wrapped {
+    /// How far in the tag's line was written, in columns, a tab as four.
+    author: usize,
+    /// The indent it was given.
+    lead: String,
+    /// The offset that lines an attribute up under the first one:
+    /// `<view ` is six. Zero when there is no name to measure.
+    align: usize,
+}
+
+impl Wrapped {
+    /// Where one of the tag's later lines goes.
+    fn place(&self, raw: &str, trimmed: &str, unit: &str) -> String {
+        if trimmed.starts_with('>') || trimmed.starts_with("/>") {
+            return format!("{}{trimmed}", self.lead);
+        }
+        let offset = columns(raw).saturating_sub(self.author);
+        if self.align > 0 && offset == self.align {
+            format!("{}{}{trimmed}", self.lead, " ".repeat(self.align))
+        } else {
+            format!("{}{unit}{trimmed}", self.lead)
+        }
+    }
+}
+
+/// The width of a line's leading whitespace, a tab as four columns.
+fn columns(line: &str) -> usize {
+    line.chars()
+        .take_while(|c| c.is_whitespace())
+        .map(|c| if c == '\t' { 4 } else { 1 })
+        .sum()
+}
+
+/// The name of the start tag a line leaves open: the last `<name` outside a
+/// quoted value.
+fn open_tag_name(line: &str) -> Option<&str> {
+    let b = line.as_bytes();
+    let (mut i, mut found) = (0, None);
+    while i < b.len() {
+        match b[i] {
+            b'"' | b'\'' => match string_end(b, i) {
+                Some(end) => i = end + 1,
+                None => break,
+            },
+            b'<' if b.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic()) => {
+                let start = i + 1;
+                let mut end = start;
+                while end < b.len() && (b[end].is_ascii_alphanumeric() || matches!(b[end], b'-' | b'_' | b'.')) {
+                    end += 1;
+                }
+                found = Some(&line[start..end]);
+                i = end;
+            }
+            _ => i += 1,
+        }
+    }
+    found
 }
 
 /// The last written line, for [`reindent_lines`] to tell a continuation by.

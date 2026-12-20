@@ -182,7 +182,7 @@ fn a_closed_string_still_hides_what_is_inside_it() {
 }
 
 /// A start tag whose attributes run onto the next line opens a level like any
-/// other, and its attribute lines keep the author's alignment.
+/// other, and comes out one attribute to a line with its `>` level with it.
 ///
 /// Before this the tag was not counted at all: its children sat level with it
 /// and every closer after it dedented one too far, so `examples/components/
@@ -190,16 +190,19 @@ fn a_closed_string_still_hides_what_is_inside_it() {
 #[test]
 fn a_start_tag_over_two_lines_opens_a_level() {
     let src = "<template>\n  <view class=\"rows\">\n    <view class=\"row\" r-for=\"m in crew\"\n          :to=\"pathFor(&quot;x&quot;, { id: m.id })\">\n      <text>{{ m.name }}</text>\n    </view>\n  </view>\n</template>\n";
-    let out = reindent(src, UNIT);
-    assert_eq!(out, src, "already formatted, so nothing moves");
+    let want = "<template>\n  <view class=\"rows\">\n    <view\n      class=\"row\"\n      r-for=\"m in crew\"\n      :to=\"pathFor(&quot;x&quot;, { id: m.id })\"\n    >\n      <text>{{ m.name }}</text>\n    </view>\n  </view>\n</template>\n";
+    assert_eq!(reindent(src, UNIT), want);
+    assert_eq!(reindent(want, UNIT), want, "stable");
 
     // A self-closing one gives its level back.
     let src = "<template>\n  <view>\n    <input r-model=\"a\"\n           placeholder=\"b\" />\n    <text>after</text>\n  </view>\n</template>\n";
-    assert_eq!(reindent(src, UNIT), src);
+    let want = "<template>\n  <view>\n    <input\n      r-model=\"a\"\n      placeholder=\"b\"\n    />\n    <text>after</text>\n  </view>\n</template>\n";
+    assert_eq!(reindent(src, UNIT), want);
 
     // And a `>` inside a quoted value does not end the tag early.
     let src = "<template>\n  <view>\n    <view :show=\"n > 2\"\n          class=\"c\">\n      <text>in</text>\n    </view>\n  </view>\n</template>\n";
-    assert_eq!(reindent(src, UNIT), src);
+    let want = "<template>\n  <view>\n    <view\n      :show=\"n > 2\"\n      class=\"c\"\n    >\n      <text>in</text>\n    </view>\n  </view>\n</template>\n";
+    assert_eq!(reindent(src, UNIT), want);
 }
 
 /// A wrapped expression keeps its second line's offset from the first, so it
@@ -250,4 +253,23 @@ fn one_line_of_markup_comes_out_as_a_tree_and_stays_that_way() {
     );
     assert_eq!(reindent(&once, UNIT), once, "a second run moved something");
     assert_eq!(skeleton(&once), skeleton(src), "content changed, not just whitespace");
+}
+
+/// A wrapped tag's attributes follow the indent unit like every other line.
+///
+/// They used to be left as typed, so `rux fmt` and then `rux fmt --indent tab`
+/// gave a tab-indented `<icon` over attributes still indented with spaces, and
+/// its `/>` two spaces in from where it belonged.
+#[test]
+fn a_wrapped_tag_follows_a_change_of_indent() {
+    let spaces = "<template>\n  <view>\n    <icon\n      class=\"mark\"\n      name=\"x\"\n    />\n    <text\n      class=\"hint\"\n      r-if=\"n > 0\"\n    >{{ n }}</text>\n  </view>\n</template>\n";
+    let tabs = "<template>\n\t<view>\n\t\t<icon\n\t\t\tclass=\"mark\"\n\t\t\tname=\"x\"\n\t\t/>\n\t\t<text\n\t\t\tclass=\"hint\"\n\t\t\tr-if=\"n > 0\"\n\t\t>{{ n }}</text>\n\t</view>\n</template>\n";
+    assert_eq!(reindent(spaces, "\t"), tabs);
+    assert_eq!(reindent(tabs, "  "), spaces);
+    assert_eq!(reindent(tabs, "\t"), tabs, "stable");
+
+    // A file already left half-converted, tags in tabs and attributes in
+    // spaces, comes out whole.
+    let mixed = "<template>\n\t<view>\n\t\t<icon\n      class=\"mark\"\n      name=\"x\"\n    />\n\t\t<text\n      class=\"hint\"\n      r-if=\"n > 0\"\n    >{{ n }}</text>\n\t</view>\n</template>\n";
+    assert_eq!(reindent(mixed, "\t"), tabs);
 }

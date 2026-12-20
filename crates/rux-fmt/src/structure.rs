@@ -249,21 +249,31 @@ const TAB: usize = 4;
 /// tag's level, with whatever followed it on the line kept right after it, so
 /// `>Hello</text>` keeps a `<text>`'s words exactly where they were. Only the
 /// spaces between attributes change. A tag with one attribute has nothing to
-/// split, and one already written over several lines is the author's layout
-/// and is left as it is. Checked as [`break_nested`] is.
+/// split. One already written over several lines is laid out the same way,
+/// whatever its length (see [`tidy_split_tag`]). Checked as [`break_nested`]
+/// is.
 pub fn wrap_attributes(text: &str, unit: &str, width: usize) -> String {
     let Some((body_start, body_end)) = template_body(text) else { return text.to_string() };
     let mut out = String::with_capacity(text.len() + 64);
     out.push_str(&text[..body_start]);
     let mut changed = false;
-    for line in text[body_start..body_end].split_inclusive('\n') {
-        match wrap_line(line, unit, width) {
+    let lines: Vec<&str> = text[body_start..body_end].split_inclusive('\n').collect();
+    let mut i = 0;
+    while i < lines.len() {
+        if let Some((tidied, used)) = tidy_split_tag(&lines[i..], unit) {
+            changed |= tidied != lines[i..i + used].concat();
+            out.push_str(&tidied);
+            i += used;
+            continue;
+        }
+        match wrap_line(lines[i], unit, width) {
             Some(wrapped) => {
                 out.push_str(&wrapped);
                 changed = true;
             }
-            None => out.push_str(line),
+            None => out.push_str(lines[i]),
         }
+        i += 1;
     }
     out.push_str(&text[body_end..]);
     if !changed {
@@ -273,6 +283,73 @@ pub fn wrap_attributes(text: &str, unit: &str, width: usize) -> String {
         (Ok(before), Ok(after)) if same_element(&before.template, &after.template) => out,
         _ => text.to_string(),
     }
+}
+
+/// An opening tag the author already split over lines, written the same way
+/// a long one is wrapped: one attribute to a line, a level in from the tag,
+/// and its `>` or `/>` level with the tag. Returns the lines it becomes and
+/// how many of `lines` it used, or `None` when `lines[0]` does not start such
+/// a tag.
+///
+/// A split tag is never joined back onto one line, even when it would fit:
+/// the author split it, and that is theirs. What changes is only how the
+/// attributes sit, so a tag with three on one line and one on the next reads
+/// like every other wrapped tag. A quoted value that itself runs over lines
+/// is left exactly as written, since joining it would change the value.
+fn tidy_split_tag(lines: &[&str], unit: &str) -> Option<(String, usize)> {
+    let first = lines[0].trim_end_matches('\n');
+    let trimmed = first.trim_start();
+    let lead = &first[..first.len() - trimmed.len()];
+    let (name, closing) = tag_name(trimmed)?;
+    if closing || tag_end(trimmed, 1, trimmed.len()).is_some() || !balanced(trimmed) {
+        return None;
+    }
+    let mut parts = vec![trimmed[1 + name.len()..].trim().to_string()];
+    for (n, line) in lines.iter().enumerate().skip(1) {
+        let line = line.trim_end_matches('\n').trim();
+        if !balanced(line) {
+            return None;
+        }
+        match tag_end(line, 0, line.len()) {
+            None => parts.push(line.to_string()),
+            Some(end) => {
+                let (head, rest) = line.split_at(end);
+                let head = &head[..head.len() - 1];
+                let (head, self_closing) = match head.trim_end().strip_suffix('/') {
+                    Some(h) => (h, true),
+                    None => (head, false),
+                };
+                parts.push(head.trim().to_string());
+                let attrs = split_attributes(&parts.join(" "))?;
+                let mut out = format!("{lead}<{name}\n");
+                for attr in &attrs {
+                    out.push_str(&format!("{lead}{unit}{attr}\n"));
+                }
+                out.push_str(lead);
+                out.push_str(if self_closing { "/>" } else { ">" });
+                out.push_str(rest.trim_end());
+                if lines[n].ends_with('\n') {
+                    out.push('\n');
+                }
+                return Some((out, n + 1));
+            }
+        }
+    }
+    None
+}
+
+/// Whether every quote a line opens, it also closes.
+fn balanced(line: &str) -> bool {
+    let mut quote: Option<char> = None;
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None => {}
+        }
+    }
+    quote.is_none()
 }
 
 /// One line, wrapped, or `None` when it is not a single-line opening tag too
@@ -504,14 +581,31 @@ mod tests {
     }
 
     #[test]
-    fn short_tags_single_attributes_and_wrapped_tags_are_left_alone() {
+    fn short_tags_and_single_attributes_are_left_alone() {
         for src in [
             "<template>\n  <view class=\"a\" @tap=\"b()\">\n  </view>\n</template>\n".to_string(),
             format!("<template>\n  <view class=\"{}\">\n  </view>\n</template>\n", "x".repeat(90)),
-            "<template>\n  <view class=\"a\"\n        @tap=\"b()\">\n  </view>\n</template>\n".to_string(),
         ] {
             assert_eq!(wrap_attributes(&src, "  ", WIDTH), src);
         }
+    }
+
+    /// A tag the author split is written like a wrapped one: one attribute to
+    /// a line, its `>` level with the tag. It is never joined back up.
+    #[test]
+    fn a_tag_split_by_hand_gets_one_attribute_to_a_line() {
+        let src = "<template>\n  <view class=\"a\"\n        @tap=\"b()\">\n  </view>\n</template>\n";
+        let want = "<template>\n  <view\n    class=\"a\"\n    @tap=\"b()\"\n  >\n  </view>\n</template>\n";
+        assert_eq!(wrap_attributes(src, "  ", WIDTH), want);
+        assert_eq!(wrap_attributes(want, "  ", WIDTH), want, "stable");
+
+        let src = "<template>\n  <input class=\"f\" r-model=\"d\"\n    @focus=\"t(true)\" @blur=\"t(false)\"\n    @change=\"go(x)\" />\n</template>\n";
+        let want = "<template>\n  <input\n    class=\"f\"\n    r-model=\"d\"\n    @focus=\"t(true)\"\n    @blur=\"t(false)\"\n    @change=\"go(x)\"\n  />\n</template>\n";
+        assert_eq!(wrap_attributes(src, "  ", WIDTH), want);
+
+        // A value that itself runs over lines is left as written.
+        let src = "<template>\n  <view class=\"a\"\n    @tap=\"one();\n      two()\">\n  </view>\n</template>\n";
+        assert_eq!(wrap_attributes(src, "  ", WIDTH), src);
     }
 
     /// A `<text>` with a long sentence and short attributes is long words, and

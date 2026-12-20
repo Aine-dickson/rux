@@ -59,8 +59,13 @@ line, the way Vue's formatter writes them:
 ```
 
 Whatever followed the tag on its line stays right after the `>`, so a
-`<text>`'s words do not move. A tag already written over several lines is
-left as its author laid it out.
+`<text>`'s words do not move.
+
+A tag you split over lines yourself is written the same way: one attribute
+to a line, a level in from the tag, and its `>` or `/>` level with the tag.
+It is never joined back onto one line, and a quoted value that runs over
+lines is left as typed. Because the attributes take the tag's indent,
+`rux fmt --indent tab` after a run with spaces moves them too.
 
 The result is parsed and compared with the original before it is kept. If the
 tree differs in anything but line numbers, or the file does not parse to begin

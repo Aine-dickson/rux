@@ -116,9 +116,12 @@ worse than one that asks you to install the tool.
 - It breaks nested tags written on one line onto lines of their own, and
   puts a long opening tag's attributes one to a line, but never touches what
   is inside a `<text>`. See [`rux fmt`](https://ruxlang.dev/tooling/fmt/).
-- Multi-line continuations of a single statement (a wrapped attribute, text
-  content on its own lines, or a multi-line array literal) are indented to
-  structural depth, not hand-aligned to the opener.
+- A tag split over lines, by you or by the formatter, gets one attribute to
+  a line a level in from the tag, and its `>` or `/>` level with it, so
+  changing the indent unit moves them too.
+- Other multi-line continuations (text content on its own lines, or a
+  multi-line array literal) are indented to structural depth, not
+  hand-aligned to the opener.
 - Lines inside a multi-line comment are left exactly as written.
 - It re-indents rather than reprints: a full parse to a tree and back is still
   the eventual plan. See "Dev tooling" in `docs/06-roadmap.md`, where a language

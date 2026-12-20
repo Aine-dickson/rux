@@ -165,12 +165,13 @@ const HOME: &str = r#"<!-- The list. A page is an ordinary component that a `<ro
   <view class="page">
     <view class="rows" r-if="todo.tasks.length > 0">
       <task-row
-      r-for="t in todo.tasks"
-      r-key="t.id"
-      :label="t.label"
-      :note="t.note"
-      :done="t.done"
-      :id_of="t.id" />
+        r-for="t in todo.tasks"
+        r-key="t.id"
+        :label="t.label"
+        :note="t.note"
+        :done="t.done"
+        :id_of="t.id"
+      />
     </view>
 
     <view class="blank" r-else>
