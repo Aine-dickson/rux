@@ -8501,9 +8501,15 @@ impl App {
         }
         let mut lay = |layout_state: &mut rux_layout::LayoutState| {
             profile::time(Phase::Layout, || {
-                layout_state.lay_out_revision(
+                // What the document wrote since the last layout, so the boxes
+                // it did not touch are not built again.
+                let touched = layout_state
+                    .laid_out_revision()
+                    .and_then(|r| Some((r, document.root.touched_since(r)?)));
+                layout_state.lay_out_touched(
                     &document.root,
                     revision,
+                    touched,
                     logical.0 as f32,
                     logical.1 as f32,
                     offsets,

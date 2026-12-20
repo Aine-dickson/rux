@@ -5481,6 +5481,12 @@ struct Built {
     /// because the taffy tree no longer carries the intermediate ancestry.
     /// See MS-043.
     hoisted_clips: IdMap<Box<[NodeId]>>,
+    /// The rest of what the build filled, kept for the next frame to take
+    /// the subtrees nothing touched from. See [`LayoutState::lay_out_touched`].
+    hidden: Vec<(NodeId, bool)>,
+    scroll_facts: Vec<ScrollFacts>,
+    stacks: Vec<(NodeId, Stack)>,
+    caps: IdMap<f32>,
 }
 
 /// What a subtree passed over answers for (see `collect_folded`), made once
@@ -5664,6 +5670,128 @@ struct Kept {
     /// measure hook answers with and Taffy cannot see either.
     intrinsic: Option<(f32, f32)>,
     children: Vec<Kept>,
+    /// What this node and everything inside it added to each of the lists a
+    /// build fills (see [`Lens`]): where it started, from where its parent
+    /// started, and how much. So a subtree the document did not touch is
+    /// taken from last frame's lists whole, without building it. See
+    /// [`LayoutState::lay_out_touched`].
+    rel: Lens,
+    len: Lens,
+    /// What else it was built from: its place among the stacking entries,
+    /// the cap and row it was handed, where its taps went, and its path.
+    seq: u32,
+    cap_in: Option<f32>,
+    row_in: Option<u64>,
+    above: Owners,
+    path: std::sync::Arc<[usize]>,
+    /// Whether it can be taken whole: nothing inside it waits for a
+    /// containing block outside it, and nothing in it is a multi-column box,
+    /// an anchor or anchored, or skipped by `content-visibility`, whose
+    /// answers are kept elsewhere.
+    whole: bool,
+}
+
+/// How long each list a build fills was, at one point in the build, in the
+/// order of [`Lists`]: paint, handlers, models, focus labels, hidden,
+/// opacities, scrollers, transforms, states, access, paths, stickies, snaps
+/// and stacking entries.
+type Lens = [u32; 14];
+
+fn lens_sub(a: Lens, b: Lens) -> Lens {
+    std::array::from_fn(|i| a[i].wrapping_sub(b[i]))
+}
+
+fn lens_add(a: Lens, b: Lens) -> Lens {
+    std::array::from_fn(|i| a[i].wrapping_add(b[i]))
+}
+
+/// Last frame's lists, read in order by the subtrees taken from them. A
+/// subtree that was not touched sits where it was in the document, so the
+/// ones taken come in the order they were built; one that would mean
+/// reading back is built instead.
+struct Lists {
+    /// How many subtrees were taken whole.
+    taken: usize,
+    paint: Given<(NodeId, PaintKind)>,
+    handlers: Given<Handler>,
+    models: Given<Bound>,
+    focus_labels: Given<(NodeId, String, Option<String>)>,
+    hidden: Given<(NodeId, bool)>,
+    opacities: Given<(NodeId, f32, BlendMode)>,
+    scrolls: Given<ScrollFacts>,
+    transforms: Given<Transformed>,
+    states: Given<(NodeId, Vec<usize>)>,
+    access: Given<(NodeId, std::sync::Arc<Access>, Option<String>)>,
+    paths: Given<(NodeId, std::sync::Arc<[usize]>)>,
+    stickies: Given<(NodeId, [Option<f32>; 4])>,
+    snaps: Given<(NodeId, SnapArea)>,
+    stacks: Given<(NodeId, Stack)>,
+}
+
+/// A box drawn through a transform: the matrix, its origin, and a translate
+/// in percentages of its own size.
+type Transformed = (NodeId, Transform, [Len; 2], Option<[Len; 2]>);
+
+/// One of last frame's lists, given up in order.
+struct Given<T> {
+    items: std::vec::IntoIter<T>,
+    at: u32,
+}
+
+impl<T> Given<T> {
+    fn new(v: Vec<T>) -> Self {
+        Self { items: v.into_iter(), at: 0 }
+    }
+
+    /// Whether `len` items from `from` can still be given.
+    fn can(&self, from: u32, len: u32) -> bool {
+        from >= self.at && (from - self.at) as usize + len as usize <= self.items.len()
+    }
+
+    /// Give `len` items from `from` to `out`, leaving what comes before.
+    fn take(&mut self, from: u32, len: u32, out: &mut Vec<T>) {
+        let skip = (from - self.at) as usize;
+        if skip > 0 {
+            self.items.nth(skip - 1);
+        }
+        out.extend(self.items.by_ref().take(len as usize));
+        self.at = from + len;
+    }
+}
+
+/// What the document says it changed since the last frame, for one node:
+/// nothing in it, the node and everything in it, or something somewhere
+/// inside it, at these paths from here.
+enum Touch<'a> {
+    Nothing,
+    All,
+    Inside(Vec<&'a [usize]>),
+}
+
+impl<'a> Touch<'a> {
+    /// What it says for the child at `i`.
+    fn child(&self, i: usize) -> Touch<'a> {
+        match self {
+            Touch::Nothing => Touch::Nothing,
+            Touch::All => Touch::All,
+            Touch::Inside(paths) => {
+                let mut inside = Vec::new();
+                for p in paths {
+                    if p.first() == Some(&i) {
+                        if p.len() == 1 {
+                            return Touch::All;
+                        }
+                        inside.push(&p[1..]);
+                    }
+                }
+                if inside.is_empty() {
+                    Touch::Nothing
+                } else {
+                    Touch::Inside(inside)
+                }
+            }
+        }
+    }
 }
 
 fn key_hash(key: &str) -> u64 {
@@ -5820,7 +5948,83 @@ fn build(
     above: Owners,
     // Taffy nodes nothing matched this frame, removed once the tree is built.
     garbage: &mut Vec<NodeId>,
+    // Last frame's lists, when a subtree the document did not touch may be
+    // taken from them; what the document says it touched here; where this
+    // node's entries started in last frame's lists; and where its parent's
+    // start in this frame's. See `Kept::rel`.
+    lists: &mut Option<Lists>,
+    touch: Touch<'_>,
+    prev_at: Lens,
+    parent_now: Lens,
 ) -> (NodeId, Kept) {
+    let now: Lens = [
+        paint.len() as u32,
+        handlers.len() as u32,
+        models.len() as u32,
+        focus_labels.len() as u32,
+        hidden.len() as u32,
+        opacities.len() as u32,
+        scrolls.len() as u32,
+        transforms.len() as u32,
+        states.len() as u32,
+        access.len() as u32,
+        paths.len() as u32,
+        stickies.len() as u32,
+        snaps.len() as u32,
+        stacks.len() as u32,
+    ];
+    let row_in = row.map(key_hash);
+    // Nothing in it touched, and handed what it was handed last frame: it is
+    // what it was, and so is everything it added to the lists, which are
+    // taken from last frame's as they are.
+    if let (Some(l), Touch::Nothing, Some(k)) = (lists.as_mut(), &touch, old.as_ref()) {
+        let fits = k.whole
+            && root.is_none()
+            && k.seq == now[13]
+            && prev_at[13] == k.seq
+            && k.cap_in == cap
+            && k.row_in == row_in
+            && k.above == above
+            && *k.path == *path
+            && l.paint.can(prev_at[0], k.len[0])
+            && l.handlers.can(prev_at[1], k.len[1])
+            && l.models.can(prev_at[2], k.len[2])
+            && l.focus_labels.can(prev_at[3], k.len[3])
+            && l.hidden.can(prev_at[4], k.len[4])
+            && l.opacities.can(prev_at[5], k.len[5])
+            && l.scrolls.can(prev_at[6], k.len[6])
+            && l.transforms.can(prev_at[7], k.len[7])
+            && l.states.can(prev_at[8], k.len[8])
+            && l.access.can(prev_at[9], k.len[9])
+            && l.paths.can(prev_at[10], k.len[10])
+            && l.stickies.can(prev_at[11], k.len[11])
+            && l.snaps.can(prev_at[12], k.len[12])
+            && l.stacks.can(prev_at[13], k.len[13]);
+        if fits {
+            let len = k.len;
+            l.paint.take(prev_at[0], len[0], paint);
+            l.handlers.take(prev_at[1], len[1], handlers);
+            l.models.take(prev_at[2], len[2], models);
+            l.focus_labels.take(prev_at[3], len[3], focus_labels);
+            l.hidden.take(prev_at[4], len[4], hidden);
+            l.opacities.take(prev_at[5], len[5], opacities);
+            l.scrolls.take(prev_at[6], len[6], scrolls);
+            l.transforms.take(prev_at[7], len[7], transforms);
+            l.states.take(prev_at[8], len[8], states);
+            l.access.take(prev_at[9], len[9], access);
+            l.paths.take(prev_at[10], len[10], paths);
+            l.stickies.take(prev_at[11], len[11], stickies);
+            l.snaps.take(prev_at[12], len[12], snaps);
+            l.stacks.take(prev_at[13], len[13], stacks);
+            l.taken += 1;
+            let mut k = old.expect("matched above");
+            k.rel = lens_sub(now, parent_now);
+            return (k.id, k);
+        }
+    }
+    let multicols_before = multicols.len();
+    let anchoring_before = (anchoring.names.len(), anchoring.boxes.len());
+    let skipping_before = skipping.boxes.len();
     // Claimed on the way down, so a parent comes before its children.
     let seq = stacks.len() as u32;
     stacks.push((NodeId::from(u64::MAX), Stack::default()));
@@ -5832,6 +6036,8 @@ fn build(
         Some(k) => (Some(k.id), k.cap, k.intrinsic, k.children),
         None => (None, None, None, Vec::new()),
     };
+    // Each kept child's entries started this far into last frame's lists.
+    let child_prev = |k: &Kept| lens_add(prev_at, k.rel);
     // Whether this box's contents are laid out at all, and if not the size
     // that stands in for them.
     let skip = match node.style.content_visibility {
@@ -5930,7 +6136,8 @@ fn build(
             // cache on the parent size, and tests/stretch_text.rs, which
             // fails on 0.7 without that exception, passes on 0.15 without
             // it, so the exception is gone.
-            let (cid, kept) = build(tree, c, paint, handlers, models, focus_labels, hidden, opacities, scrolls, transforms, states, access, &cp, paths, vp, child_cap, caps, row, stickies, snaps, multicols, hoisted, hoisted_clips, stacks, anchoring, skipping, prev, None, owners, garbage);
+            let pa = prev.as_ref().map_or([0; 14], child_prev);
+            let (cid, kept) = build(tree, c, paint, handlers, models, focus_labels, hidden, opacities, scrolls, transforms, states, access, &cp, paths, vp, child_cap, caps, row, stickies, snaps, multicols, hoisted, hoisted_clips, stacks, anchoring, skipping, prev, None, owners, garbage, lists, touch.child(i), pa, now);
             kept_children.push(kept);
             match hoists(&c.style) {
                 Some(fixed) => hoisted.push((cid, fixed)),
@@ -6006,6 +6213,9 @@ fn build(
     // A `<text>` of pieces is laid out as the one sentence they make.
     let joined = (skip.is_none() && inline::is_sentence(node)).then(|| inline::join(node, path));
     let text = if skip.is_some() { None } else { joined.as_ref().map(|(tc, _)| tc).or(node.text.as_deref()) };
+    // An absolute box with no inset is pinned at its static position after
+    // the build, in its Taffy style, which only a build puts back.
+    let pinned = static_absolute(&ts);
     let id = node_for(tree, old_id, ts, text, &child_ids);
     // Any hoisted item still in `hoisted[mark..]` at this point is continuing
     // past this node toward a higher containing block. If this node clips its
@@ -6025,15 +6235,37 @@ fn build(
     if node.style.content_visibility != ContentVisibility::Visible {
         skipping.boxes.push((id, skip.is_some()));
     }
-    if let Some(c) = text_cap {
-        caps.insert(id, c);
+    // Last frame's caps are kept for the subtrees taken whole, so a node
+    // built that has none takes its old one out.
+    match text_cap {
+        Some(c) => {
+            caps.insert(id, c);
+        }
+        None => {
+            caps.remove(&id);
+        }
     }
-    let kept = Kept {
+    let whole = kept_children.iter().all(|k| k.whole)
+        && hoisted.len() == mark
+        && multicols.len() == multicols_before
+        && (anchoring.names.len(), anchoring.boxes.len()) == anchoring_before
+        && skipping.boxes.len() == skipping_before
+        && node.style.anchor.is_none()
+        && !pinned;
+    let mut kept = Kept {
         id,
         key: node.key.as_deref().map(key_hash),
         cap: text_cap,
         intrinsic: skip,
         children: kept_children,
+        rel: lens_sub(now, parent_now),
+        len: [0; 14],
+        seq,
+        cap_in: cap,
+        row_in,
+        above,
+        path: path.into(),
+        whole,
     };
     if let Some(tc) = text {
         // A text node is a box too: its background and border paint under the
@@ -6236,7 +6468,7 @@ fn build(
     if let Some(path) = node.state_path.as_ref().filter(|_| !node.style.no_pointer) {
         states.push((id, path.clone()));
     }
-    paths.push((id, path.into()));
+    paths.push((id, std::sync::Arc::clone(&kept.path)));
     if let Some(a) = &node.style.anchor {
         if let Some(name) = &a.name {
             anchoring.names.push((id, name.clone(), seq));
@@ -6276,6 +6508,23 @@ fn build(
     if node.access.role.is_meaningful() {
         access.push((id, std::sync::Arc::new(node.access.clone()), node.model.clone()));
     }
+    let end: Lens = [
+        paint.len() as u32,
+        handlers.len() as u32,
+        models.len() as u32,
+        focus_labels.len() as u32,
+        hidden.len() as u32,
+        opacities.len() as u32,
+        scrolls.len() as u32,
+        transforms.len() as u32,
+        states.len() as u32,
+        access.len() as u32,
+        paths.len() as u32,
+        stickies.len() as u32,
+        snaps.len() as u32,
+        stacks.len() as u32,
+    ];
+    kept.len = lens_sub(end, now);
     (id, kept)
 }
 
@@ -8434,6 +8683,12 @@ pub struct LayoutState {
     /// so setting it re-places the boxes without laying anything out again.
     /// See [`LayoutState::set_nudges`].
     nudges: std::rc::Rc<HashMap<Vec<usize>, (f32, f32)>>,
+    /// What the caller says changed since the revision it names, for the
+    /// next layout. See [`LayoutState::lay_out_touched`].
+    touched: Option<(u64, Vec<Vec<usize>>)>,
+    /// How many subtrees the last layout took whole. See
+    /// [`LayoutState::taken_whole`].
+    taken_whole: usize,
 }
 
 /// A frame's layout short of where the scroll offsets put it: the boxes
@@ -8515,6 +8770,8 @@ impl LayoutState {
             prepared: None,
             revision: None,
             nudges: Default::default(),
+            touched: None,
+            taken_whole: 0,
         }
     }
 
@@ -8630,6 +8887,50 @@ impl LayoutState {
         out
     }
 
+    /// [`LayoutState::lay_out_revision`] for a caller that also says what it
+    /// changed: `touched` is the revision this state last laid out (see
+    /// [`LayoutState::laid_out_revision`]) and the paths of the boxes written
+    /// since, each with everything inside it. A subtree none of them reaches
+    /// is not built again: what it added to the frame is taken from the last
+    /// one, and Taffy answers for it from its cache as before.
+    ///
+    /// Before this, every frame that changed anything converted all 1,462
+    /// boxes of the editor screen in `rux-runtime/tests/frame_cost.rs` again,
+    /// to find the one the playhead had moved: 8.5 M of the 15 M instructions
+    /// its layout took.
+    ///
+    /// `None`, or a revision this state did not lay out last, lays out
+    /// everything as [`LayoutState::lay_out_revision`] does. Debug builds
+    /// check every layout against a whole one, as for any kept layout.
+    #[allow(clippy::too_many_arguments)]
+    pub fn lay_out_touched(
+        &mut self,
+        root: &Node,
+        revision: u64,
+        touched: Option<(u64, Vec<Vec<usize>>)>,
+        avail_w: f32,
+        avail_h: f32,
+        offsets: &[Offset],
+        measure: &mut dyn TextMeasure,
+    ) -> Layout {
+        self.touched = touched;
+        let out = self.lay_out_revision(root, revision, avail_w, avail_h, offsets, measure);
+        self.touched = None;
+        out
+    }
+
+    /// How many subtrees the last layout that built anything took from the
+    /// frame before without building them. For tests and benchmarks.
+    pub fn taken_whole(&self) -> usize {
+        self.taken_whole
+    }
+
+    /// The revision the last layout laid out, when its caller gave one: what
+    /// [`LayoutState::lay_out_touched`] asks what changed since.
+    pub fn laid_out_revision(&self) -> Option<u64> {
+        self.prepared.as_ref().and_then(|p| p.revision)
+    }
+
     /// One frame: laid out again while a box whose contents were skipped
     /// turns out to be on screen, which happens when it scrolls in faster
     /// than the margin around the screen can see it coming, and on the
@@ -8693,8 +8994,8 @@ impl LayoutState {
             }
             Some(_) if same => {}
             _ => {
-                self.prepared = None;
-                let prepared = self.prepare(root, vp, measure, shown);
+                let prev = self.prepared.take();
+                let prepared = self.prepare(root, vp, measure, shown, prev);
                 self.prepared = Some(prepared);
             }
         }
@@ -8754,8 +9055,58 @@ impl LayoutState {
         vp: (f32, f32),
         measure: &mut dyn TextMeasure,
         shown: &HashMap<std::sync::Arc<[usize]>, bool>,
+        prev: Option<Prepared>,
     ) -> Prepared {
         let (avail_w, avail_h) = vp;
+        // Last frame's lists, for the subtrees nothing touched, when the
+        // caller said what it touched since that frame and nothing kept
+        // elsewhere could have moved with it.
+        let touched = self.touched.take();
+        let mut lists: Option<Lists> = None;
+        let mut caps: IdMap<f32> = IdMap::default();
+        if let (Some(prev), Some((since, _))) = (prev, touched.as_ref()) {
+            let b = &prev.built;
+            let alike = prev.revision == Some(*since)
+                && prev.vp == vp
+                && b.contained.is_empty()
+                && b.anchoring.boxes.is_empty()
+                && b.anchoring.names.is_empty()
+                && b.rules.is_empty()
+                && shown.is_empty()
+                && self.sizes.is_empty()
+                && self.kept.is_some();
+            if alike {
+                let b = prev.built;
+                caps = b.caps;
+                lists = Some(Lists {
+                    taken: 0,
+                    paint: Given::new(b.paint),
+                    handlers: Given::new(b.handlers),
+                    models: Given::new(b.models),
+                    focus_labels: Given::new(b.focus_labels),
+                    hidden: Given::new(b.hidden),
+                    opacities: Given::new(b.opacities),
+                    scrolls: Given::new(b.scroll_facts),
+                    transforms: Given::new(b.transforms),
+                    states: Given::new(b.states),
+                    access: Given::new(b.access),
+                    paths: Given::new(b.paths),
+                    stickies: Given::new(b.stickies),
+                    snaps: Given::new(b.snaps),
+                    stacks: Given::new(b.stacks),
+                });
+            }
+        }
+        let touch = match (&lists, &touched) {
+            (Some(_), Some((_, paths))) if paths.iter().all(|p| !p.is_empty()) => {
+                if paths.is_empty() {
+                    Touch::Nothing
+                } else {
+                    Touch::Inside(paths.iter().map(Vec::as_slice).collect())
+                }
+            }
+            _ => Touch::All,
+        };
         let mut skipping = Skipping { shown, sizes: &self.sizes, intrinsic: IdMap::default(), boxes: Vec::new() };
         let tree = &mut self.tree;
         let mut paint = Vec::new();
@@ -8769,7 +9120,6 @@ impl LayoutState {
         let mut states = Vec::new();
         let mut access = Vec::new();
         let mut paths = Vec::new();
-        let mut caps: IdMap<f32> = IdMap::default();
         let mut stickies: Vec<(NodeId, [Option<f32>; 4])> = Vec::new();
         let mut snaps: Vec<(NodeId, SnapArea)> = Vec::new();
         let mut multicols: Vec<(NodeId, Columns)> = Vec::new();
@@ -8810,7 +9160,12 @@ impl LayoutState {
             Some(vp),
             Owners::default(),
             &mut self.garbage,
+            &mut lists,
+            touch,
+            [0; 14],
+            [0; 14],
         );
+        self.taken_whole = lists.map_or(0, |l| l.taken);
         debug_assert!(hoisted.is_empty(), "the root takes every out-of-flow box");
         self.kept = Some(kept);
         // What nothing matched. `bury` lists a subtree from its top down, and
@@ -9115,6 +9470,10 @@ impl LayoutState {
             hoisted_clips: hoisted_clips.into_iter()
                 .map(|(k, v)| (k, v.into_boxed_slice()))
                 .collect(),
+            hidden,
+            scroll_facts: scrolls,
+            stacks,
+            caps,
         };
         let mut folds = IdMap::default();
         fold(tree, root_id, &built, (false, false), measure, &mut folds);
