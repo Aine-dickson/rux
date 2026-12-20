@@ -1471,6 +1471,27 @@ fn has_caret(item: &Paint) -> bool {
     matches!(item, Paint::Text(t) if t.content.caret.is_some())
 }
 
+/// Whether a run starts and ends outside a clip or opacity layer.
+fn layers_balanced(items: &[Paint], shown: Option<&[bool]>, depth: usize) -> bool {
+    if depth != 0 {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (i, item) in items.iter().enumerate() {
+        if shown.is_some_and(|s| !s[i]) {
+            continue;
+        }
+        match item {
+            Paint::PushClip { .. } | Paint::PushShapeClip { .. } | Paint::PushOpacity { .. } => {
+                depth += 1;
+            }
+            Paint::PopClip | Paint::PopOpacity => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
 /// The transforms and open layers a run leaves, for a run taken whole from
 /// [`SceneCache`]: what drawing it would have done to them.
 fn replay(items: &[Paint], shown: Option<&[bool]>, tstack: &mut Vec<Affine>, depth: &mut usize) {
@@ -1554,7 +1575,7 @@ fn build(
                 let end = (i + RUN).min(items.len());
                 let run = &items[i..end];
                 let seen = shown.map(|s| &s[i..end]);
-                if run.iter().all(keepable) {
+                if run.iter().all(keepable) && layers_balanced(run, seen, depth) {
                     let caret = run.iter().any(has_caret).then_some(caret_visible);
                     let had = k.get(at, run, seen, &tstack, caret);
                     if cfg!(debug_assertions) || had.is_none() {
