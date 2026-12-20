@@ -105,6 +105,23 @@ pub fn problem(checks: &Checks, keyboard: Keyboard, value: FieldValue) -> Option
     }
 }
 
+/// Whether any value at all could make `field` invalid. A field with no
+/// checks is valid whatever it holds, so its `:valid` and `:invalid` never
+/// move as it is typed into, and the build does not have to restyle it on
+/// every keystroke to find that out.
+///
+/// Kept beside [`problem`], and to be changed with it: each check that can
+/// fail there is named here.
+pub fn can_fail(field: &Field) -> bool {
+    let checks = &field.checks;
+    checks.required
+        || checks.minlength.is_some()
+        || checks.pattern.is_some()
+        || checks.low.is_some()
+        || checks.high.is_some()
+        || matches!(field.keyboard, Keyboard::Email | Keyboard::Url)
+}
+
 /// The first thing wrong with a field whose signal holds `value`, reading it
 /// in the shape the field says it has.
 pub fn field_problem(field: &Field, value: Option<&Value>) -> Option<Problem> {

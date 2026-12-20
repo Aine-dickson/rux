@@ -258,6 +258,9 @@ pub struct Document {
     lists_alone: usize,
     /// How many whole-document builds so far. See [`Document::whole_builds`].
     whole: usize,
+    /// How many reconciles built the whole document to splice part of it.
+    /// See [`Document::splice_builds`].
+    spliced: usize,
     /// `computed` declarations, in declaration order, so one may read another
     /// declared above it and a single pass refreshes them all.
     computeds: Vec<Computed>,
@@ -3680,6 +3683,7 @@ impl Document {
             swaps,
             rows,
             lists_alone: 0,
+            spliced: 0,
             whole: 0,
             mounted_instances: HashSet::new(),
             close_asked: false,
@@ -3919,6 +3923,7 @@ impl Document {
             swaps,
             rows,
             lists_alone: 0,
+            spliced: 0,
             whole: 0,
             mounted_instances: HashSet::new(),
             close_asked: false,
@@ -3965,6 +3970,13 @@ impl Document {
     /// included. A change that patches in place adds none.
     pub fn whole_builds(&self) -> usize {
         self.whole
+    }
+
+    /// How many reconciles so far built the whole document to splice in the
+    /// part of it that changed: a `:class`, `:style`, a component's props or a
+    /// toggle. Each costs what a whole build does (`tests/frame_cost.rs`).
+    pub fn splice_builds(&self) -> usize {
+        self.spliced
     }
 
     /// How many reconciles so far built only the lists that changed rather
@@ -4653,6 +4665,7 @@ impl Document {
         }
 
         let failed_before = self.engine.failed_boundaries().len();
+        self.spliced += 1;
         let Ok((mut fresh_root, fresh_reg)) = rux_style::build_styled_tree_cached(
             &self.sfc,
             &self.components,

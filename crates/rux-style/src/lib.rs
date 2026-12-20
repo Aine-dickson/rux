@@ -9105,7 +9105,15 @@ fn build_node_inner(
         // of validation: nobody could fix what it holds.
         if let Some(model) = part.bind.as_deref().filter(|_| !disabled && !readonly) {
             let (value, deps) = engine.eval_value_tracked(model, locals);
-            disabled_deps.extend(deps);
+            // Restyled with its value only where the value can change the
+            // answer. A field with no checks is valid whatever is typed, and
+            // reading its value here made every keystroke into it build the
+            // whole document again, to splice in a node that came out the
+            // same: 13 to 15 ms a key on a 1,500-node editor screen
+            // (`rux-runtime/tests/frame_cost.rs`).
+            if checks::can_fail(part) {
+                disabled_deps.extend(deps);
+            }
             desc.states.valid = Some(checks::field_problem(part, value.as_ref()).is_none());
             let touched = state.touched.iter().any(|(m, r, i)| {
                 m == model && r.as_deref() == row && i.as_deref() == instance

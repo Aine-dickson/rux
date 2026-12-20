@@ -3440,11 +3440,13 @@ dependencies = [
  "rux-ir",
  "rux-layout",
  "rux-native",
+ "rux-paint",
  "rux-parser",
  "rux-reactive",
  "rux-script",
  "rux-style",
  "rux-syntax",
+ "rux-text",
  "ureq",
  "usvg",
 ]
