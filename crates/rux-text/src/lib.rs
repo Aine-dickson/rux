@@ -348,6 +348,9 @@ pub struct TextEngine {
     /// Each font file drawn so far, by its blob's id, and the copy of it
     /// vello is handed instead, when it needs one. See [`outlines_only`].
     drawn_fonts: HashMap<(u64, u32), Option<parley::FontData>>,
+    /// How many fonts have been registered: what a drawing kept from an
+    /// earlier frame was drawn in, so it is drawn again once this moves.
+    registered: u64,
 }
 
 /// How many measurements the engine keeps before starting over. A key and its
@@ -525,7 +528,14 @@ impl TextEngine {
             shaped: HashMap::new(),
             placed: HashMap::new(),
             drawn_fonts: HashMap::new(),
+            registered: 0,
         }
+    }
+
+    /// How many fonts [`register_font`](Self::register_font) has added. Text
+    /// drawn before it moved may now come out in another font.
+    pub fn fonts_registered(&self) -> u64 {
+        self.registered
     }
 
     /// Register an in-memory font file and point the generic families at it.
@@ -554,6 +564,7 @@ impl TextEngine {
         self.measured.clear();
         self.shaped.clear();
         self.placed.clear();
+        self.registered += 1;
 
         for generic in [
             GenericFamily::SansSerif,

@@ -103,6 +103,7 @@ fn run(label: &str, size: &Size, action: &str, also: Also) {
     let mut doc = load(size, action);
     let mut text = rux_text::TextEngine::new();
     let mut images = rux_paint::ImageCache::new();
+    let mut kept = rux_paint::SceneCache::new();
     let mut layout = rux_layout::LayoutState::new();
     let (w, h) = (1440.0, 900.0);
     // `RUX_FRAMES` for fewer, under a profiler; at least 30.
@@ -143,7 +144,7 @@ fn run(label: &str, size: &Size, action: &str, also: Also) {
         }
         paints = out.paints.len();
         let t = Instant::now();
-        let s = rux_paint::build_scene_within(&out.paints, &mut text, &mut images, false, (w, h));
+        let s = rux_paint::build_scene_within_kept(&out.paints, &mut text, &mut images, false, (w, h), &mut kept);
         scene.push(t.elapsed().as_secs_f64() * 1e6);
         std::hint::black_box(s);
         let taken = rux_script::profile::take();
@@ -174,9 +175,10 @@ fn run(label: &str, size: &Size, action: &str, also: Also) {
         eprintln!("{:<34} per frame, us: {}", "", line.join(", "));
     }
     eprintln!(
-        "{:<34} last build reused rows {}/{}, instances {}/{}; built alone: whole builds {}, styled {}, instances {}, hover {}",
+        "{:<34} last build reused rows {}/{}, instances {}/{}; built alone: whole builds {}, styled {}, instances {}, hover {}; scene runs kept {}/{}",
         "", rows.0, rows.0 + rows.1, comps.0, comps.0 + comps.1,
         doc.splice_builds(), doc.styled_built_alone(), doc.components_built_alone(), doc.restyled_alone(),
+        kept.last_frame().0, kept.last_frame().0 + kept.last_frame().1,
     );
 }
 

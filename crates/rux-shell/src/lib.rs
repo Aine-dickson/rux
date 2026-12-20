@@ -2080,6 +2080,9 @@ struct RenderState {
     surface: RenderSurface<'static>,
     renderer: Renderer,
     scene: Scene,
+    /// Last frame's scene, a run of paints at a time: a frame draws again
+    /// only the runs whose paints changed.
+    kept: rux_paint::SceneCache,
     /// The passes `filter` and `backdrop-filter` run through, made the first
     /// time a frame has one.
     filters: Option<filter::GpuFilters>,
@@ -8812,7 +8815,7 @@ impl App {
         // A `filter` or `backdrop-filter` is drawn apart, and run through its
         // passes just before the frame is drawn: see `filter`.
         let (content, apart) = profile::time(Phase::Scene, || {
-            rux_paint::build_scene_apart(&layout.paints, text, images, caret_visible, surface, scale as f32)
+            rux_paint::build_scene_apart_kept(&layout.paints, text, images, caret_visible, surface, scale as f32, &mut state.kept)
         });
         // Which videos were drawn: one out of sight stops writing its
         // pictures in until it is back.
@@ -9333,6 +9336,7 @@ impl App {
             surface,
             renderer,
             scene: Scene::new(),
+            kept: rux_paint::SceneCache::new(),
             filters: None,
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             access,
@@ -9473,7 +9477,7 @@ impl ApplicationHandler<RuxEvent> for App {
 
             *pending.borrow_mut() = Some((
                 context,
-                RenderState { window, surface, renderer, scene: Scene::new(), filters: None },
+                RenderState { window, surface, renderer, scene: Scene::new(), kept: rux_paint::SceneCache::new(), filters: None },
             ));
             let _ = proxy.send_event(RuxEvent::SurfaceReady);
         });
