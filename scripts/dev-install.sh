@@ -135,7 +135,7 @@ if [[ "${1:-}" == "--check" ]]; then
 fi
 
 echo "1/5  building and installing the rux binary onto PATH"
-cargo install --path "$repo/crates/rux-cli" --force --quiet
+cargo install --locked --path "$repo/crates/rux-cli" --force --quiet
 
 echo "2/5  regenerating the extension's vocabulary from it"
 "$repo/scripts/sync-vocabulary.sh" >/dev/null
