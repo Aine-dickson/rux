@@ -36,14 +36,13 @@ becomes
 ```
 
 Only a line break is ever inserted, and only between tags: attributes,
-expressions and words stay exactly as typed. Three things are left on their
+expressions and words stay exactly as typed. Two things are left on their
 line:
 
 - **A `<text>` and everything in it**, because inside one the space between
   tags is part of the sentence.
-- **An element holding only words**, like `<button>Save</button>`.
-- **A wrapper around a single leaf**, like `<view class="btn"><text>+</text></view>`,
-  which is how a button is usually written and reads as one thing.
+- **An element holding only words, or nothing**, like `<button>Save</button>`
+  or `<view class="gap"></view>`.
 
 The result is parsed and compared with the original before it is kept. If the
 tree differs in anything but line numbers, or the file does not parse to begin

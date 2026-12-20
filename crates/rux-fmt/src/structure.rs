@@ -17,7 +17,8 @@
 //! the space between two tags is layout, and the parser throws it away. Inside
 //! one it is the author's sentence (`Read the <text>terms</text> now`), so a
 //! `<text>` and everything in it is kept as written. An element holding only
-//! words, like `<button>Save</button>`, is left on its line.
+//! words, like `<button>Save</button>`, or nothing, like `<view class="gap"></view>`,
+//! is left on its line.
 //!
 //! **And it is checked.** The result is parsed and compared with the original,
 //! tags, attributes and words alike; if they differ in anything but line
@@ -64,8 +65,6 @@ struct Frame {
     children: Vec<usize>,
     /// Whether any child is an element.
     holds_elements: bool,
-    /// Whether any child element holds elements of its own.
-    holds_a_holder: bool,
     /// Inside a `<text>`, at any depth: nothing is touched.
     verbatim: bool,
 }
@@ -81,7 +80,6 @@ fn break_points(text: &str, body_start: usize, body_end: usize) -> Option<Vec<us
         name: String::new(),
         children: Vec::new(),
         holds_elements: false,
-        holds_a_holder: false,
         verbatim: false,
     }];
     let mut points = Vec::new();
@@ -104,11 +102,6 @@ fn break_points(text: &str, body_start: usize, body_end: usize) -> Option<Vec<us
                 if frame.name != name || stack.is_empty() {
                     return None;
                 }
-                if frame.holds_elements {
-                    if let Some(parent) = stack.last_mut() {
-                        parent.holds_a_holder = true;
-                    }
-                }
                 if breaks(&frame) {
                     points.extend(frame.children);
                     points.push(i);
@@ -122,7 +115,6 @@ fn break_points(text: &str, body_start: usize, body_end: usize) -> Option<Vec<us
                         name: name.to_string(),
                         children: Vec::new(),
                         holds_elements: false,
-                        holds_a_holder: false,
                         verbatim,
                     });
                 }
@@ -165,18 +157,12 @@ fn break_points(text: &str, body_start: usize, body_end: usize) -> Option<Vec<us
     Some(points)
 }
 
-/// Whether an element's content goes onto lines of its own.
-///
-/// When it holds more than one thing and at least one is an element, or when
-/// it holds an element that holds elements: that is a tree written as a line.
-/// A wrapper around one leaf, `<view class="btn"><text>+</text></view>`, is
-/// how a button is commonly written, reads as one thing, and stays as it is.
-/// The template itself follows the same rule, so its root gets a line of its
-/// own whenever the root holds anything nested.
+/// Whether an element's content goes onto lines of its own: whenever it holds
+/// an element, and is not inside a `<text>`. A wrapper around one leaf,
+/// `<view class="btn"><text>+</text></view>`, breaks too: kept on one line it
+/// was the case that left a real template, a row of such buttons, unchanged.
 fn breaks(frame: &Frame) -> bool {
-    !frame.verbatim
-        && frame.holds_elements
-        && (frame.children.len() > 1 || frame.holds_a_holder)
+    !frame.verbatim && frame.holds_elements
 }
 
 /// Record a child starting at `at` in the innermost open element.
@@ -281,17 +267,23 @@ mod tests {
         );
     }
 
-    /// One wrapper around one leaf is how a button is written, and stays put,
-    /// even inside an element that does break.
+    /// A wrapper around one leaf breaks too: a row of `<view><text>up</text></view>`
+    /// buttons is the case that was reported unchanged.
     #[test]
-    fn a_wrapper_around_one_leaf_stays_on_its_line() {
-        let src = doc(r#"<view class="btn" @tap="n++"><text>+</text></view>"#);
-        assert_eq!(break_nested(&src), src);
-        let out = break_nested(&doc(r#"<view><view class="btn"><text>+</text></view></view>"#));
-        assert_eq!(body(&out), ["<view>", r#"<view class="btn"><text>+</text></view>"#, "</view>"]);
+    fn a_wrapper_around_one_leaf_breaks() {
+        let out = break_nested(&doc(r#"<view class="btn" @tap="n++"><text>+</text></view>"#));
+        assert_eq!(body(&out), [r#"<view class="btn" @tap="n++">"#, "<text>+</text>", "</view>"]);
+        let out = break_nested(&doc(r#"<view class="radio" r-if="a == &quot;x&quot;"><view class="dot" r-if="on"></view></view>"#));
+        assert_eq!(body(&out), [r#"<view class="radio" r-if="a == &quot;x&quot;">"#, r#"<view class="dot" r-if="on"></view>"#, "</view>"]);
     }
 
-    /// Inside a `<text>` a space is a word's space, so nothing there moves.
+    /// An element with nothing in it has nothing to break.
+    #[test]
+    fn an_empty_element_stays_whole() {
+        let src = doc(r#"<view class="gap"></view>"#);
+        assert_eq!(break_nested(&src), src);
+    }
+
     #[test]
     fn text_is_a_sentence_and_is_left_alone() {
         let line = "<view><text>Read the <text>terms</text> now</text></view>";
