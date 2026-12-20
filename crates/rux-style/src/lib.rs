@@ -23,7 +23,7 @@ use rux_layout::{
     TextWrap, TouchAction, Track, TrackSide,
 };
 use rux_layout::{AnimProp, BlendMode, BorderStyle, Easing, GradientKind, GridFlow, StepPosition, Transform, Transition};
-use rux_layout::{FillRule, InputKind, LineCap, LineJoin, Outline, PathContent};
+use rux_layout::{FillRule, InputKind, LineCap, LineJoin, NameFrom, Outline, PathContent};
 use rux_layout::{AnchorRef, AnchorSide, AnchorSize, PositionTry, ScrollbarWidth, TryInset, TryOrder};
 use rux_layout::{ContentVisibility, IntrinsicSize, Rad};
 use rux_layout::{AnimationDirection, AnimationFill, KeyframeAnimation, KeyframeStep, TransformFn};
@@ -418,6 +418,33 @@ pub struct StyledBinding {
     pub path: Vec<usize>,
     /// Signals `:class` / `:style` read.
     pub deps: HashSet<String>,
+    /// What the node was built from, when it may be built again on its own.
+    /// See [`rebuild_styled`].
+    pub ctx: Option<Rc<StyledCtx>>,
+}
+
+/// Everything one element of the document's own markup is built from besides
+/// the template and the state: its ancestors, the siblings before it, what
+/// it inherits and the scope it is read in. Kept for an element whose
+/// `:class` or `:style` reads a signal, so a change to that signal can build
+/// the element again without building the whole document. See
+/// [`rebuild_styled`].
+pub struct StyledCtx {
+    /// The element, by address, to be sure the template path still finds it.
+    el: usize,
+    tpl_path: Vec<usize>,
+    ancestors: Vec<AncNode>,
+    prev: Vec<ElemDesc>,
+    inherited: Inherited,
+    locals: Locals,
+    row: Option<String>,
+    boundary: Option<String>,
+}
+
+impl std::fmt::Debug for StyledCtx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StyledCtx")
+    }
 }
 
 /// A reactive attribute whose change rewrites one field of a node in place, with
@@ -3329,6 +3356,7 @@ fn apply_label_names(node: &mut LayoutNode, names: &HashMap<String, String>) {
     if node.access.label.is_none() {
         if let Some(name) = node.id.as_ref().and_then(|id| names.get(id)) {
             node.access.label = Some(name.clone());
+            node.access.name_from = NameFrom::Given;
         }
     }
     for child in &mut node.children {
@@ -8146,12 +8174,41 @@ fn build_node(
     row: Option<&str>,
     swap: Option<SwapSide>,
 ) -> LayoutNode {
+    let styled_from = reg.styled.len();
     let mut node = located(Some(el.line), || {
         build_node_inner(
             el, rules, comps, ancestors, prev, inherited, engine, locals, path, tpl_path, reg,
             state, instances, swaps, instance, slot, outlet, row, swap,
         )
     });
+    // What it was built from, when a `:class` or `:style` on it reads a
+    // signal and it is in the document's own markup, outside any component's
+    // expansion, slot, route view or swap: so a change to that signal can
+    // build it again alone. See [`rebuild_styled`].
+    if reg.styled.len() > styled_from
+        && instance.is_none()
+        && slot.is_none()
+        && outlet.is_none()
+        && swap.is_none()
+        && TPL_OWNER.with(|o| o.borrow().is_empty())
+    {
+        let mut ctx = None;
+        for b in reg.styled[styled_from..].iter_mut().filter(|b| b.path == path) {
+            let ctx = ctx.get_or_insert_with(|| {
+                Rc::new(StyledCtx {
+                    el: el as *const Element as usize,
+                    tpl_path: tpl_path.to_vec(),
+                    ancestors: ancestors.clone(),
+                    prev: prev.to_vec(),
+                    inherited: inherited.clone(),
+                    locals: locals.clone(),
+                    row: row.map(str::to_string),
+                    boundary: OPEN_BOUNDARIES.with(|b| b.borrow().last().cloned()),
+                })
+            });
+            b.ctx = Some(Rc::clone(ctx));
+        }
+    }
     // Anything keyboard focus can land on carries the path `:focus` is matched
     // by, the same path `:hover` uses. A component expands in place at the
     // element's own path, so its root may already carry it.
@@ -8271,7 +8328,7 @@ fn build_dnd(
     if !deps.is_empty() {
         match reg.styled.iter_mut().find(|b| b.path == path) {
             Some(b) => b.deps.extend(deps),
-            None => reg.styled.push(StyledBinding { path: path.to_vec(), deps }),
+            None => reg.styled.push(StyledBinding { path: path.to_vec(), deps, ctx: None }),
         }
     }
     let dnd = Dnd { data, group, handle, accepts, handlers };
@@ -8753,6 +8810,7 @@ fn build_text(
             AccessRole::Label
         }),
         label: authored_label(el).or_else(|| Some(words.trim().to_string()).filter(|t| !t.is_empty())),
+        name_from: if authored_label(el).is_some() { NameFrom::Given } else { NameFrom::Words },
         ..Access::default()
     };
     return node;
@@ -9329,7 +9387,7 @@ fn build_node_inner(
     }
     // A `:class`/`:style` that reads a signal reconciles this node on change.
     if !dyn_deps.is_empty() {
-        reg.styled.push(StyledBinding { path: path.to_vec(), deps: dyn_deps });
+        reg.styled.push(StyledBinding { path: path.to_vec(), deps: dyn_deps, ctx: None });
     }
 
     // Custom properties: this element's own `--name` declarations (from the
@@ -9893,6 +9951,7 @@ fn build_node_inner(
             placeholder: None,
             checked: None,
             value: Some(chosen),
+            name_from: NameFrom::Given,
         };
         return node;
     }
@@ -10031,6 +10090,7 @@ fn build_node_inner(
             placeholder: None,
             checked: Some(checked),
             value: None,
+            name_from: NameFrom::Given,
         };
         return node;
     }
@@ -10144,6 +10204,7 @@ fn build_node_inner(
             placeholder: None,
             checked: None,
             value: Some(rux_reactive::Value::Number(value).to_display()),
+            name_from: NameFrom::Given,
         };
         return node;
     }
@@ -10252,7 +10313,7 @@ fn build_node_inner(
         let rich = el.attr(":marks").and_then(|expr| {
             let (marks, deps) = located(el.attr_line(":marks"), || engine.eval_value_tracked(expr, locals));
             if !deps.is_empty() {
-                reg.styled.push(StyledBinding { path: path.to_vec(), deps });
+                reg.styled.push(StyledBinding { path: path.to_vec(), deps, ctx: None });
             }
             if value.is_empty() || secret || !matches!(kind, InputKind::Text | InputKind::Textarea | InputKind::Search) {
                 return None;
@@ -10370,6 +10431,7 @@ fn build_node_inner(
                 .map(|m| engine.eval_display(m, locals))
                 .filter(|v| !v.is_empty()),
             checked: None,
+            name_from: NameFrom::Given,
         };
         return node;
     }
@@ -10498,13 +10560,52 @@ fn build_node_inner(
         AccessRole::None
     });
     if role.is_meaningful() {
-        let label = authored_label(el).or_else(|| {
+        let authored = authored_label(el);
+        let name_from = if authored.is_some() { NameFrom::Given } else { NameFrom::Subtree };
+        let label = authored.or_else(|| {
             let text = subtree_text(&node);
             (!text.is_empty()).then_some(text)
         });
-        node.access = Access { role, label, ..Access::default() };
+        node.access = Access { role, label, name_from, ..Access::default() };
     }
     node
+}
+
+/// Take again every accessible name on the way to each of `paths` that was
+/// taken from the words under it, after a patch changed those words without
+/// building the node: a text's own, and a button's, link's or scroller's made
+/// of everything in it. A build takes them as it builds; a patch used to leave
+/// them saying what the text said before. Each node once, however many of
+/// the paths pass through it.
+pub fn refresh_names(root: &mut LayoutNode, paths: &[Vec<usize>]) {
+    let mut on_the_way: Vec<&[usize]> = Vec::new();
+    for path in paths {
+        for depth in 0..=path.len() {
+            on_the_way.push(&path[..depth]);
+        }
+    }
+    on_the_way.sort_unstable();
+    on_the_way.dedup();
+    for at in on_the_way {
+        fn at_path<'n>(node: &'n mut LayoutNode, path: &[usize]) -> Option<&'n mut LayoutNode> {
+            match path.split_first() {
+                None => Some(node),
+                Some((&i, rest)) => at_path(node.children.get_mut(i)?, rest),
+            }
+        }
+        let Some(node) = at_path(root, at) else { continue };
+        match node.access.name_from {
+            NameFrom::Given => {}
+            NameFrom::Words => {
+                let words = sentence_words(node);
+                node.access.label = Some(words.trim().to_string()).filter(|t| !t.is_empty());
+            }
+            NameFrom::Subtree => {
+                let text = subtree_text(node);
+                node.access.label = (!text.is_empty()).then_some(text);
+            }
+        }
+    }
 }
 
 /// What a component tag hands its instance: the props, evaluated in the
@@ -13173,6 +13274,125 @@ fn has_canvas(el: &Element) -> bool {
     el.tag == "canvas" || element_children(el).into_iter().any(has_canvas)
 }
 
+/// The element `binding` stands for, built again on its own, without building
+/// the rest of the document, from what it was built from last time
+/// ([`StyledCtx`]), as a whole build would: its node, and the registry
+/// entries of it and everything in it.
+///
+/// For a `:class` or `:style` that reads a signal. A whole build used to be
+/// the only way: moving the playhead on the editor screen in
+/// `rux-runtime/tests/frame_cost.rs` built 1,462 nodes to restyle one.
+///
+/// `None`, with nothing done, when that would not come out as a whole build
+/// does, and the caller builds the whole document as before: no context kept,
+/// no whole build yet since the cache was cleared, a swap pending, a rule
+/// that reads siblings (whose match can move with this element's class), the
+/// template path no longer finding the same element, or anything under it
+/// that a whole build does more for (see [`plain_subtree`]), or a canvas.
+///
+/// Debug builds of the runtime check every one against a whole build.
+#[allow(clippy::too_many_arguments)]
+pub fn rebuild_styled(
+    sfc: &Sfc,
+    namespaces: &HashMap<String, Namespace>,
+    engine: &mut Engine,
+    instances: &mut Instances,
+    swaps: &mut Swaps,
+    state: &InteractionState,
+    env: Environment,
+    cache: &RowCache,
+    bindings: &[StyledBinding],
+) -> Option<Vec<(LayoutNode, BindingRegistry)>> {
+    let mut found = Vec::with_capacity(bindings.len());
+    for binding in bindings {
+        let el = styled_target(sfc, namespaces, swaps, env, cache, binding)?;
+        found.push((binding, binding.ctx.as_ref()?, el));
+    }
+    let (keep_siblings, sibling_step) = cache.shape?;
+    // The registers a whole build sets up, as it sets them, once for them all.
+    let rules = parsed_once(false, sfc, env, || parse_document_rules(sfc, env));
+    // Nothing under these is a component (see `plain_subtree`).
+    let comps = Components::new();
+    set_build_env(env);
+    register_properties(sfc);
+    ROUTER.with(|r| *r.borrow_mut() = find_router(&sfc.template).cloned());
+    NAMESPACES.with(|n| *n.borrow_mut() = namespaces.clone());
+    CURRENT_FILE.with(|c| *c.borrow_mut() = DOCUMENT_NAMESPACE.to_string());
+    KEEP_SIBLINGS.with(|k| k.set(keep_siblings));
+    SIBLING_STEP.with(|s| s.set(sibling_step));
+    let mut out = Vec::with_capacity(found.len());
+    for (binding, ctx, el) in found {
+        if let Some(key) = &ctx.boundary {
+            OPEN_BOUNDARIES.with(|b| b.borrow_mut().push(key.clone()));
+        }
+        swaps.begin_part();
+        let mut ancestors = ctx.ancestors.clone();
+        let mut reg = BindingRegistry::default();
+        let mut node = build_node(
+            el, &rules, &comps, &mut ancestors, &ctx.prev, &ctx.inherited, engine, &ctx.locals,
+            &binding.path, &ctx.tpl_path, &mut reg, state, instances, swaps, None, None, None,
+            ctx.row.as_deref(), None,
+        );
+        if ctx.boundary.is_some() {
+            OPEN_BOUNDARIES.with(|b| b.borrow_mut().pop());
+        }
+        // What it shows replaces what this element showed, and only this
+        // one: the rows of one `r-for` share a template path.
+        let tpl = &ctx.tpl_path;
+        let row = ctx.row.as_deref();
+        swaps.shown.retain(|(p, r)| !(p.len() > tpl.len() && p.starts_with(tpl) && r.as_deref() == row));
+        swaps.shown.extend(swaps.building.drain());
+        if env.reduced_motion {
+            still_the_motion(&mut node);
+        }
+        out.push((node, reg));
+    }
+    Some(out)
+}
+
+/// Whether [`rebuild_styled`] can build `binding`'s element on its own,
+/// asked of every one a change reaches before any is touched.
+pub fn can_rebuild_styled(
+    sfc: &Sfc,
+    namespaces: &HashMap<String, Namespace>,
+    swaps: &Swaps,
+    env: Environment,
+    cache: &RowCache,
+    binding: &StyledBinding,
+) -> bool {
+    styled_target(sfc, namespaces, swaps, env, cache, binding).is_some()
+}
+
+/// The template element of `binding`, when it can be built alone. See
+/// [`rebuild_styled`].
+fn styled_target<'a>(
+    sfc: &'a Sfc,
+    namespaces: &HashMap<String, Namespace>,
+    swaps: &Swaps,
+    env: Environment,
+    cache: &RowCache,
+    binding: &StyledBinding,
+) -> Option<&'a Element> {
+    let ctx = binding.ctx.as_ref()?;
+    let (_, sibling_step) = cache.shape?;
+    // A `+` or `~` after this element can match by its class, so a change to
+    // that class can restyle what follows it, which a whole build answers.
+    if sibling_step || cache.env != Some(env) || !swaps.is_empty() {
+        return None;
+    }
+    let mut el = &sfc.template;
+    for &i in &ctx.tpl_path {
+        el = *element_children(el).get(i)?;
+    }
+    // The root is held inside the `Sfc`, which moves, so as in
+    // `rebuild_target` its address is not compared.
+    if !ctx.tpl_path.is_empty() && el as *const Element as usize != ctx.el {
+        return None;
+    }
+    let document = namespaces.get(DOCUMENT_NAMESPACE);
+    (plain_subtree(el, document) && !has_canvas(el)).then_some(el)
+}
+
 /// Build the children of the reconcilable `parent` again, without building
 /// the rest of the document, reusing rows from `cache` as a whole build does.
 ///
@@ -13969,6 +14189,10 @@ fn replay_row(
     for b in &f.styled {
         let mut b = b.clone();
         fix_path(&mut b.path);
+        // The same, for a node built from the row's place among its siblings.
+        if moved || re_place.is_some() {
+            b.ctx = None;
+        }
         reg.styled.push(b);
     }
     for e in &f.elements.entries {
@@ -14092,7 +14316,9 @@ fn merge_rows(
         structural_parents: merge(structural_parents, std::mem::take(&mut f.structural_parents), depth, olds, &from, |b| &mut b.tree_path, |b| &b.tree_path, |_, _| {}),
         toggles: merge(toggles, std::mem::take(&mut f.toggles), depth, olds, &from, |b| &mut b.path, |b| &b.path, |_, _| {}),
         components: merge(components, std::mem::take(&mut f.components), depth, olds, &from, |b| &mut b.path, |b| &b.path, |_, _| {}),
-        styled: merge(styled, std::mem::take(&mut f.styled), depth, olds, &from, |b| &mut b.path, |b| &b.path, |_, _| {}),
+        // A kept row's node sits among siblings that may have changed, so
+        // what it was built from goes, and a whole build answers for it.
+        styled: merge(styled, std::mem::take(&mut f.styled), depth, olds, &from, |b| &mut b.path, |b| &b.path, |b, _| b.ctx = None),
         boundaries: boundaries.into_iter().chain(std::mem::take(&mut f.boundaries)).collect(),
         structural: f.structural,
         canvases: canvases.into_iter().chain(std::mem::take(&mut f.canvases)).collect(),

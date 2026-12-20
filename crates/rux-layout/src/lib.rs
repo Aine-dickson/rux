@@ -2561,6 +2561,23 @@ pub struct Access {
     pub value: Option<String>,
     /// Checked state, for checkboxes and radios.
     pub checked: Option<bool>,
+    /// Where `label` came from, so a patch that changes the words it was
+    /// taken from can take it again. See [`NameFrom`].
+    pub name_from: NameFrom,
+}
+
+/// Where an accessible name came from: written on the element, or taken from
+/// the words it shows, which a patch can change without building the node.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NameFrom {
+    /// An authored `label=`, a `for=` label, or anything else the words
+    /// under the node do not decide.
+    #[default]
+    Given,
+    /// A text's own words, as a sentence reads them.
+    Words,
+    /// All the text under a box that is a button, a link or a scroller.
+    Subtree,
 }
 
 impl Access {

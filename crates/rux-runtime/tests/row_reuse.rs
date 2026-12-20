@@ -220,8 +220,11 @@ fn with_component(app: &str, name: &str, component: &str) -> Document {
     d.expect("loads")
 }
 
+// The `r-if` on the document's own text reads `pick` too, so every pick
+// builds the whole document: these are about what a whole build reuses. A
+// `:class` there used to do the same, and is now built on its own.
 const PICK_APP: &str = "<template><screen>\
-       <text :class=\"{ on: pick > 0 }\">picked {{ pick }}</text>\
+       <text r-if=\"pick >= 0\">picked {{ pick }}</text>\
        <item-row r-for=\"item in items\" r-key=\"item.id\" :name=\"item.name\" :on=\"item.id == pick\" />\
      </screen></template>\n\
      <script>\nuse item_row;\nlet pick = signal(1);\n\
@@ -298,7 +301,7 @@ fn a_reused_row_keeps_its_instances_state() {
 #[test]
 fn a_row_whose_instance_moved_its_own_state_is_built_again() {
     let app = "<template><screen>\
-           <text :class=\"{ on: pick > 0 }\">picked {{ pick }}</text>\
+           <text r-if=\"pick >= 0\">picked {{ pick }}</text>\
            <item-row r-for=\"item in items\" r-key=\"item.id\" :name=\"item.name\" :on=\"false\" />\
          </screen></template>\n\
          <script>\nuse item_row;\nlet pick = signal(1);\n\
