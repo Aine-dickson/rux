@@ -56,12 +56,17 @@ fn stats(v: &[f64]) -> (f64, f64) {
 }
 
 fn run(label: &str, size: &Size, action: &str, scroll: bool) {
+    // `RUX_CASE` runs only the cases whose label holds it.
+    if std::env::var("RUX_CASE").is_ok_and(|c| !label.contains(&c)) {
+        return;
+    }
     let mut doc = load(size, action);
     let mut text = rux_text::TextEngine::new();
     let mut images = rux_paint::ImageCache::new();
     let mut layout = rux_layout::LayoutState::new();
     let (w, h) = (1440.0, 900.0);
-    let frames = 120;
+    // `RUX_FRAMES` for fewer, under a profiler; at least 30.
+    let frames = std::env::var("RUX_FRAMES").ok().and_then(|f| f.parse().ok()).unwrap_or(120usize).max(30);
     let (mut script, mut lay, mut scene) = (Vec::new(), Vec::new(), Vec::new());
     let mut spent = [0u64; rux_script::profile::PHASES];
     let mut offsets: Vec<rux_layout::Offset> = Vec::new();
@@ -100,6 +105,7 @@ fn run(label: &str, size: &Size, action: &str, scroll: bool) {
             }
         }
     }
+    let (rows, comps) = (doc.row_reuse(), doc.component_reuse());
     let (sm, s9) = stats(&script);
     let (lm, l9) = stats(&lay);
     let (cm, c9) = stats(&scene);
@@ -119,6 +125,7 @@ fn run(label: &str, size: &Size, action: &str, scroll: bool) {
             .collect();
         eprintln!("{:<34} per frame, us: {}", "", line.join(", "));
     }
+    eprintln!("{:<34} last build reused rows {}/{}, instances {}/{}", "", rows.0, rows.0 + rows.1, comps.0, comps.0 + comps.1);
 }
 
 /// Every case on the editor screen. The script's own timer does the work.
