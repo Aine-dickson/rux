@@ -583,7 +583,7 @@ impl BindingRegistry {
         self.components.truncate(mark.components);
         self.styled.truncate(mark.styled);
         self.boundaries.truncate(mark.boundaries);
-        self.elements.entries.truncate(mark.elements);
+        std::sync::Arc::make_mut(&mut self.elements.entries).truncate(mark.elements);
         self.canvases.truncate(mark.canvases);
     }
 }
@@ -4552,12 +4552,17 @@ pub struct ElementMatch {
 /// `query` pays only for the push.
 #[derive(Clone, Debug, Default)]
 pub struct ElementIndex {
-    entries: Vec<ElementEntry>,
+    /// Shared, so a handler's `query` holds the index as it stood without
+    /// copying it: every handler run copied all of it, about 3 M
+    /// instructions a frame on the editor screen in
+    /// `rux-runtime/tests/frame_cost.rs`. Written through `Arc::make_mut`,
+    /// which copies only while a handler still holds it.
+    entries: std::sync::Arc<Vec<ElementEntry>>,
 }
 
 impl ElementIndex {
     fn push(&mut self, desc: ElemDesc, path: &[usize]) {
-        self.entries.push(ElementEntry { desc, path: path.to_vec() });
+        std::sync::Arc::make_mut(&mut self.entries).push(ElementEntry { desc, path: path.to_vec() });
     }
 
     /// Every node matching `selector`, in document order.
@@ -4615,7 +4620,7 @@ impl ElementIndex {
             ElemDesc { total, ..desc.clone() }
         };
         let mut out = Vec::new();
-        for entry in &self.entries {
+        for entry in self.entries.iter() {
             // The element itself first: most are not what was asked for, and
             // need no context to say so.
             if !matches_compound(last, &entry.desc, None) {
@@ -10814,10 +10819,12 @@ fn expand_component(
     let (props, prop_deps, listeners) = component_props(el, component, engine, parent_locals, caller, instances, extra_props);
     // Reconcile this component instance in place when a prop's signals change.
     // What it was expanded from is filled in below, once it is known.
-    let binding_at = (!prop_deps.is_empty()).then(|| {
+    // Recorded whatever its props read, signals or not: a hover inside it
+    // expands it again alone from what it was expanded from.
+    let binding_at = {
         reg.components.push(ComponentBinding { path: path.to_vec(), deps: prop_deps, ctx: None });
-        reg.components.len() - 1
-    });
+        Some(reg.components.len() - 1)
+    };
 
     // Whatever was written between the tags becomes this instance's slot
     // content. It stays in the caller's rules and the caller's scope: the
@@ -10864,7 +10871,14 @@ fn expand_component(
             })
         });
     }
-    entry.props = props.clone();
+    // What it was handed before, when that moved, for the runtime to wake
+    // what reads it. See `take_moved_props`.
+    if !fresh && entry.props != props {
+        let was = std::mem::replace(&mut entry.props, props.clone());
+        PROPS_MOVED.with(|m| m.borrow_mut().push((key.clone(), was)));
+    } else {
+        entry.props = props.clone();
+    }
     // Listeners and the calling instance are the caller's, so like props they
     // are re-derived on every build rather than kept.
     entry.listeners = listeners;
@@ -12880,6 +12894,12 @@ pub struct RowCache {
 }
 
 impl RowCache {
+    /// Whether the rules of the last whole build can read a sibling (`+`,
+    /// `~`), `None` before there was one.
+    pub fn sibling_rules(&self) -> Option<bool> {
+        self.shape.map(|(_, step)| step)
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -13119,6 +13139,9 @@ pub fn rebuild_components(
     env: Environment,
     cache: &RowCache,
     bindings: &[ComponentBinding],
+    // Expand each even when its props held: what the person is doing moved
+    // inside it, as a pointer that came onto one of its boxes.
+    force: bool,
 ) -> Option<Vec<Alone>> {
     let mut found = Vec::with_capacity(bindings.len());
     for binding in bindings {
@@ -13139,7 +13162,7 @@ pub fn rebuild_components(
     let mut out = Vec::with_capacity(found.len());
     for (binding, ctx, el) in found {
         let component = comps.get(&ctx.comp_tag)?;
-        out.push(rebuild_one(engine, instances, swaps, state, env, &comps, component, binding, ctx, el));
+        out.push(rebuild_one(engine, instances, swaps, state, env, &comps, component, binding, ctx, el, force));
     }
     Some(out)
 }
@@ -13157,6 +13180,7 @@ fn rebuild_one(
     binding: &ComponentBinding,
     ctx: &CompCtx,
     el: &Element,
+    force: bool,
 ) -> Alone {
     CURRENT_FILE.with(|c| *c.borrow_mut() = ctx.namespace.clone());
     if let Some(key) = &ctx.boundary {
@@ -13179,7 +13203,7 @@ fn rebuild_one(
         let (props, deps, listeners) =
             component_props(el, component, engine, &parent_locals, ctx.caller.as_deref(), instances, &Locals::new());
         let held = instances.get(&ctx.key).is_some_and(|i| i.props == props && i.listeners == listeners);
-        if held {
+        if held && !force {
             return Alone::Same { deps };
         }
         swaps.begin_part();
@@ -13415,6 +13439,7 @@ fn styled_target<'a>(
 #[allow(clippy::too_many_arguments)]
 pub fn rebuild_children(
     sfc: &Sfc,
+    components: &HashMap<String, Sfc>,
     namespaces: &HashMap<String, Namespace>,
     engine: &mut Engine,
     instances: &mut Instances,
@@ -13429,7 +13454,7 @@ pub fn rebuild_children(
     live_children: Vec<LayoutNode>,
     live_reg: BindingRegistry,
 ) -> Option<Rebuilt> {
-    let el = rebuild_target(sfc, namespaces, swaps, env, cache, parent)?;
+    let el = rebuild_target(sfc, components, namespaces, swaps, env, cache, parent)?;
     let ctx = parent.ctx.as_ref()?;
     let (keep_siblings, sibling_step) = cache.shape?;
 
@@ -13455,6 +13480,26 @@ pub fn rebuild_children(
     // parent's children to rebuild: they stay as they are.
     let (live_children, generated): (Vec<LayoutNode>, Vec<LayoutNode>) =
         live_children.into_iter().partition(|n| rux_layout::Generated::of(n).is_none());
+    // The instances shown in these rows, which this build reaches again or
+    // unmounts, as a whole build does for every instance. See `Instances`.
+    let mut shown_here: HashSet<String> = HashSet::new();
+    fn instances_in(n: &LayoutNode, out: &mut HashSet<String>) {
+        if let Some(k) = &n.instance {
+            out.insert(k.clone());
+        }
+        for c in &n.children {
+            instances_in(c, out);
+        }
+    }
+    for n in &live_children {
+        instances_in(n, &mut shown_here);
+    }
+    for k in &shown_here {
+        if let Some(i) = instances.get_mut(k) {
+            i.touched = false;
+        }
+    }
+    let with_components = !shown_here.is_empty() || element_children(el).iter().any(|c| has_component(c, namespaces));
     let mut kids: Vec<Option<LayoutNode>> = live_children.into_iter().map(Some).collect();
     let olds = kids.len();
     ORIGINS.with(|o| o.borrow_mut().clear());
@@ -13471,13 +13516,13 @@ pub fn rebuild_children(
     }
 
     let old = std::mem::take(&mut cache.rows);
+    // The instances it does not reach stay kept as they were.
+    let comps_old = if with_components { std::mem::take(&mut cache.comps) } else { HashMap::new() };
     ROWS.with(|r| {
         *r.borrow_mut() = Some(BuildRows {
             kept: HashMap::with_capacity(old.len()),
             old,
-            // A list built alone holds no component (see `plain_subtree`),
-            // and the instances it does not reach stay kept as they were.
-            comps_old: HashMap::new(),
+            comps_old,
             comps_kept: HashMap::new(),
             values: HashMap::new(),
             off: sibling_step || !state.attempted.is_empty(),
@@ -13488,7 +13533,12 @@ pub fn rebuild_children(
         })
     });
     swaps.begin_part();
-    let comps = Components::new();
+    let comps = if with_components {
+        register_component_keyframes(components);
+        make_components(sfc, components, env, &rules)
+    } else {
+        Components::new()
+    };
     let mut ancestors = ctx.ancestors.clone();
     let mut reg = BindingRegistry::default();
     // What the parent sits inside, which a whole build had open here: what is
@@ -13531,7 +13581,24 @@ pub fn rebuild_children(
         cache.rows = rows;
         cache.hits = built.hits;
         cache.misses = built.misses;
+        if with_components {
+            let mut comps = built.comps_kept;
+            comps.extend(built.comps_old);
+            cache.comps = comps;
+            cache.comp_hits = built.comp_hits;
+            cache.comp_misses = built.comp_misses;
+        }
     }
+    // What these rows showed and no longer do is gone, its state with it.
+    instances.retain(|key, instance| {
+        if !shown_here.contains(key) || instance.touched {
+            return true;
+        }
+        let mut locals = std::mem::take(&mut instance.state);
+        locals.extend(instance.props.iter().cloned());
+        UNMOUNTS.with(|u| u.borrow_mut().push(Lifecycle { key: key.clone(), tag: instance.tag.clone(), locals }));
+        false
+    });
     cache.rules = Some((print, env, rules));
     if env.reduced_motion {
         for child in &mut children {
@@ -13547,18 +13614,20 @@ pub fn rebuild_children(
 /// for all of them before it starts on one.
 pub fn can_rebuild_children(
     sfc: &Sfc,
+    components: &HashMap<String, Sfc>,
     namespaces: &HashMap<String, Namespace>,
     swaps: &Swaps,
     env: Environment,
     cache: &RowCache,
     parent: &StructuralParent,
 ) -> bool {
-    rebuild_target(sfc, namespaces, swaps, env, cache, parent).is_some()
+    rebuild_target(sfc, components, namespaces, swaps, env, cache, parent).is_some()
 }
 
 /// The template element of `parent`, when its children can be built alone.
 fn rebuild_target<'a>(
     sfc: &'a Sfc,
+    components: &HashMap<String, Sfc>,
     namespaces: &HashMap<String, Namespace>,
     swaps: &Swaps,
     env: Environment,
@@ -13581,7 +13650,40 @@ fn rebuild_target<'a>(
         return None;
     }
     let document = namespaces.get(DOCUMENT_NAMESPACE);
-    element_children(el).into_iter().all(|c| plain_subtree(c, document)).then_some(el)
+    element_children(el).into_iter().all(|c| plain_or_instances(c, components, namespaces, document)).then_some(el)
+}
+
+/// [`plain_subtree`], letting through a component tag given no slot content
+/// whose own template is plain: what a build of one list does for it is what
+/// a whole build does, expanding it from the registers [`rebuild_children`]
+/// sets up.
+fn plain_or_instances(
+    el: &Element,
+    components: &HashMap<String, Sfc>,
+    namespaces: &HashMap<String, Namespace>,
+    document: Option<&Namespace>,
+) -> bool {
+    let tag = el.tag.as_str();
+    let named = document.and_then(|n| n.get(tag).or_else(|| n.get(&tag.replace('_', "-"))));
+    if let Some(key) = named {
+        let Some(own) = components.get(key.as_str()) else { return false };
+        return element_children(el).is_empty()
+            && el.attr("r-transition").is_none()
+            && plain_subtree(&own.template, namespaces.get(key.as_str()))
+            && !has_canvas(&own.template);
+    }
+    !matches!(tag, "slot" | "router" | "route" | "router-view" | "boundary" | "fallback")
+        && el.attr("r-transition").is_none()
+        && el.attr("for").is_none()
+        && element_children(el).into_iter().all(|c| plain_or_instances(c, components, namespaces, document))
+}
+
+/// Whether a component tag is anywhere in `el`.
+fn has_component(el: &Element, namespaces: &HashMap<String, Namespace>) -> bool {
+    let document = namespaces.get(DOCUMENT_NAMESPACE);
+    let tag = el.tag.as_str();
+    document.is_some_and(|n| n.contains_key(tag) || n.contains_key(&tag.replace('_', "-")))
+        || element_children(el).into_iter().any(|c| has_component(c, namespaces))
 }
 
 /// Whether a whole build does nothing for `el` or anything under it that a
@@ -13651,8 +13753,9 @@ impl BindingRegistry {
         (reg.toggles, at[6]) = take(&mut self.toggles, |b| under(&b.path, parent), |b| after(&b.path, parent));
         (reg.components, at[7]) = take(&mut self.components, |b| under(&b.path, parent), |b| after(&b.path, parent));
         (reg.styled, at[8]) = take(&mut self.styled, |b| under(&b.path, parent), |b| after(&b.path, parent));
-        (reg.elements.entries, at[9]) =
-            take(&mut self.elements.entries, |e| under(&e.path, parent), |e| after(&e.path, parent));
+        let (taken, at9) =
+            take(std::sync::Arc::make_mut(&mut self.elements.entries), |e| under(&e.path, parent), |e| after(&e.path, parent));
+        (reg.elements.entries, at[9]) = (std::sync::Arc::new(taken), at9);
         Taken { reg, place: Place(at) }
     }
 
@@ -13687,7 +13790,7 @@ impl BindingRegistry {
         self.toggles.splice(at[6]..at[6], toggles);
         self.components.splice(at[7]..at[7], components);
         self.styled.splice(at[8]..at[8], styled);
-        self.elements.entries.splice(at[9]..at[9], elements.entries);
+        std::sync::Arc::make_mut(&mut self.elements.entries).splice(at[9]..at[9], std::sync::Arc::unwrap_or_clone(elements.entries));
         self.structural.extend(structural);
         self.boundaries.extend(boundaries);
         self.canvases.extend(canvases);
@@ -13737,8 +13840,9 @@ impl BindingRegistry {
         (reg.toggles, at[6]) = take(&mut self.toggles, |b| inside(&b.path, node), |b| after(&b.path, node));
         (reg.components, at[7]) = take(&mut self.components, |b| inside(&b.path, node), |b| after(&b.path, node));
         (reg.styled, at[8]) = take(&mut self.styled, |b| inside(&b.path, node), |b| after(&b.path, node));
-        (reg.elements.entries, at[9]) =
-            take(&mut self.elements.entries, |e| inside(&e.path, node), |e| after(&e.path, node));
+        let (taken, at9) =
+            take(std::sync::Arc::make_mut(&mut self.elements.entries), |e| inside(&e.path, node), |e| after(&e.path, node));
+        (reg.elements.entries, at[9]) = (std::sync::Arc::new(taken), at9);
         Taken { reg, place: Place(at) }
     }
 
@@ -13770,7 +13874,7 @@ impl BindingRegistry {
         self.toggles.splice(at[6]..at[6], toggles);
         self.components.splice(at[7]..at[7], components);
         self.styled.splice(at[8]..at[8], styled);
-        self.elements.entries.splice(at[9]..at[9], elements.entries);
+        std::sync::Arc::make_mut(&mut self.elements.entries).splice(at[9]..at[9], std::sync::Arc::unwrap_or_clone(elements.entries));
         self.structural.extend(structural);
         self.boundaries.extend(boundaries);
         self.canvases.extend(canvases);
@@ -13815,7 +13919,7 @@ pub fn registry_digest(reg: &BindingRegistry) -> String {
     for b in &reg.styled {
         out += &format!("styled {:?} {}\n", b.path, deps(&b.deps));
     }
-    for e in &reg.elements.entries {
+    for e in reg.elements.entries.iter() {
         out += &format!("element {:?} {:?}\n", e.path, e.desc);
     }
     out += &format!("structural {}\n", deps(&reg.structural));
@@ -13986,6 +14090,26 @@ fn replay_instances(instances: &mut Instances, kept: &[(String, Locals)]) {
         }
     });
     INSTANCE_LOG.with(|l| l.borrow_mut().extend(kept.iter().cloned()));
+}
+
+thread_local! {
+    /// Each instance whose props a build changed, with what they were, in
+    /// the order it was met. See [`take_moved_props`].
+    static PROPS_MOVED: std::cell::RefCell<Vec<(String, Locals)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The instances whose props the builds since the last call changed, each
+/// with its props from before the first of them. The runtime used to copy
+/// every instance's props before each change to find these afterwards: 1 M
+/// instructions a frame on the editor screen in
+/// `rux-runtime/tests/frame_cost.rs`, for the one or two that moved.
+pub fn take_moved_props() -> HashMap<String, Locals> {
+    let moved = PROPS_MOVED.with(|m| std::mem::take(&mut *m.borrow_mut()));
+    let mut out: HashMap<String, Locals> = HashMap::with_capacity(moved.len());
+    for (key, was) in moved {
+        out.entry(key).or_insert(was);
+    }
+    out
 }
 
 /// How far [`SHOWN_LOG`] has come, to take what a build adds after it.
@@ -14195,10 +14319,10 @@ fn replay_row(
         }
         reg.styled.push(b);
     }
-    for e in &f.elements.entries {
+    for e in f.elements.entries.iter() {
         let mut e = e.clone();
         fix_path(&mut e.path);
-        reg.elements.entries.push(e);
+        std::sync::Arc::make_mut(&mut reg.elements.entries).push(e);
     }
     node
 }
@@ -14315,7 +14439,13 @@ fn merge_rows(
         options: merge(options, std::mem::take(&mut f.options), depth, olds, &from, |b| &mut b.path, |b| &b.path, |b, o| fix(&mut b.locals, o)),
         structural_parents: merge(structural_parents, std::mem::take(&mut f.structural_parents), depth, olds, &from, |b| &mut b.tree_path, |b| &b.tree_path, |_, _| {}),
         toggles: merge(toggles, std::mem::take(&mut f.toggles), depth, olds, &from, |b| &mut b.path, |b| &b.path, |_, _| {}),
-        components: merge(components, std::mem::take(&mut f.components), depth, olds, &from, |b| &mut b.path, |b| &b.path, |_, _| {}),
+        // What an instance was expanded from holds its row's place, so a row
+        // that moved leaves it to a whole build.
+        components: merge(components, std::mem::take(&mut f.components), depth, olds, &from, |b| &mut b.path, |b| &b.path, |b, o| {
+            if o.old != o.here {
+                b.ctx = None;
+            }
+        }),
         // A kept row's node sits among siblings that may have changed, so
         // what it was built from goes, and a whole build answers for it.
         styled: merge(styled, std::mem::take(&mut f.styled), depth, olds, &from, |b| &mut b.path, |b| &b.path, |b, _| b.ctx = None),
@@ -14323,7 +14453,11 @@ fn merge_rows(
         structural: f.structural,
         canvases: canvases.into_iter().chain(std::mem::take(&mut f.canvases)).collect(),
         elements: ElementIndex {
-            entries: merge(elements.entries, std::mem::take(&mut f.elements.entries), depth, olds, &from, |e| &mut e.path, |e| &e.path, |_, _| {}),
+            entries: std::sync::Arc::new(merge(
+                std::sync::Arc::unwrap_or_clone(elements.entries),
+                std::mem::take(std::sync::Arc::make_mut(&mut f.elements.entries)),
+                depth, olds, &from, |e| &mut e.path, |e| &e.path, |_, _| {},
+            )),
         },
     }
 }
@@ -14401,7 +14535,7 @@ impl Marks {
             styled: reg.styled[self.styled..].to_vec(),
             boundaries: Vec::new(),
             structural: HashSet::new(),
-            elements: ElementIndex { entries: reg.elements.entries[self.elements..].to_vec() },
+            elements: ElementIndex { entries: std::sync::Arc::new(reg.elements.entries[self.elements..].to_vec()) },
             canvases: reg.canvases[self.canvases..].to_vec(),
         }
     }

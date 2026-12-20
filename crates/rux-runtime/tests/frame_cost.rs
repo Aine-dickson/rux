@@ -173,7 +173,11 @@ fn run(label: &str, size: &Size, action: &str, also: Also) {
             .collect();
         eprintln!("{:<34} per frame, us: {}", "", line.join(", "));
     }
-    eprintln!("{:<34} last build reused rows {}/{}, instances {}/{}", "", rows.0, rows.0 + rows.1, comps.0, comps.0 + comps.1);
+    eprintln!(
+        "{:<34} last build reused rows {}/{}, instances {}/{}; built alone: whole builds {}, styled {}, instances {}, hover {}",
+        "", rows.0, rows.0 + rows.1, comps.0, comps.0 + comps.1,
+        doc.splice_builds(), doc.styled_built_alone(), doc.components_built_alone(), doc.restyled_alone(),
+    );
 }
 
 /// Every case on the editor screen. The script's own timer does the work.
