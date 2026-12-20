@@ -183,7 +183,7 @@ fn format_stdin(options: &Options) -> i32 {
 /// `[fmt] imports = "use"` or `"import"`. None asked for, or no manifest,
 /// leaves imports as written. Only this key is read, so a project whose
 /// manifest is half-written can still be formatted.
-fn imports_for(dir: &std::path::Path) -> Result<rux_fmt::Imports, String> {
+pub(crate) fn imports_for(dir: &std::path::Path) -> Result<rux_fmt::Imports, String> {
     let Some(path) = dir.ancestors().map(|d| d.join(crate::manifest::MANIFEST)).find(|p| p.is_file()) else {
         return Ok(rux_fmt::Imports::Keep);
     };

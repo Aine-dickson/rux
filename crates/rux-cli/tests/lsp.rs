@@ -183,3 +183,33 @@ fn an_unknown_option_is_refused() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("stdio"));
 }
+
+/// Format Document gives exactly what `rux fmt` gives, so the editor and
+/// `rux fmt --check` in CI cannot disagree.
+#[test]
+fn formatting_matches_rux_fmt() {
+    let messy = "<template>\n<view>\n<text>hi</text>\n      </view>\n</template>\n\n<style>\n.a{display:flex;gap:4px}\n</style>\n";
+    let mut fmt = Command::new(RUX).args(["fmt", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    fmt.stdin.take().unwrap().write_all(messy.as_bytes()).unwrap();
+    let expected = String::from_utf8(fmt.wait_with_output().unwrap().stdout).unwrap();
+    assert_ne!(expected, messy, "the fixture should need formatting");
+
+    let mut client = Client::start();
+    client.request("initialize", json!({ "capabilities": {}, "processId": null, "rootUri": null }));
+    client.notify("initialized", json!({}));
+    let uri = uri_of(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/lsp-format-fixture.rux"));
+    client.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": uri, "languageId": "rux", "version": 1, "text": messy } }),
+    );
+    let edits = client.request(
+        "textDocument/formatting",
+        json!({ "textDocument": { "uri": uri }, "options": { "tabSize": 4, "insertSpaces": true } }),
+    );
+    let edits = edits["result"].as_array().cloned().unwrap_or_default();
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(edits[0]["newText"].as_str().unwrap(), expected);
+    client.request("shutdown", Value::Null);
+    client.notify("exit", Value::Null);
+    let _ = client.child.wait();
+}

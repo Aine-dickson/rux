@@ -318,7 +318,17 @@ impl Server {
                 // `rux fmt`'s default indent, not the editor's tab size: an
                 // editor that formats differently from `rux fmt --check` is the
                 // disagreement `rux.format.indent: auto` exists to prevent.
-                let formatted = rux_fmt::reindent(&doc.text, crate::fmt::Indent::default().as_str());
+                // And `rux fmt`'s import spelling, from the nearest `rux.toml`
+                // above the file. A manifest that will not read leaves the
+                // buffer alone, as `rux fmt` refuses to format then too.
+                let dir = path_of(&p.text_document.uri);
+                let dir = dir.parent().unwrap_or_else(|| std::path::Path::new("."));
+                let imports = match crate::fmt::imports_for(dir) {
+                    Ok(imports) => imports,
+                    Err(e) => return Err(Answer::Bad(e)),
+                };
+                let formatted =
+                    rux_fmt::reindent_with(&doc.text, crate::fmt::Indent::default().as_str(), imports);
                 if formatted == doc.text {
                     return json(serde_json::to_value(Vec::<TextEdit>::new()));
                 }
