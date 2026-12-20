@@ -1,0 +1,24 @@
+<template>
+  <view class="row" :class="{ sel: selected }" @tap="emit(&quot;pick&quot;)">
+    <view class="indent" :style="`width: ${depth * 12}px`"></view>
+    <icon class="mark" name="file" size="14px" />
+    <text class="label">{{ label }}</text>
+    <text class="badge" r-if="selected">editing</text>
+  </view>
+</template>
+
+<style>
+  * { box-sizing: border-box; }
+  .row { display: flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 4px; flex-shrink: 0; }
+  .row:hover { background: #313244; }
+  .row.sel { background: #45475a; }
+  .mark { color: #89b4fa; }
+  .label { color: #cdd6f4; font-size: 13px; }
+  .badge { color: #f9e2af; font-size: 11px; }
+</style>
+
+<script>
+  prop label: string;
+  prop depth: int;
+  prop selected: bool;
+</script>

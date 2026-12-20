@@ -188,6 +188,29 @@ fn invalid_follows_the_value() {
     assert_eq!(background(&d, "name"), Some(GREEN));
 }
 
+/// Typing into a field with no checks restyles nothing: it is valid whatever
+/// it holds, so a keystroke patches the text in place and builds nothing.
+/// Reading its value for `:valid` used to make every key build the whole
+/// document again (`tests/frame_cost.rs`). A field that can fail still
+/// follows its value, typed into the same way.
+#[test]
+fn typing_into_a_field_with_no_checks_builds_nothing() {
+    let mut d = doc(
+        r#"<input class="f" r-model="free" /><text>{{ free }}</text>
+           <input class="f" r-model="name" required />"#,
+        "let free = signal(\"\"); let name = signal(\"\");",
+    );
+    let (whole, spliced) = (d.whole_builds(), d.splice_builds());
+    d.apply_edit("free", "Ada");
+    assert!(find(&d.root, &|n| n.text.as_ref().is_some_and(|t| t.text == "Ada") && n.field().bind.is_none()).is_some());
+    assert_eq!(background(&d, "free"), Some(GREEN));
+    assert_eq!((d.whole_builds(), d.splice_builds()), (whole, spliced), "a key into a plain field builds nothing");
+    d.apply_edit("name", "Grace");
+    assert_eq!(background(&d, "name"), Some(GREEN), "a required field is restyled as it fills");
+    d.apply_edit("name", "");
+    assert_eq!(background(&d, "name"), Some(RED));
+}
+
 /// `:user-invalid` waits for the person: a field they have left, or a form
 /// whose submission they tried.
 #[test]

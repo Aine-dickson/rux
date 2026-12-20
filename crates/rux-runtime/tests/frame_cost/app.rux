@@ -1,0 +1,113 @@
+<template>
+  <screen class="app">
+    <view class="toolbar">
+      <view class="tool" r-for="t in tools" r-key="t" :class="{ on: tool == t }" @tap="tool = t">
+        <text class="tool-label">{{ t }}</text>
+      </view>
+      <text class="title">{{ title }}</text>
+    </view>
+    <view class="body">
+      <view class="side">
+        <outline-row r-for="n in nodes" r-key="n.id" :label="n.label" :depth="n.depth" :selected="n.id == selected" />
+      </view>
+      <view class="stage">
+        <view class="slide">
+          <stage-item r-for="e in items" r-key="e.id" :label="e.label" :x="e.x" :y="e.y" :selected="e.id == selected" />
+        </view>
+      </view>
+      <view class="inspector">
+        <view class="field" r-for="f in fields" r-key="f.id">
+          <text class="field-label">{{ f.label }}</text>
+          <text class="field-value">{{ f.value }}</text>
+        </view>
+        <input class="name-input" r-model="title" />
+      </view>
+    </view>
+    <view class="dock">
+      <view class="track" r-for="tr in tracks" r-key="tr.id">
+        <text class="track-label">{{ tr.label }}</text>
+        <view class="lane">
+          <view class="key" r-for="k in tr.keys" r-key="k" :style="`left: ${k * 9}px`"></view>
+        </view>
+      </view>
+      <view class="playhead" :style="`left: ${120 + time}px`"></view>
+    </view>
+  </screen>
+</template>
+
+<style>
+  * { box-sizing: border-box; }
+  .app { display: flex; flex-direction: column; background: #1e1e2e; }
+  .toolbar { display: flex; gap: 4px; padding: 6px; background: #181825; align-items: center; }
+  .tool { padding: 4px 10px; border-radius: 4px; background: #313244; }
+  .tool.on { background: #89b4fa; }
+  .tool-label { color: #cdd6f4; font-size: 12px; }
+  .title { color: #cdd6f4; font-size: 14px; margin-left: 12px; }
+  .body { display: flex; flex-grow: 1; min-height: 0; }
+  .side { width: 240px; display: flex; flex-direction: column; overflow: scroll; padding: 6px; background: #181825; }
+  .stage { flex-grow: 1; padding: 16px; overflow: hidden; }
+  .slide { position: relative; width: 960px; height: 540px; background: #11111b; border-radius: 8px; }
+  .inspector { width: 260px; display: flex; flex-direction: column; gap: 4px; padding: 8px; background: #181825; overflow: scroll; }
+  .field { display: flex; justify-content: space-between; padding: 4px 6px; background: #1e1e2e; border-radius: 4px; flex-shrink: 0; }
+  .field-label { color: #a6adc8; font-size: 12px; }
+  .field-value { color: #cdd6f4; font-size: 12px; }
+  .name-input { color: #cdd6f4; font-size: 13px; padding: 4px; background: #313244; }
+  .dock { position: relative; height: 220px; display: flex; flex-direction: column; overflow: scroll; background: #181825; flex-shrink: 0; }
+  .track { display: flex; height: 22px; flex-shrink: 0; align-items: center; }
+  .track-label { width: 120px; color: #a6adc8; font-size: 11px; padding-left: 8px; }
+  .lane { position: relative; flex-grow: 1; height: 16px; background: #1e1e2e; }
+  .key { position: absolute; top: 3px; width: 10px; height: 10px; border-radius: 5px; background: #f9e2af; }
+  .playhead { position: absolute; top: 0; width: 2px; height: 220px; background: #f38ba8; }
+</style>
+
+<script>
+  use components::outline_row;
+  use components::stage_item;
+
+  type Node = { id: int, label: string, depth: int };
+  type Item = { id: int, label: string, x: int, y: int };
+  type Field = { id: int, label: string, value: string };
+  type Track = { id: int, label: string, keys: int[] };
+
+  let tools = ["select", "text", "image", "shape", "audio", "video", "quiz", "preview"];
+  let tool = signal("select");
+  let title = signal("Lesson 4: photosynthesis");
+  let selected = signal(0);
+  let time = signal(0);
+  // Counts frames for the cases that need a number nothing on screen reads.
+  let frame = signal(0);
+  let nodes: Node[] = signal([]);
+  let items: Item[] = signal([]);
+  let fields: Field[] = signal([]);
+  let tracks: Track[] = signal([]);
+
+  mounted {
+    let ns: Node[] = [];
+    for i in 0..NODES {
+      ns.push({ id: i, label: `slide element ${i}`, depth: i % 4 });
+    }
+    nodes = ns;
+    let es: Item[] = [];
+    for i in 0..ITEMS {
+      es.push({ id: i, label: `element ${i}`, x: (i * 37) % 800, y: (i * 53) % 460 });
+    }
+    items = es;
+    let fs: Field[] = [];
+    for i in 0..30 {
+      fs.push({ id: i, label: `property ${i}`, value: `${i * 3} px` });
+    }
+    fields = fs;
+    let ts: Track[] = [];
+    for i in 0..TRACKS {
+      let ks: int[] = [];
+      for k in 0..12 {
+        ks.push(k * 7 + (i % 5));
+      }
+      ts.push({ id: i, label: `track ${i}`, keys: ks });
+    }
+    tracks = ts;
+    setInterval(16) {
+      ACTION
+    }
+  }
+</script>

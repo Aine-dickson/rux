@@ -1,0 +1,28 @@
+<template>
+  <view class="item" :class="{ sel: selected }" :style="`left: ${x}px; top: ${y}px`">
+    <text class="item-title">{{ label }}</text>
+    <text class="item-body">Drag to move, double tap to edit the text of this element.</text>
+    <view class="handles" r-if="selected">
+      <view class="handle tl"></view>
+      <view class="handle br"></view>
+    </view>
+  </view>
+</template>
+
+<style>
+  * { box-sizing: border-box; }
+  .item { position: absolute; width: 150px; padding: 8px; background: #313244; border: 1px solid #45475a; border-radius: 6px; display: flex; flex-direction: column; gap: 4px; }
+  .item.sel { border-color: #89b4fa; }
+  .item-title { color: #cdd6f4; font-size: 13px; font-weight: 700; }
+  .item-body { color: #a6adc8; font-size: 11px; }
+  .handle { position: absolute; width: 8px; height: 8px; background: #89b4fa; }
+  .tl { left: -4px; top: -4px; }
+  .br { right: -4px; bottom: -4px; }
+</style>
+
+<script>
+  prop label: string;
+  prop x: int;
+  prop y: int;
+  prop selected: bool;
+</script>
