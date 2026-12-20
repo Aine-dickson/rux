@@ -490,3 +490,21 @@ test('opting in to the editor tab size is possible, and deliberate', () => {
     ['--indent', 'tab']
   );
 });
+
+// `<` and `>` are not brackets in a `.rux` file. They were, and bracket-pair
+// colouring then paired a tag's `<` with the `>` inside `r-if="n > 0"`, which
+// left the tag's own `>` with no partner and painted it the theme's
+// "unexpected bracket" red. The same `>` is an operator, part of `=>` and part
+// of `/>`, so no pairing of them can be right. HTML's own configuration leaves
+// them out for the same reason. They stay in `surroundingPairs`, where wrapping
+// a selection in `<>` is still useful.
+test('angle brackets are not paired as brackets', () => {
+  const config = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '..', 'language-configuration.json'), 'utf8'),
+  );
+  for (const key of ['brackets', 'colorizedBracketPairs']) {
+    assert.ok(Array.isArray(config[key]), `${key} is listed`);
+    assert.ok(!config[key].some(([open]) => open === '<'), `${key} has no <`);
+  }
+  assert.ok(config.surroundingPairs.some(([open]) => open === '<'));
+});
