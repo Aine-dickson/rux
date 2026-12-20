@@ -1,5 +1,6 @@
 // Rux VS Code extension: completions, tag auto-closing, formatting and
-// diagnostics. The last two shell out to the `rux` binary.
+// diagnostics. The last two shell out to the `rux` binary, and diagnostics can
+// come from `rux lsp` instead, live, with `rux.languageServer.enable`.
 //
 // This file used to carry its own re-indenter, a port of the one in
 // `crates/rux-fmt`. Two implementations of the same rules drifted within a week:
@@ -12,7 +13,7 @@
 // trade: an editor that formats differently from the project's own tool is worse
 // than one that says it cannot find the tool.
 
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const autoclose = require('./autoclose');
@@ -27,6 +28,7 @@ const context_ = require('./context');
 const locals = require('./locals');
 const comments = require('./comments');
 const semantic = require('./semantic');
+const lsp = require('./lsp');
 const types = require('./types');
 
 // Whether `rux check` takes `--types`. Assumed until a binary refuses it.
@@ -62,7 +64,7 @@ function stale() {
     'extension.js', 'completion.js', 'hover.js', 'locals.js', 'context.js',
     'vocabulary.js', 'vocabulary.json', 'definition.js', 'symbols.js',
     'snippets.js', 'autoclose.js', 'comments.js', 'semantic.js', 'routes.js',
-    'project.js', 'types.js',
+    'project.js', 'types.js', 'lsp.js',
     'package.json',
   ]) {
     let at;
@@ -478,10 +480,72 @@ function activate(context) {
   );
 
   // ── Diagnostics ────────────────────────────────────────────────────────────
-  // `rux check` reads the file from disk, and deliberately so: it resolves
-  // `use` imports relative to the file's own directory, which a buffer piped in
-  // over stdin no longer has. So diagnostics refresh when a document is opened
-  // and when it is saved, not on every keystroke.
+  // Two sources, one at a time.
+  //
+  // With `rux.languageServer.enable`, `rux lsp` runs what `rux check` runs over
+  // the open buffers, as you type. See `lsp.js`.
+  //
+  // Without it, or when the server cannot start, `rux check` reads the file
+  // from disk, and deliberately so: it resolves `use` imports relative to the
+  // file's own directory, which a buffer piped in over stdin no longer has. So
+  // those diagnostics refresh when a document is opened and when it is saved,
+  // not on every keystroke.
+  //
+  // `rux check --types` still runs on open and save while the server is on,
+  // because hover, completion and the quick-fix read the type table it prints.
+  // Only its diagnostics are set aside then.
+  let server = null;
+
+  function serverWanted() {
+    const config = vscode.workspace.getConfiguration('rux');
+    return config.get('languageServer.enable', false) && config.get('check.enable', true);
+  }
+
+  function isRux(document) {
+    return document && document.languageId === 'rux';
+  }
+
+  function startServer() {
+    if (server || !serverWanted()) return;
+    // Identity, not a flag: after a restart, the old server's exit must not
+    // take the new one down with it.
+    const started = lsp.start({
+      spawn,
+      command: ruxPath(vscode),
+      cwd: undefined,
+      onDiagnostics(uri, found) {
+        diagnostics.set(vscode.Uri.parse(uri), found.map((d) => fromProtocol(vscode, d)));
+      },
+      onExit(code, error) {
+        // Stopped on purpose, or replaced: nothing to fall back from.
+        if (server !== started) return;
+        server = null;
+        if (error && error.code === 'ENOENT') {
+          noticeMissingBinary();
+        } else {
+          vscode.window.showWarningMessage(
+            `Rux: the language server stopped (exit ${code}). This needs a \`rux\` built ` +
+              'with `rux lsp`; diagnostics fall back to `rux check` on open and save.'
+          );
+        }
+        vscode.workspace.textDocuments.forEach(refresh);
+      },
+    });
+    server = started;
+    for (const document of vscode.workspace.textDocuments) {
+      if (isRux(document)) started.open(document.uri.toString(), document.getText());
+    }
+  }
+
+  function stopServer() {
+    if (!server) return;
+    const was = server;
+    server = null;
+    was.stop();
+  }
+
+  context.subscriptions.push({ dispose: stopServer });
+
   function refresh(document) {
     if (!document || document.languageId !== 'rux' || document.uri.scheme !== 'file') return;
     if (!vscode.workspace.getConfiguration('rux').get('check.enable', true)) {
@@ -529,6 +593,8 @@ function activate(context) {
       return;
     }
 
+    // The server owns this document's diagnostics while it runs.
+    if (server) return;
     diagnostics.set(
       document.uri,
       found
@@ -538,22 +604,69 @@ function activate(context) {
   }
 
   context.subscriptions.push(
-    vscode.workspace.onDidOpenTextDocument(refresh),
+    vscode.workspace.onDidOpenTextDocument((document) => {
+      if (server && isRux(document)) server.open(document.uri.toString(), document.getText());
+      refresh(document);
+    }),
+    vscode.workspace.onDidChangeTextDocument((event) => {
+      if (server && isRux(event.document)) {
+        server.change(event.document.uri.toString(), event.document.getText());
+      }
+    }),
     vscode.workspace.onDidSaveTextDocument((document) => {
       if (document.languageId === 'rux') routeIndex.clear();
+      if (server && isRux(document)) server.save(document.uri.toString());
       refresh(document);
     }),
     vscode.workspace.onDidCloseTextDocument((document) => {
+      if (server && isRux(document)) server.close(document.uri.toString());
       diagnostics.delete(document.uri);
       if (document.uri.scheme === 'file') types.forget(document.uri.fsPath);
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('rux')) {
+        // A changed `rux.path` means a different server, so restart it.
+        stopServer();
+        diagnostics.clear();
+        startServer();
         vscode.workspace.textDocuments.forEach(refresh);
       }
     })
   );
+  startServer();
   vscode.workspace.textDocuments.forEach(refresh);
+}
+
+/**
+ * Turn one diagnostic published by `rux lsp` into a VS Code one.
+ *
+ * The protocol counts from 0 already, and in UTF-16 code units, which is what
+ * a VS Code position is, so the numbers pass straight through.
+ */
+function fromProtocol(vscode, d) {
+  const r = d.range || { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+  const range = new vscode.Range(r.start.line, r.start.character, r.end.line, r.end.character);
+  const severity = {
+    1: vscode.DiagnosticSeverity.Error,
+    2: vscode.DiagnosticSeverity.Warning,
+    3: vscode.DiagnosticSeverity.Information,
+    4: vscode.DiagnosticSeverity.Hint,
+  }[d.severity] ?? vscode.DiagnosticSeverity.Warning;
+  const diagnostic = new vscode.Diagnostic(range, d.message, severity);
+  diagnostic.source = d.source || 'rux';
+  if (Array.isArray(d.relatedInformation) && d.relatedInformation.length) {
+    diagnostic.relatedInformation = d.relatedInformation.map((info) => {
+      const at = info.location.range;
+      return new vscode.DiagnosticRelatedInformation(
+        new vscode.Location(
+          vscode.Uri.parse(info.location.uri),
+          new vscode.Range(at.start.line, at.start.character, at.end.line, at.end.character)
+        ),
+        info.message
+      );
+    });
+  }
+  return diagnostic;
 }
 
 /**
@@ -647,4 +760,4 @@ function deactivate() {}
 // `indentArgs` is exported for the tests. What it returns is the difference
 // between the editor agreeing with `rux fmt --check` and quietly reformatting
 // every file it is asked to format, which is worth holding down.
-module.exports = { activate, deactivate, indentArgs, paramFixes };
+module.exports = { activate, deactivate, indentArgs, paramFixes, fromProtocol };

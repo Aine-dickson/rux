@@ -23,16 +23,16 @@
 
 /// One completable name, with the one-line description the editor shows beside
 /// it. `detail` is the grey text in the completion list, `doc` the popup.
-struct Entry {
-    name: &'static str,
-    detail: &'static str,
-    doc: &'static str,
+pub(crate) struct Entry {
+    pub(crate) name: &'static str,
+    pub(crate) detail: &'static str,
+    pub(crate) doc: &'static str,
 }
 
 /// The elements the runtime renders. `<slot>`, `<router>` and `<route>` render
 /// no box of their own but are still written in a template, so they belong in
 /// the list an author completes from.
-const ELEMENTS: &[Entry] = &[
+pub(crate) const ELEMENTS: &[Entry] = &[
     Entry {
         name: "screen",
         detail: "the whole display",
@@ -166,7 +166,7 @@ const ELEMENTS: &[Entry] = &[
 ];
 
 /// Attributes that mean something on any element.
-const GLOBAL_ATTRIBUTES: &[Entry] = &[
+pub(crate) const GLOBAL_ATTRIBUTES: &[Entry] = &[
     Entry { name: "@tap", detail: "run script when this element is tapped", doc: "A click and a finger are the same event. `@tap=\"count += 1\"` takes an expression, and the element becomes focusable and announces as tappable." },
     Entry { name: "@press", detail: "a finger or button went down", doc: "Runs when a press lands on this element. `event.x` / `event.y` are relative to the element, `event.pageX` / `event.pageY` to the window, and `event.width` / `event.height` are the element's own size; `event.touches` lists every finger down, and `event.button` says which button: 0 primary, 1 middle, 2 secondary. The middle and right buttons fire `@press` and `@release` too; `@tap`, `@drag`, `@swipe` and `@longpress` are the primary button's." },
     Entry { name: "@release", detail: "the press came up", doc: "Runs on release, whether or not the press stayed still enough to be a tap." },
@@ -204,7 +204,7 @@ const GLOBAL_ATTRIBUTES: &[Entry] = &[
 /// The structural directives. These are attributes, but they are the ones worth
 /// ranking first in a completion list: they are what makes a template a
 /// template rather than a picture.
-const DIRECTIVES: &[Entry] = &[
+pub(crate) const DIRECTIVES: &[Entry] = &[
     Entry { name: "r-for", detail: "repeat this element per item", doc: "`r-for=\"item in items\"`, or `r-for=\"(item, i) in items\"` for the index too. An `r-if` beside it filters the rows. Pair it with `r-key` so reconciliation can match rows across a change." },
     Entry { name: "r-key", detail: "identity for a repeated row", doc: "`r-key=\"item.id\"`. Without it a keyed change is a rebuild, and input state inside a row moves to the wrong row." },
     Entry { name: "r-if", detail: "render only when true", doc: "`r-if=\"count > 0\"`. The element and its subtree are absent, not hidden, when false." },
@@ -216,7 +216,7 @@ const DIRECTIVES: &[Entry] = &[
 ];
 
 /// Attributes that only mean something on one element.
-const ELEMENT_ATTRIBUTES: &[(&str, &[Entry])] = &[
+pub(crate) const ELEMENT_ATTRIBUTES: &[(&str, &[Entry])] = &[
     (
         "canvas",
         &[
@@ -376,7 +376,7 @@ const ELEMENT_ATTRIBUTES: &[(&str, &[Entry])] = &[
 /// The same rule as [`CSS_VALUES`]: these are prose written against code, and
 /// `attribute_values_match_their_detail_line` pins each set against the
 /// `detail` the same attribute already advertises, so the two cannot drift.
-const ATTRIBUTE_VALUES: &[(&str, &[(&str, &[Entry])])] = &[(
+pub(crate) const ATTRIBUTE_VALUES: &[(&str, &[(&str, &[Entry])])] = &[(
     "input",
     &[(
         "type",
@@ -432,7 +432,7 @@ const ATTRIBUTE_VALUES: &[(&str, &[(&str, &[Entry])])] = &[(
 
 /// The names script can call that are not ordinary rhai. Kept in step with
 /// `docs/07-script.md`, which is the reference for this tier.
-const SCRIPT_GLOBALS: &[Entry] = &[
+pub(crate) const SCRIPT_GLOBALS: &[Entry] = &[
     Entry { name: "signal", detail: "signal(value)", doc: "Declare a piece of reactive state." },
     Entry { name: "computed", detail: "computed name = expr;", doc: "Derived state, readable anywhere a signal is. A **declaration, not a call**: there is no `computed(|| …)`. Refreshing is one pass in declaration order, so a computed may read one declared above it and not below. Inside a component it runs per instance." },
     Entry { name: "prop", detail: "prop name;", doc: "In a component: something its caller passes, as `:name=\"expr\"` or `name=\"text\"` on the tag. `prop size = 16;` gives a default, so the caller may leave it off; without one the caller must pass it. A **declaration, not state**: the component reads it and cannot write it. A tag writes a two-word prop kebab or snake alike, so `:id-of` reaches `prop id_of;`. Any attribute on a component tag that is not a declared prop, a listener or a directive is an error." },
@@ -486,7 +486,7 @@ const SCRIPT_GLOBALS: &[Entry] = &[
 /// The *names* are owned by [`rux_style::honored_pseudo_classes`] and pinned
 /// against it by `pseudo_classes_match_the_runtime` below; only the prose is
 /// declared here, for the same reason the element table is.
-const PSEUDO_CLASSES: &[Entry] = &[
+pub(crate) const PSEUDO_CLASSES: &[Entry] = &[
     Entry { name: "hover", detail: "the pointer is over this box", doc: "Needs a layout region, so the shell can tell when the pointer enters and leaves it. There is no hover on a touch screen, so it can decorate and must not be the only way to reach something." },
     Entry { name: "focus", detail: "this element has the keyboard", doc: "A field, a select or a `@tap` box, reached by tapping it or by walking the focus order with Tab. The element itself only, not its ancestors. For the ring, prefer `:focus-visible`, which leaves a tapped button alone." },
     Entry { name: "focus-visible", detail: "focused, and it should show", doc: "A field whenever it has focus; anything else only when the keyboard put focus there, so a button tapped with a finger shows nothing and the same button reached with Tab does. The default ring is this rule's `outline: auto`, so `outline: none` here removes it and any other `outline` replaces it." },
@@ -529,7 +529,7 @@ const PSEUDO_CLASSES: &[Entry] = &[
 /// A property absent from this table is not one without values, it is one whose
 /// values are not a closed set: `width` takes a length, `color` a colour,
 /// `grid-template-columns` a track list.
-const CSS_VALUES: &[(&str, &[&str])] = &[
+pub(crate) const CSS_VALUES: &[(&str, &[&str])] = &[
     ("display", &["block", "flex", "grid", "inline", "none", "inline-flex", "inline-grid", "inline-block", "flow-root"]),
     // All five, and every one of them honored since v0.7. Before that, four of
     // these were silently `relative`.
@@ -630,14 +630,14 @@ const CSS_VALUES: &[(&str, &[&str])] = &[
 /// The easing keywords a `transition` may name. `cubic-bezier(a, b, c, d)` and
 /// `steps(n, <position>)` are accepted as well and are not keywords, so they
 /// are not offered as ones.
-const EASINGS: &[&str] = &["linear", "ease", "ease-in", "ease-out", "ease-in-out", "step-start", "step-end"];
+pub(crate) const EASINGS: &[&str] = &["linear", "ease", "ease-in", "ease-out", "ease-in-out", "step-start", "step-end"];
 
 /// What `query()` hands back. Properties are reads of the frame already laid
 /// out; the actions record an intent and are applied after the handler returns.
 ///
 /// Kept here with the rest of the vocabulary because an editor offering
 /// `el.innerHTML` would be offering the web, and this is not the web.
-const ELEMENT_PROPERTIES: &[Entry] = &[
+pub(crate) const ELEMENT_PROPERTIES: &[Entry] = &[
     Entry { name: "tag", detail: "the element's tag name", doc: "`\"view\"`, `\"text\"`, and so on." },
     Entry { name: "id", detail: "its `id`, or absent", doc: "**Absent rather than empty** when it has none, so `el.id ?? \"none\"` reads the way it does everywhere else." },
     Entry { name: "classes", detail: "its classes, as an array", doc: "Every class on the element, in the order written." },
@@ -655,7 +655,7 @@ const ELEMENT_PROPERTIES: &[Entry] = &[
 ];
 
 /// The actions on an element handle. Each returns nothing.
-const ELEMENT_METHODS: &[Entry] = &[
+pub(crate) const ELEMENT_METHODS: &[Entry] = &[
     Entry { name: "focus", detail: "focus()", doc: "Give this element keyboard focus. Recorded and applied **after the handler finishes**, so a handler that focuses something and then changes state does not race its own tree." },
     Entry { name: "scrollBy", detail: "scrollBy(dx, dy)", doc: "Scroll this box by `dx` and `dy` logical pixels, clamped to what it can scroll. On an element that does not scroll, the box it is in. Applied after the handler, like the rest: the way to scroll a list from `@dragmove` when the pointer nears its edge." },
     Entry { name: "scrollTo", detail: "scrollTo(x, y) / scrollTo(x, y, { smooth: true })", doc: "Scroll this box to `x` and `y` logical pixels from its start, clamped to what it can scroll. `{ smooth: true }` glides there instead of jumping. On an element that does not scroll, the box it is in. Applied after the handler, like the rest: how an arrow goes to a card by its index, `el.scrollTo(index * card.width, 0)`." },
@@ -673,7 +673,7 @@ const ELEMENT_METHODS: &[Entry] = &[
 ///
 /// Worth publishing because they return new values and leave the receiver
 /// alone, where the rhai-era methods of the same spelling mutated it.
-const VALUE_METHODS: &[Entry] = &[
+pub(crate) const VALUE_METHODS: &[Entry] = &[
     Entry { name: "map", detail: "map(x => …)", doc: "A new array, each item transformed. Returns; the receiver is untouched." },
     Entry { name: "filter", detail: "filter(x => …)", doc: "A new array of the items that passed." },
     Entry { name: "reduce", detail: "reduce((acc, x) => …, start)", doc: "Fold the array to one value." },
@@ -712,7 +712,7 @@ const VALUE_METHODS: &[Entry] = &[
 /// default, `overflow` being what makes
 /// a scroller, a `transform` becoming a containing block. Those are the places
 /// a general CSS reference is actively wrong here.
-const CSS_PROPERTY_DOCS: &[Entry] = &[
+pub(crate) const CSS_PROPERTY_DOCS: &[Entry] = &[
     Entry { name: "display", detail: "how this box lays its children out", doc: "`block` (the default), `flex`, `grid`, `inline` or `none`. **Rux defaults to `block`**, so a box does not lay its children out in a row until you say `display: flex`. Rux has no inline level for a box, so `inline-flex` is `flex`, `inline-grid` is `grid` and `inline-block` is `block`; a value with no layout here (`contents`, `table`) warns and is `block`." },
     Entry { name: "width", detail: "how wide the box is", doc: "A length or a percentage of the parent's width. A child of a flex column already fills its width, since the cross-axis default is `stretch`; `width` is for when it should not." },
     Entry { name: "height", detail: "how tall the box is", doc: "A length or a percentage. A definite height is half of what makes a scroller; the other half is `overflow`." },
@@ -978,7 +978,7 @@ const CSS_PROPERTY_DOCS: &[Entry] = &[
 /// which it does nothing at all.
 ///
 /// Pinned against the description table by `every_property_shows_how_it_is_used`.
-const CSS_PROPERTY_USAGE: &[(&str, &str)] = &[
+pub(crate) const CSS_PROPERTY_USAGE: &[(&str, &str)] = &[
     ("align-content", ".wrapped { flex-wrap: wrap; align-content: flex-start; }"),
     ("align-items", ".row { display: flex; align-items: center; }"),
     ("align-self", ".mine { align-self: flex-end; }"),

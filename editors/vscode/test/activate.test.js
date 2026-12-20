@@ -28,12 +28,14 @@ const path = require('path');
  * added to `extension.js` that needs a new API will fail here first, which is
  * the point.
  */
-function makeVscode(record) {
+function makeVscode(record, config = {}) {
   const disposable = { dispose() {} };
   const event = () => disposable;
   return {
     workspace: {
-      getConfiguration: () => ({ get: (key, fallback) => (key === 'path' ? 'rux' : fallback) }),
+      getConfiguration: () => ({
+        get: (key, fallback) => (key in config ? config[key] : key === 'path' ? 'rux' : fallback),
+      }),
       onDidOpenTextDocument: event,
       onDidSaveTextDocument: event,
       onDidCloseTextDocument: event,
@@ -54,7 +56,7 @@ function makeVscode(record) {
       onDidChangeActiveTextEditor: event,
     },
     languages: {
-      createDiagnosticCollection: () => ({ dispose() {}, set() {}, delete() {} }),
+      createDiagnosticCollection: () => ({ dispose() {}, set() {}, delete() {}, clear() {} }),
       registerCompletionItemProvider: () => (record.providers.push('completion'), disposable),
       registerHoverProvider: () => (record.providers.push('hover'), disposable),
       registerDefinitionProvider: () => (record.providers.push('definition'), disposable),
@@ -94,8 +96,20 @@ function makeVscode(record) {
     Range: class {},
     Position: class {},
     Location: class {},
-    Diagnostic: class {},
-    DiagnosticSeverity: { Error: 0, Warning: 1 },
+    Diagnostic: class {
+      constructor(range, message, severity) {
+        this.range = range;
+        this.message = message;
+        this.severity = severity;
+      }
+    },
+    DiagnosticRelatedInformation: class {
+      constructor(location, message) {
+        this.location = location;
+        this.message = message;
+      }
+    },
+    DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
     CodeActionKind: { QuickFix: 'quickfix' },
     DocumentSymbol: class {},
     SymbolKind: new Proxy({}, { get: (_t, k) => String(k) }),
@@ -117,14 +131,14 @@ function makeVscode(record) {
         return { data: this.pushed };
       }
     },
-    Uri: { file: (p) => ({ fsPath: p, scheme: 'file' }) },
+    Uri: { file: (p) => ({ fsPath: p, scheme: 'file' }), parse: (u) => ({ toString: () => u }) },
   };
 }
 
 /** Run `activate` with the stand-in in place of the real `vscode` module. */
-function activate() {
+function activate(config) {
   const record = { commands: [], providers: [], threw: null };
-  const vscode = makeVscode(record);
+  const vscode = makeVscode(record, config);
 
   const Module = require('module');
   const realResolve = Module._resolveFilename;
@@ -186,4 +200,49 @@ test('every contributed command is actually registered', () => {
   for (const id of commands) {
     assert.ok(contributed.includes(id), `${id} is registered but not contributed, so nothing can invoke it`);
   }
+});
+
+test('activate() still registers everything with the language server on', () => {
+  // A path that cannot exist, so no real server is started by a test: the
+  // start fails the way a missing binary does, and the extension falls back.
+  const result = activate({ 'languageServer.enable': true, path: '/nonexistent/rux-for-test' });
+  assert.equal(result.threw && result.threw.stack, undefined);
+  for (const name of ['completion', 'hover', 'definition', 'symbols', 'formatter', 'semantic', 'codeActions']) {
+    assert.ok(result.providers.includes(name), `the ${name} provider was never registered`);
+  }
+});
+
+test('a published diagnostic keeps its range, severity and related place', () => {
+  const vscode = makeVscode({ commands: [], providers: [] });
+  vscode.Range = class {
+    constructor(a, b, c, d) {
+      this.args = [a, b, c, d];
+    }
+  };
+  vscode.Location = class {
+    constructor(uri, range) {
+      this.uri = uri;
+      this.range = range;
+    }
+  };
+  require.cache.vscode = { id: 'vscode', filename: 'vscode', loaded: true, exports: vscode };
+  const { fromProtocol } = require('../extension');
+  const d = fromProtocol(vscode, {
+    range: { start: { line: 4, character: 6 }, end: { line: 4, character: 21 } },
+    severity: 4,
+    source: 'rux',
+    message: 'in components/stat.rux:3: something',
+    relatedInformation: [
+      {
+        location: { uri: 'file:///p/components/stat.rux', range: { start: { line: 2, character: 0 }, end: { line: 2, character: 0 } } },
+        message: 'here',
+      },
+    ],
+  });
+  delete require.cache.vscode;
+  assert.deepEqual(d.range.args, [4, 6, 4, 21]);
+  assert.equal(d.severity, vscode.DiagnosticSeverity.Hint);
+  assert.equal(d.source, 'rux');
+  assert.equal(d.relatedInformation.length, 1);
+  assert.equal(d.relatedInformation[0].location.uri.toString(), 'file:///p/components/stat.rux');
 });

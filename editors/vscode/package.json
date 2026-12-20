@@ -36,6 +36,11 @@
           "default": "rux",
           "markdownDescription": "Path to the `rux` binary, which provides formatting and diagnostics. Install it with `cargo install ruxlang`. Leave as `rux` to find it on your PATH."
         },
+        "rux.languageServer.enable": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "**Experimental.** Check `.rux` files as you type with `rux lsp`, rather than with `rux check` on open and save. Needs a `rux` built with the language server. Completions, hover, the outline and go-to-definition still come from this extension."
+        },
         "rux.check.enable": {
           "type": "boolean",
           "default": true,

@@ -66,6 +66,50 @@ pub struct Options {
 
 /// Check every requested file. Returns the process exit code.
 pub fn run(options: Options) -> i32 {
+    let Findings { found, files, components, reached, tables } = match findings(&options) {
+        Ok(it) => it,
+        Err(code) => return code,
+    };
+    if options.json && options.types {
+        print!("{}", to_json_with_types(&found, &tables));
+    } else if options.json {
+        print!("{}", to_json(&found));
+    } else {
+        for d in &found {
+            println!("{}", render(d));
+        }
+    }
+
+    let errors = found.iter().filter(|d| d.severity == Severity::Error).count();
+    let warnings = found.len() - errors;
+    if !options.json {
+        report_summary(files, components, reached, errors, warnings);
+    }
+
+    if errors > 0 || (options.deny_warnings && warnings > 0) {
+        1
+    } else {
+        0
+    }
+}
+
+/// What a check found, before anything is printed.
+pub struct Findings {
+    pub found: Vec<Diagnostic>,
+    /// How many documents were checked, components counted.
+    files: usize,
+    components: usize,
+    /// How many pages a router reached.
+    reached: usize,
+    tables: Vec<(PathBuf, rux_runtime::TypeTable)>,
+}
+
+/// Everything [`run`] decides, without the printing: which files to read and
+/// in what context, and what each one says. Split out so the language server
+/// reports exactly what `rux check` would, rather than a second opinion. The
+/// error is the exit code for a request that could not be carried out, whose
+/// reason has already gone to stderr.
+pub fn findings(options: &Options) -> Result<Findings, i32> {
     // The sink is reported as diagnostics, so the runtime must not also print
     // each warning to stderr as prose.
     rux_runtime::set_stderr_echo(false);
@@ -79,7 +123,7 @@ pub fn run(options: Options) -> i32 {
         Ok(it) => it,
         Err(err) => {
             eprintln!("rux: {err}");
-            return 2;
+            return Err(2);
         }
     };
     let mut files = collected.files;
@@ -134,7 +178,7 @@ pub fn run(options: Options) -> i32 {
 
     if files.is_empty() {
         eprintln!("rux: no .rux files found");
-        return 2;
+        return Err(2);
     }
 
     // The app's Rust, read for its signatures before any document that
@@ -213,7 +257,9 @@ pub fn run(options: Options) -> i32 {
     // `retry()` written where no `<fallback>` is: it does nothing there. Read
     // from the documents alone, so it needs no manifest.
     for file in &files {
-        let Ok(text) = std::fs::read_to_string(file) else { continue };
+        // Through the runtime's source, not the disk, so a language server's
+        // unsaved buffer is what is read here too.
+        let Ok(text) = rux_runtime::read_source(file) else { continue };
         for (line, message) in crate::permission_check::stray_retry(&text) {
             found.push(Diagnostic { file: file.clone(), line: Some(line), column: None, severity: Severity::Warning, message });
         }
@@ -223,7 +269,7 @@ pub fn run(options: Options) -> i32 {
     // app has. Only a near miss, since the app's Rust can add fields this
     // cannot see.
     {
-        let texts: Vec<String> = files.iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect();
+        let texts: Vec<String> = files.iter().filter_map(|f| rux_runtime::read_source(f).ok()).collect();
         let mut rust: Vec<String> = Vec::new();
         if let Some(first) = files.first() {
             let start = first.canonicalize().unwrap_or_else(|_| first.clone());
@@ -252,27 +298,7 @@ pub fn run(options: Options) -> i32 {
         found.retain(|d| only_about.iter().any(|p| same_file(p, &d.file)));
     }
 
-    if options.json && options.types {
-        print!("{}", to_json_with_types(&found, &tables));
-    } else if options.json {
-        print!("{}", to_json(&found));
-    } else {
-        for d in &found {
-            println!("{}", render(d));
-        }
-    }
-
-    let errors = found.iter().filter(|d| d.severity == Severity::Error).count();
-    let warnings = found.len() - errors;
-    if !options.json {
-        report_summary(files.len(), components, reached.len(), errors, warnings);
-    }
-
-    if errors > 0 || (options.deny_warnings && warnings > 0) {
-        1
-    } else {
-        0
-    }
+    Ok(Findings { found, files: files.len(), components, reached: reached.len(), tables })
 }
 
 /// Warnings for calls naming a permission, a notification channel or a

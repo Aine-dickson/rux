@@ -10,6 +10,7 @@
 //! rux check [path...]      report what is wrong with a file or a tree
 //! rux fmt [path...]        re-indent, and format the CSS inside
 //! rux vocab                print the runtime's vocabulary as JSON, for editors
+//! rux lsp                  run the language server over stdio
 //! rux doctor               check this machine for the Android toolchain
 //! ```
 //!
@@ -35,6 +36,7 @@ mod files;
 mod fmt;
 mod icon;
 mod iconset;
+mod lsp;
 mod manifest;
 mod native;
 mod new;
@@ -83,6 +85,10 @@ Usage:
                              as Rux declarations
   rux vocab                  Print what the runtime understands (elements,
                              directives, honored CSS) as JSON, for an editor
+  rux lsp                    Run the language server over stdio, for an
+                             editor: what rux check reports, as you type,
+                             with completion, hover, outline, go to
+                             definition and formatting
   rux doctor                 Check this machine for the Android toolchain:
                              what is here, where it is, and the one command
                              that installs whatever is not
@@ -181,6 +187,7 @@ fn main() -> ExitCode {
             ExitCode::from(vocab::css_reference() as u8)
         }
         Some("vocab") => ExitCode::from(vocab::emit() as u8),
+        Some("lsp") => ExitCode::from(lsp::run(&args[1..]) as u8),
         Some("native") => ExitCode::from(native::print(&args[1..]) as u8),
         Some("doctor") => ExitCode::from(android::doctor() as u8),
         Some("build") => build_command(&args[1..]),

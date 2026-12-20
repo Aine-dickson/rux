@@ -59,6 +59,16 @@ toml = "0.9"
 rux-bindgen.workspace = true
 # A release build's script compiled to Rust: docs/archive/language-build-log.md, step 9.
 rux-codegen.workspace = true
+# `rux lsp`, the language server. `lsp-server` is the synchronous transport
+# rust-analyzer uses: no async runtime, which a server answering one editor over
+# stdio has no use for. `lsp-types` is the protocol's own shapes; its serde
+# derives are already in the graph, so what it adds is itself and `url`.
+lsp-server = "0.7"
+lsp-types = "0.95"
+serde_json = "1"
+# The channel `lsp-server` hands messages over on; named only to wait on it
+# with a timeout, which is how typing is let settle before a recheck.
+crossbeam-channel = "0.5"
 
 [dev-dependencies]
 # The scaffold test walks a loaded page's tree, which is rux-layout's `Node`.

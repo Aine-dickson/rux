@@ -80,23 +80,25 @@ is **`Shift+Alt+F`**, or right-click and pick it, or set
 |---|---|
 | `rux.path` | Where the `rux` binary is. Defaults to finding it on your PATH |
 | `rux.check.enable` | Report problems from `rux check` on open and save |
+| `rux.languageServer.enable` | Experimental: check as you type with `rux lsp` instead |
 | `rux.autoClosingTags` | Write the closing tag when you finish an opening one |
 
 Tailwind class completions come from Tailwind's own extension, which needs
 three settings to read `.rux` files: [Tailwind CSS](@/tooling/tailwind.md#6-completions-in-vs-code).
 
-## Diagnostics refresh on save, not on every keystroke
+## Diagnostics refresh on save, unless the language server is on
 
 `rux check` reads the file from disk on purpose: it resolves `use` imports
 relative to the file's own directory, which a buffer piped over stdin no longer
-has.
+has. [`rux lsp`](@/tooling/lsp.md) runs the same check with the runtime reading
+the editor's open buffers instead, so problems appear as you type. Turn it on
+with `rux.languageServer.enable`.
 
 ## Not yet
 
-There is no language server, so there is no go-to-definition, no rename, and no
-hover on a component telling you its props. The extension is not yet on the
-Marketplace, which is why the install above starts with a clone.
+There is no rename, and no hover on a component telling you its props. The
+extension is not yet on the Marketplace, which is why the install above starts
+with a clone.
 
-Other editors have nothing beyond what the TextMate grammar in the repository
-gives them. It is a standard `.tmLanguage.json` and works anywhere that reads
-one.
+Other editors get the TextMate grammar in the repository, a standard
+`.tmLanguage.json`, and [`rux lsp`](@/tooling/lsp.md) for everything else.

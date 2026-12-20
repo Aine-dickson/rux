@@ -94,7 +94,9 @@ npx @vscode/vsce package          # produces rux-<version>.vsix
 code --install-extension rux-0.2.0.vsix
 ```
 
-Then open any `.rux` file. If `rux` isn't on your `PATH`, point the `rux.path` setting at it. Details are in [`editors/vscode/README.md`](editors/vscode/README.md); a language server is still to come. The same highlighting powers the ` ```rux ` code blocks on the [website](https://ruxlang.dev).
+Then open any `.rux` file. If `rux` isn't on your `PATH`, point the `rux.path` setting at it. Details are in [`editors/vscode/README.md`](editors/vscode/README.md).
+
+`rux lsp` is a language server over stdio, for any editor that speaks the protocol: diagnostics as you type, completion, hover, an outline, go to definition and formatting, all from the same code as `rux check`, `rux vocab` and `rux fmt`. In VS Code, turn on `rux.languageServer.enable` for live diagnostics; setup for other editors is in [`editors/vscode/README.md`](editors/vscode/README.md#other-editors-rux-lsp). The same highlighting powers the ` ```rux ` code blocks on the [website](https://ruxlang.dev).
 
 ## What works today
 

@@ -2301,7 +2301,9 @@ resting, so once the pointer wanders past the tap slop the long press is off.
 them: `0` the primary, `1` the middle, `2` the secondary. A finger is always
 `0`. The middle and secondary buttons fire `@press` and `@release` and nothing
 else from the table above: `@tap`, `@drag`, `@swipe` and `@longpress` are the
-primary button's, as a browser's `click` is.
+primary button's, as a browser's `click` is. `event.buttons` says which buttons
+are down now, added together as a browser does: `1` primary, `2` secondary,
+`4` middle.
 
 Two more events are finished gestures, like `@tap`, and each goes to the
 nearest element that wrote it. Writing one never takes a `@press` or a `@drag`
@@ -2344,6 +2346,22 @@ scroll as well.
 </script>
 ```
 
+**`@pointermove`** runs on every move of a mouse or pen over the element, on
+the nearest element above the pointer that wrote it, with any button down or
+none. `event` is a `TapEvent`: `x` and `y` in the element, `event.button` is
+`-1` (a move changes no button, as in a browser) and `event.buttons` says which
+are down. It is the one way to follow a middle-button pan, which `@drag` does
+not report, or to pick what is under a bare pointer, which `:hover` can style
+but never tell the app. A finger has no move without a press, so a touch screen
+uses `@drag`. The handler runs on every move: keep it short.
+
+```rux
+<view class="canvas" @pointermove="track(event)">
+<script>
+  fn track(e: TapEvent) { if e.buttons == 4 { pan(e); } else { pick(e); } }
+</script>
+```
+
 ### Pinch and rotate
 
 Two fingers on a box are one gesture: a pinch (they move apart or together), a
@@ -2375,8 +2393,15 @@ them, or its nearest ancestor.
   and tap as they did.
 - **The scroll under the box does not move** while the box has the fingers,
   so a zoomable image inside a scroller can be pinched.
-- **Not built:** a trackpad's pinch on macOS (the platform reports it as its own
-  event) and a mouse standing in for two fingers. The fingers need a touchscreen.
+- **A trackpad's pinch on macOS** runs the same three events at the pointer,
+  with `scale` and `deltaScale` and nothing in `rotation`, `deltaRotation`,
+  `deltaX` or `deltaY`. (Written, not run on a Mac.)
+- **A pinch on a Windows precision touchpad** reaches the app as a wheel turn
+  with Ctrl held, as it does a browser, so it is `@wheel` with `event.ctrl`
+  true and `event.deltaY` (negative zooms in). It cannot be told from a real
+  Ctrl and wheel.
+- **Not built:** a mouse standing in for two fingers. Two fingers on a
+  touchscreen are the only source of rotation and pan.
 
 ### Drag and drop
 
@@ -2502,7 +2527,7 @@ can name these without a `use`:
 
 | Type | Handed over by | Adds to `x`, `y`, `pageX`, `pageY`, `width`, `height`, `button`, `touches` |
 |---|---|---|
-| `TapEvent` | `@tap`, `@press`, `@release`, `@longpress`, `@contextmenu`, `@doubletap` | `button` |
+| `TapEvent` | `@tap`, `@press`, `@release`, `@longpress`, `@contextmenu`, `@doubletap`, `@pointermove` | `button`, `buttons` |
 | `WheelEvent` | `@wheel` | `deltaX`, `deltaY` |
 | `DragEvent` | `@drag` | `totalX`, `totalY`, `moveX`, `moveY`, `phase` |
 | `DropEvent` | `@dragstart`, `@dragmove`, `@dragenter`, `@dragover`, `@dragleave`, `@drop`, `@dragend` | `data`, `group`, `index`, `before`, `dropped`, `grabX`, `grabY` (see "Drag and drop") |
@@ -2639,6 +2664,85 @@ fn toggle() {
 - **`<audio>`** is the same sound as an element, with drawn controls and
   `@play`, `@pause`, `@ended`, `@timeupdate` and `@error` (see the
   elements reference).
+
+## Drawing with the GPU
+
+**`<canvas :surface="view" />` shows what the app's own Rust draws.** The app's
+`native/` crate builds a `rux::gpu::Surface` from something that is `Draw`,
+returns it from an export, and the element shows it. Rux makes a texture the
+size of the box on its own GPU device, hands the device, the queue and the
+texture to the Rust code before each frame that shows it, and composes the
+result as it composes a `<video>`'s picture. So the box clips, scrolls,
+rounds, fades and layers like any other. It is how a renderer that wants a
+`wgpu` device (3D, charts, a map) lives inside a page without copying pixels
+through the CPU.
+
+```rust
+// native/src/organ.rs
+use rux::gpu::{Draw, Frame, Next, Surface};
+
+struct Organ { turn: f32 }
+
+impl Draw for Organ {
+    fn draw(&mut self, f: &Frame) -> Next {
+        // Render into `f.view`, `f.width` by `f.height` physical pixels.
+        self.turn += 0.01;
+        Next::Again      // `Next::Wait` once nothing moves
+    }
+    fn released(&mut self, _target: u64) {}
+}
+
+#[rux::export]
+pub fn organ() -> Surface { Surface::new(Organ { turn: 0.0 }) }
+```
+
+```rux
+<script>
+use native::organ;
+let view = organ.organ();
+</script>
+<canvas :surface="view" label="A beating heart" class="organ" />
+```
+
+- **`surface`**: the `Surface` to show, bound, so a new value shows the new
+  drawing. A `<canvas>` with none, or one that is not a `Surface`, says so on
+  the console.
+- **Size.** The box is 300 by 150 until CSS says otherwise, and takes the
+  other side by those proportions when CSS gives one. The texture is the box
+  in CSS pixels times the scale factor, so it stays sharp on a dense screen,
+  and is made again when either changes. Unlike HTML's, a `<canvas>` has no
+  `width` and `height` attributes: the box is the resolution.
+- **The texture.** `Rgba8Unorm` with an `Rgba8UnormSrgb` view in `Frame::view`,
+  which is what most renderers want to draw into. Its alpha is unpremultiplied.
+  Everything it held is gone when it is made again, so clear it each frame.
+- **When a frame is drawn.** The first time, after the box changes size or
+  scale, after `Next::Again`, and after `Surface::request_frame()`, which any
+  thread may call. A box out of sight (scrolled away, in a window that is
+  hidden) is not drawn, and is drawn once more as it comes back. An idle
+  surface spends no frames.
+- **Input** is the element's own: `@press`, `@release`, `@drag`, `@wheel`,
+  `@pointermove`, `@gesturechange` and `@key` give the position in the element, the buttons
+  and modifiers, a drag that goes on past the edge and a two-finger pinch,
+  rotate and pan. The handler calls an export that takes the `Surface`
+  (`orbit(view, event.totalX)`), and the export changes what `draw` reads.
+- **One surface, several places.** The same `Surface` may be shown in two
+  elements or two windows. Each has its texture and its own `Frame::target`;
+  `released(target)` says when one is gone, so a depth buffer kept for it can
+  go too.
+- **A panic in `draw`** is caught: that surface stops drawing, the console
+  says why once, and the page carries on.
+  In a browser a panic cannot be caught and ends the page.
+- **Where it runs.** Windows, Android and the browser (WebGPU). In a browser
+  `request_frame()` from another thread cannot wake the window: call it from a
+  handler, or keep returning `Next::Again`. A `Draw` must be `Send` everywhere
+  but the browser: a page has one thread and wgpu's WebGPU handles are not
+  `Send`, so a drawing that keeps a buffer or a texture between frames is a
+  `Draw` there with no `unsafe` of the app's own.
+- **Name it** with `label` (or `aria-label`), as an `<image>` is named: a
+  screen reader meets an image with that label.
+- **2D drawing from script** (a context with `fillRect`, paths and text, as
+  HTML's canvas has) is planned for this same element; today the content
+  comes from Rust.
 
 ## Secrets
 

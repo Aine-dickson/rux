@@ -80,7 +80,8 @@ Editor support for `.rux` files:
   and save a file. Errors are failures to load and point at a line and column;
   warnings are the things the dev overlay lists (unhonored CSS, unknown
   pseudo-classes, undefined `var()`, failed expressions) and carry only a file so
-  far, so they sit on line 1.
+  far, so they sit on line 1. **Experimental:** with
+  `rux.languageServer.enable` they come from `rux lsp` instead, as you type.
 - **File icon**: `.rux` files show the Rux mark, when your active file-icon theme
   falls back to language icons (VS Code's default "Seti" does; some themes override
   it).
@@ -120,11 +121,75 @@ worse than one that asks you to install the tool.
   the eventual plan. See "Dev tooling" in `docs/06-roadmap.md`, where a language
   server is on the same track.
 
-### Diagnostics refresh on open and save, not as you type
+### Diagnostics refresh on open and save, unless the language server is on
 
 `rux check` reads the file from disk on purpose: it resolves `use` imports
 relative to the file's own directory, which a buffer piped over stdin no longer
-has. Live diagnostics are a job for the language server.
+has. Live diagnostics are a job for the language server, and there is one now.
+
+## Live diagnostics with `rux lsp` (experimental)
+
+Set `"rux.languageServer.enable": true` and the extension starts `rux lsp`, a
+language server built into the same `rux` binary, and hands it the buffer on
+every edit. The server runs exactly what `rux check` runs, with the runtime
+reading your **open buffers** in place of the files on disk, so the squiggles
+follow your typing rather than your saves.
+
+- **Every open file counts.** A component you are editing is read from its
+  buffer by the page that uses it, so a mistake shows in both before either is
+  saved.
+- **Context is `rux check`'s.** A page is checked through its app, with the
+  app's signals in scope; a component with its callers in view.
+- **An error inside an imported component** is also drawn on the `use` line
+  that brings it in, says which file and line it is in, and links there.
+- **Types still come from `rux check --types`** on open and save, because
+  hover, completion and the quick-fix read that table. Only its diagnostics are
+  set aside while the server runs.
+- **The client is plain JavaScript** (`lsp.js`), like the rest of the extension:
+  no `vscode-languageclient`, no `node_modules`, no build step.
+- **Only diagnostics come from the server in VS Code.** Completion, hover, the
+  outline and go to definition stay with this extension's own providers, which
+  are richer and tested against this editor. The server offers its own versions
+  of those to every other editor (below).
+- **If the server cannot start**, for instance because `rux` on your PATH
+  predates `rux lsp`, the extension says so once and falls back to `rux check`
+  on open and save.
+
+## Other editors: `rux lsp`
+
+`rux lsp` speaks the Language Server Protocol over stdio, so any editor that
+does can use it. It serves diagnostics as you type, completion (elements,
+imported components, directives, each element's attributes and their closed
+value sets, honored CSS properties and values, pseudo-classes, script globals
+and members), hover on all of those, an outline, go to definition on a `use`
+path and the component tag it contributes, and formatting by `rux fmt`'s own
+rules at its default indent.
+
+Neovim 0.11:
+
+```lua
+vim.filetype.add({ extension = { rux = "rux" } })
+vim.lsp.config("rux", { cmd = { "rux", "lsp" }, filetypes = { "rux" }, root_markers = { ".git" } })
+vim.lsp.enable("rux")
+```
+
+Helix (`languages.toml`):
+
+```toml
+[language-server.rux]
+command = "rux"
+args = ["lsp"]
+
+[[language]]
+name = "rux"
+scope = "source.rux"
+file-types = ["rux"]
+language-servers = ["rux"]
+```
+
+What it does not do yet: rename, find references, the types `rux check
+--types` works out (VS Code's own hover reads those), and completion of
+declared class names or signals. A file that is not open is read from disk.
 
 ## Install locally
 

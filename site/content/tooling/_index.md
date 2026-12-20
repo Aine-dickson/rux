@@ -30,6 +30,7 @@ no Node, no npm, no browser, no system GUI toolkit.
 | [`rux build`](@/tooling/build.md) | Build an executable, an APK or a web page, in `dist/` |
 | [`rux native`](@/tooling/native.md) | Print what Rux sees of the app's Rust in `native/`, in Rux syntax |
 | [`rux vocab`](@/tooling/vocab.md) | Print what the runtime understands, for editors |
+| [`rux lsp`](@/tooling/lsp.md) | A language server, for any editor |
 | [`rux doctor`](@/tooling/doctor.md) | Check this machine for the Android toolchain (not the device) |
 
 Building for Android needs four things installed once:
@@ -45,6 +46,9 @@ Bare `rux` prints the usage, the way `cargo` and `git` do.
 [VS Code](@/tooling/editor.md) has an extension: syntax coloring, completions
 drawn from the runtime's own vocabulary, tag auto-closing, formatting and
 diagnostics.
+
+Any other editor that speaks the Language Server Protocol can use
+[`rux lsp`](@/tooling/lsp.md).
 
 ## Exit codes
 

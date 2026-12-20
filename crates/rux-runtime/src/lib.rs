@@ -41,6 +41,10 @@ pub use text_probe::{install_text_shaper, TextShaper};
 mod remote_view;
 pub use remote_view::{RemoteFetch, MAX_LIVE as MAX_REMOTE_VIEWS};
 pub use source::{reset_source, set_source, FsSource, MemorySource, Source};
+/// Read a text file through whichever [`Source`] is in force, so a tool that
+/// reads beside the loader (`rux check`'s own passes, a language server's
+/// buffers) sees the same bytes the loader does.
+pub use source::read_text as read_source;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
