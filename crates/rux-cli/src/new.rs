@@ -469,7 +469,11 @@ const TASK_ROW: &str = r#"<!-- One row of the list.
      `id_of`) and reads nothing else of its caller's, so this file can be
      dropped into another app as it is. Its CSS styles this subtree only. -->
 <template>
-  <view class="row" :class='{ done: done }' :to='pathFor("task", { id: id_of })'>
+  <view
+    class="row"
+    :class='{ done: done }'
+    :to='pathFor("task", { id: id_of })'
+  >
     <view class="box">
       <path class="tick" d="M 4 9 L 7 12 L 14 4" />
     </view>

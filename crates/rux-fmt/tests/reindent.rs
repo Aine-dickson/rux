@@ -227,3 +227,27 @@ fn two_brackets_opened_on_one_line_are_one_level() {
     assert_eq!(reindent(src, UNIT), src);
     assert_eq!(indent_after("let rows = signal([", 1), 2, "Enter steps in once");
 }
+
+/// After a start tag written over several lines, a line that both ends the
+/// tag and closes it (`>Hi</text>`) closes it once. It closed it twice, and
+/// everything after it sat one level too far left.
+#[test]
+fn a_wrapped_tag_closed_on_its_last_line_closes_once() {
+    let src = "<template>\n  <view>\n    <text\n      class=\"t\"\n    >Hi</text>\n    <text>x</text>\n  </view>\n</template>\n";
+    assert_eq!(reindent(src, UNIT), src);
+}
+
+/// The whole of `rux fmt` on a template written as one line: tags broken
+/// onto lines, long opening tags wrapped one attribute to a line, and a second
+/// run changing nothing.
+#[test]
+fn one_line_of_markup_comes_out_as_a_tree_and_stays_that_way() {
+    let src = "<template>\n<view class=\"list\"><view class=\"field-reset\" r-if=\"view.blanks.length > 1\" @tap=\"studio.questionRemoveBlank(b.key)\"><text class=\"mark\">remove</text></view><text class=\"label\">Blank {{ b.key }}</text></view>\n</template>\n";
+    let once = reindent(src, UNIT);
+    assert_eq!(
+        once,
+        "<template>\n  <view class=\"list\">\n    <view\n      class=\"field-reset\"\n      r-if=\"view.blanks.length > 1\"\n      @tap=\"studio.questionRemoveBlank(b.key)\"\n    >\n      <text class=\"mark\">remove</text>\n    </view>\n    <text class=\"label\">Blank {{ b.key }}</text>\n  </view>\n</template>\n"
+    );
+    assert_eq!(reindent(&once, UNIT), once, "a second run moved something");
+    assert_eq!(skeleton(&once), skeleton(src), "content changed, not just whitespace");
+}

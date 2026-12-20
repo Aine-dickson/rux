@@ -44,9 +44,27 @@ line:
 - **An element holding only words, or nothing**, like `<button>Save</button>`
   or `<view class="gap"></view>`.
 
+An opening tag that runs past 80 columns (counting its indent, a tab as four,
+and stopping at its `>`), with more than one attribute, gets them one to a
+line, the way Vue's formatter writes them:
+
+```rux
+<view
+  class="field-reset"
+  r-if="view.blanks.length > 1"
+  @tap="studio.questionRemoveBlank(b.key)"
+>
+  <text class="field-reset-mark">remove</text>
+</view>
+```
+
+Whatever followed the tag on its line stays right after the `>`, so a
+`<text>`'s words do not move. A tag already written over several lines is
+left as its author laid it out.
+
 The result is parsed and compared with the original before it is kept. If the
 tree differs in anything but line numbers, or the file does not parse to begin
-with, no line breaks are added.
+with, nothing is broken or wrapped.
 
 That restraint is deliberate. A `@tap` handler is a script expression, and
 rearranging someone's expressions is not a formatter's business. The cost of

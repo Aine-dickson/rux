@@ -113,9 +113,9 @@ worse than one that asks you to install the tool.
 
 ### What the formatter still does not do
 
-- It breaks nested tags written on one line onto lines of their own, but
-  never wraps a long opening tag's attributes or anything inside a `<text>`.
-  See [`rux fmt`](https://ruxlang.dev/tooling/fmt/).
+- It breaks nested tags written on one line onto lines of their own, and
+  puts a long opening tag's attributes one to a line, but never touches what
+  is inside a `<text>`. See [`rux fmt`](https://ruxlang.dev/tooling/fmt/).
 - Multi-line continuations of a single statement (a wrapped attribute, text
   content on its own lines, or a multi-line array literal) are indented to
   structural depth, not hand-aligned to the opener.

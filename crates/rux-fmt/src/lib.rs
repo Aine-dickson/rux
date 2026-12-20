@@ -6,7 +6,8 @@
 //!   corrected; nothing on a line is rewritten, wrapped or reordered. The one
 //!   addition in the template is [`structure`]: nested tags written on one
 //!   line are given lines of their own, by inserting line breaks between tags
-//!   and nothing else, so the tree has a shape to indent. A `@tap`
+//!   and nothing else, so the tree has a shape to indent, and an opening tag
+//!   too long for its line has its attributes put one to a line. A `@tap`
 //!   handler is rhai, and rearranging someone's expressions is not this tool's
 //!   business. The one exception is [`spellings`]: where the language has
 //!   retired a spelling, the old one is rewritten to the new, so `#{ a: 1 }`
@@ -108,6 +109,9 @@ pub fn reindent_with(text: &str, unit: &str, imports: Imports) -> String {
         }
         None => reindent_lines(&normalised, unit),
     };
+    // Last, because how long a tag's line is depends on the indent it ended
+    // up with.
+    let formatted = structure::wrap_attributes(&formatted, unit, structure::WIDTH);
     if eol == "\r\n" {
         formatted.replace('\n', "\r\n")
     } else {
@@ -146,8 +150,14 @@ fn reindent_lines(text: &str, unit: &str) -> String {
             if counted && trimmed[..end].ends_with('/') {
                 close_levels(&mut levels, 1);
             }
+            // As for any other line: `net` already counts the closers that
+            // lead it, so they are closed once, not once as leading and again
+            // in the net. Applying the delta as it came closed them twice,
+            // and `>Hi</text>` after a wrapped `<text` sent every line after
+            // it one level too far left.
             let (delta, next_pending) = scan(&trimmed[end + 1..]);
-            apply(&mut levels, delta);
+            close_levels(&mut levels, delta.leading_close as i32);
+            apply(&mut levels, Delta { net: delta.net + delta.leading_close as i32, leading_close: 0 });
             pending = next_pending;
             continue;
         }

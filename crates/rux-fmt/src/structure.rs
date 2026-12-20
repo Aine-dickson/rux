@@ -224,6 +224,145 @@ fn insert_breaks(text: &str, points: &[usize]) -> String {
     out
 }
 
+/// The column an opening tag may reach before its attributes go one to a line.
+/// Eighty, as Prettier and so Vue's own formatting use, counting a tab as four.
+pub const WIDTH: usize = 80;
+
+/// How many columns a tab is counted as when measuring a line.
+const TAB: usize = 4;
+
+/// `text`, already re-indented, with each opening tag that runs past `width`
+/// (the tag itself, from the line's start to its `>`) written one attribute to
+/// a line:
+///
+/// ```text
+/// <view
+///   class="field-reset"
+///   r-if="view.blanks.length > 1"
+///   @tap="studio.questionRemoveBlank(b.key)"
+/// >
+///   <text class="field-reset-mark">remove</text>
+/// </view>
+/// ```
+///
+/// The attributes are one level in from the tag and the `>` is back at the
+/// tag's level, with whatever followed it on the line kept right after it, so
+/// `>Hello</text>` keeps a `<text>`'s words exactly where they were. Only the
+/// spaces between attributes change. A tag with one attribute has nothing to
+/// split, and one already written over several lines is the author's layout
+/// and is left as it is. Checked as [`break_nested`] is.
+pub fn wrap_attributes(text: &str, unit: &str, width: usize) -> String {
+    let Some((body_start, body_end)) = template_body(text) else { return text.to_string() };
+    let mut out = String::with_capacity(text.len() + 64);
+    out.push_str(&text[..body_start]);
+    let mut changed = false;
+    for line in text[body_start..body_end].split_inclusive('\n') {
+        match wrap_line(line, unit, width) {
+            Some(wrapped) => {
+                out.push_str(&wrapped);
+                changed = true;
+            }
+            None => out.push_str(line),
+        }
+    }
+    out.push_str(&text[body_end..]);
+    if !changed {
+        return text.to_string();
+    }
+    match (rux_parser::parse_sfc(text), rux_parser::parse_sfc(&out)) {
+        (Ok(before), Ok(after)) if same_element(&before.template, &after.template) => out,
+        _ => text.to_string(),
+    }
+}
+
+/// One line, wrapped, or `None` when it is not a single-line opening tag too
+/// long for `width` with more than one attribute.
+fn wrap_line(line: &str, unit: &str, width: usize) -> Option<String> {
+    let (content, newline) = match line.strip_suffix('\n') {
+        Some(c) => (c, "\n"),
+        None => (line, ""),
+    };
+    let trimmed = content.trim_start();
+    let lead = &content[..content.len() - trimmed.len()];
+    let columns = |s: &str| s.chars().map(|c| if c == '\t' { TAB } else { 1 }).sum::<usize>();
+    let (name, closing) = tag_name(trimmed)?;
+    if closing {
+        return None;
+    }
+    let end = tag_end(trimmed, 1, trimmed.len())?;
+    // The opening tag is what is measured, not the line: a `<text>` whose
+    // sentence is long has long words, not long attributes, and wrapping its
+    // attributes would do nothing for the words.
+    if columns(lead) + columns(&trimmed[..end]) <= width {
+        return None;
+    }
+    let inner = &trimmed[1 + name.len()..end - 1];
+    let (inner, self_closing) = match inner.trim_end().strip_suffix('/') {
+        Some(rest) => (rest, true),
+        None => (inner, false),
+    };
+    let attrs = split_attributes(inner)?;
+    if attrs.len() < 2 {
+        return None;
+    }
+    let mut out = format!("{lead}<{name}\n");
+    for attr in &attrs {
+        out.push_str(lead);
+        out.push_str(unit);
+        out.push_str(attr);
+        out.push('\n');
+    }
+    out.push_str(lead);
+    out.push_str(if self_closing { "/>" } else { ">" });
+    out.push_str(trimmed[end..].trim_end());
+    out.push_str(newline);
+    Some(out)
+}
+
+/// The attributes written in a tag, each as written: `name`, `name="value"`.
+/// Spaces inside a quoted value do not split it, and a stray space around an
+/// `=` does not either. `None` for an unclosed quote.
+fn split_attributes(inner: &str) -> Option<Vec<String>> {
+    let mut words: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    for c in inner.chars() {
+        match quote {
+            Some(q) => {
+                current.push(c);
+                if c == q {
+                    quote = None;
+                }
+            }
+            None if c == '"' || c == '\'' => {
+                current.push(c);
+                quote = Some(c);
+            }
+            None if c.is_whitespace() => {
+                if !current.is_empty() {
+                    words.push(std::mem::take(&mut current));
+                }
+            }
+            None => current.push(c),
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    // `a = "b"` is one attribute written with spaces.
+    let mut attrs: Vec<String> = Vec::new();
+    for word in words {
+        match attrs.last_mut() {
+            Some(last) if last.ends_with('=') || word.starts_with('=') => last.push_str(&word),
+            _ => attrs.push(word),
+        }
+    }
+    Some(attrs)
+}
+
 /// Whether two templates are the same tree, apart from where their lines are.
 fn same_element(a: &Element, b: &Element) -> bool {
     a.tag == b.tag
@@ -341,5 +480,52 @@ mod tests {
     fn the_other_sections_are_not_read() {
         let src = "<template>\n  <view>\n    <text>a</text>\n  </view>\n</template>\n<script>\n  let s = \"<view><text>x</text></view>\";\n</script>\n<style>\n  .a { color: red; }\n</style>\n";
         assert_eq!(break_nested(src), src);
+    }
+
+    const LONG: &str = r#"<view class="field-reset" r-if="view.blanks.length > 1" @tap="studio.questionRemoveBlank(b.key)">"#;
+
+    #[test]
+    fn a_long_opening_tag_puts_its_attributes_one_to_a_line() {
+        let src = format!("<template>\n  <view>\n    {LONG}\n      <text>remove</text>\n    </view>\n  </view>\n</template>\n");
+        let out = wrap_attributes(&src, "  ", WIDTH);
+        assert_eq!(
+            out,
+            "<template>\n  <view>\n    <view\n      class=\"field-reset\"\n      r-if=\"view.blanks.length > 1\"\n      @tap=\"studio.questionRemoveBlank(b.key)\"\n    >\n      <text>remove</text>\n    </view>\n  </view>\n</template>\n"
+        );
+    }
+
+    #[test]
+    fn what_follows_the_tag_stays_against_its_closing_bracket() {
+        let src = "<template>\n\t\t\t<text class=\"a-rather-long-class-name\" r-if=\"some.condition && other.condition || yet.another\">Hello {{ name }}</text>\n</template>\n";
+        let out = wrap_attributes(src, "\t", WIDTH);
+        assert!(out.contains("\n\t\t\t>Hello {{ name }}</text>\n"), "{out}");
+        let src = "<template>\n  <image src=\"a/very/long/path/to/some/picture/that/goes/on.png\" alt=\"and a description of it\" />\n</template>\n";
+        assert!(wrap_attributes(src, "  ", WIDTH).contains("\n  />\n"));
+    }
+
+    #[test]
+    fn short_tags_single_attributes_and_wrapped_tags_are_left_alone() {
+        for src in [
+            "<template>\n  <view class=\"a\" @tap=\"b()\">\n  </view>\n</template>\n".to_string(),
+            format!("<template>\n  <view class=\"{}\">\n  </view>\n</template>\n", "x".repeat(90)),
+            "<template>\n  <view class=\"a\"\n        @tap=\"b()\">\n  </view>\n</template>\n".to_string(),
+        ] {
+            assert_eq!(wrap_attributes(&src, "  ", WIDTH), src);
+        }
+    }
+
+    /// A `<text>` with a long sentence and short attributes is long words, and
+    /// wrapping its attributes would not help them.
+    #[test]
+    fn a_long_sentence_is_not_a_long_tag() {
+        let src = format!("<template>\n  <text class=\"hint\" r-if=\"empty\">{}</text>\n</template>\n", "word ".repeat(20));
+        assert_eq!(wrap_attributes(&src, "  ", WIDTH), src);
+    }
+
+    #[test]
+    fn spaces_inside_values_and_around_equals_do_not_split() {
+        let attrs = split_attributes(r#" :class="{ on: c.correct }" r-else a = "b c" "#).unwrap();
+        assert_eq!(attrs, [r#":class="{ on: c.correct }""#, "r-else", r#"a="b c""#]);
+        assert_eq!(split_attributes(r#" a="unclosed "#), None);
     }
 }
