@@ -1,6 +1,6 @@
 +++
 title = "rux lsp"
-description = "A language server over stdio: diagnostics as you type, completion, hover, an outline, go to definition and formatting, for any editor."
+description = "A language server over stdio: diagnostics as you type, completion, hover, an outline, folding, go to definition and formatting, for any editor."
 weight = 6
 +++
 
@@ -30,6 +30,8 @@ the same version as the `rux check`, `rux vocab` and `rux fmt` it is built from.
 - **An outline**: the three sections, elements with a class or id named as
   their selector would be, CSS rules with `@media` owning its own, and the
   script's declarations.
+- **Folding** by structure: each element that spans lines, each CSS rule and
+  script block, and each comment, however the file is indented.
 - **Go to definition** on a `use` path and on the component tag it brings in,
   resolved by the runtime's own rules.
 - **Formatting** by [`rux fmt`](@/tooling/fmt.md)'s rules at its default

@@ -495,6 +495,7 @@ function activate(context) {
   // because hover, completion and the quick-fix read the type table it prints.
   // Only its diagnostics are set aside then.
   let server = null;
+  let folding = null;
 
   function serverWanted() {
     const config = vscode.workspace.getConfiguration('rux');
@@ -520,6 +521,10 @@ function activate(context) {
         // Stopped on purpose, or replaced: nothing to fall back from.
         if (server !== started) return;
         server = null;
+        if (folding) {
+          folding.dispose();
+          folding = null;
+        }
         if (error && error.code === 'ENOENT') {
           noticeMissingBinary();
         } else {
@@ -532,12 +537,28 @@ function activate(context) {
       },
     });
     server = started;
+    // Folding from the server while it runs. Registered here and dropped in
+    // `stopServer`, so that without a server VS Code folds by indentation as
+    // it always did, rather than asking a provider that has nothing to say.
+    folding = vscode.languages.registerFoldingRangeProvider('rux', {
+      async provideFoldingRanges(document) {
+        const result = await started.ask('textDocument/foldingRange', {
+          textDocument: { uri: document.uri.toString() },
+        });
+        if (!Array.isArray(result)) return undefined;
+        return result.map((r) => new vscode.FoldingRange(r.startLine, r.endLine, foldingKind(vscode, r.kind)));
+      },
+    });
     for (const document of vscode.workspace.textDocuments) {
       if (isRux(document)) started.open(document.uri.toString(), document.getText());
     }
   }
 
   function stopServer() {
+    if (folding) {
+      folding.dispose();
+      folding = null;
+    }
     if (!server) return;
     const was = server;
     server = null;
@@ -635,6 +656,12 @@ function activate(context) {
   );
   startServer();
   vscode.workspace.textDocuments.forEach(refresh);
+}
+
+/** The protocol's folding kind, as VS Code names it. */
+function foldingKind(vscode, kind) {
+  if (!vscode.FoldingRangeKind) return undefined;
+  return { comment: vscode.FoldingRangeKind.Comment, region: vscode.FoldingRangeKind.Region, imports: vscode.FoldingRangeKind.Imports }[kind];
 }
 
 /**

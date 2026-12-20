@@ -3,7 +3,10 @@
 //! Two different jobs, deliberately:
 //!
 //! - **`<template>` and `<script>` are only re-indented.** Leading whitespace is
-//!   corrected; nothing on a line is rewritten, wrapped or reordered. A `@tap`
+//!   corrected; nothing on a line is rewritten, wrapped or reordered. The one
+//!   addition in the template is [`structure`]: nested tags written on one
+//!   line are given lines of their own, by inserting line breaks between tags
+//!   and nothing else, so the tree has a shape to indent. A `@tap`
 //!   handler is rhai, and rearranging someone's expressions is not this tool's
 //!   business. The one exception is [`spellings`]: where the language has
 //!   retired a spelling, the old one is rewritten to the new, so `#{ a: 1 }`
@@ -31,6 +34,7 @@
 pub mod css;
 mod imports;
 pub mod spellings;
+pub mod structure;
 
 pub use imports::Imports;
 
@@ -92,6 +96,9 @@ pub fn reindent(text: &str, unit: &str) -> String {
 pub fn reindent_with(text: &str, unit: &str, imports: Imports) -> String {
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let normalised = spellings::rewrite_with(&text.replace("\r\n", "\n"), imports);
+    // Before the indent is worked out, so the lines it makes are indented
+    // like any others.
+    let normalised = structure::break_nested(&normalised);
     let formatted = match style_span(&normalised) {
         Some((open_end, close_start)) => {
             let head = reindent_lines(&normalised[..open_end], unit);

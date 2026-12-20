@@ -113,6 +113,9 @@ worse than one that asks you to install the tool.
 
 ### What the formatter still does not do
 
+- It breaks nested tags written on one line onto lines of their own, but
+  never wraps a long opening tag's attributes or anything inside a `<text>`.
+  See [`rux fmt`](https://ruxlang.dev/tooling/fmt/).
 - Multi-line continuations of a single statement (a wrapped attribute, text
   content on its own lines, or a multi-line array literal) are indented to
   structural depth, not hand-aligned to the opener.
@@ -142,6 +145,9 @@ follow your typing rather than your saves.
   app's signals in scope; a component with its callers in view.
 - **An error inside an imported component** is also drawn on the `use` line
   that brings it in, says which file and line it is in, and links there.
+- **Folding follows the structure.** While the server runs, each element that
+  spans lines, each CSS rule and script block, and each comment folds, however
+  the file happens to be indented. Without it, VS Code folds by indentation.
 - **Types still come from `rux check --types`** on open and save, because
   hover, completion and the quick-fix read that table. Only its diagnostics are
   set aside while the server runs.
@@ -161,9 +167,9 @@ follow your typing rather than your saves.
 does can use it. It serves diagnostics as you type, completion (elements,
 imported components, directives, each element's attributes and their closed
 value sets, honored CSS properties and values, pseudo-classes, script globals
-and members), hover on all of those, an outline, go to definition on a `use`
-path and the component tag it contributes, and formatting by `rux fmt`'s own
-rules at its default indent.
+and members), hover on all of those, an outline, folding by structure, go to definition on a
+`use` path and the component tag it contributes, and formatting by `rux fmt`'s
+own rules at its default indent.
 
 Neovim 0.11:
 

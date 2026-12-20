@@ -11,8 +11,9 @@
 // Completion, hover, the outline and go-to-definition stay with the
 // extension's own providers in VS Code, which are older, richer and tested
 // against this editor. The server offers them too, for every other editor
-// (Neovim, Helix, Zed); VS Code takes the one thing it could not do before,
-// which is checking the buffer as you type rather than the file when you save.
+// (Neovim, Helix, Zed); VS Code takes the two things it could not do before:
+// checking the buffer as you type rather than the file when you save, and
+// folding by the file's structure rather than its indentation.
 
 /**
  * Split a byte stream into protocol messages.
@@ -187,6 +188,14 @@ function start({ spawn, command, cwd, onDiagnostics, onExit, log }) {
     close(uri) {
       versions.delete(uri);
       ready.then((ok) => ok && notify('textDocument/didClose', { textDocument: { uri } }));
+    },
+    /**
+     * Send a request about an open document and resolve with its result, or
+     * with `null` if the server cannot answer. Used for folding, which VS Code
+     * asks for itself and which the server works out from the structure.
+     */
+    ask(method, params) {
+      return ready.then((ok) => (ok ? request(method, params) : null)).catch(() => null);
     },
     /** Ask the server to shut down, and kill it if it does not. */
     stop() {

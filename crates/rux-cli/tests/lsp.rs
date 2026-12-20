@@ -164,6 +164,10 @@ fn a_session_from_initialize_to_exit() {
         symbols["result"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"template") && names.contains(&"style"), "{names:?}");
 
+    let folds = client.request("textDocument/foldingRange", json!({ "textDocument": { "uri": uri } }));
+    let folds = folds["result"].as_array().cloned().unwrap_or_default();
+    assert!(folds.len() >= 3, "at least the three sections fold: {folds:?}");
+
     let unknown = client.request("textDocument/rename", json!({}));
     assert_eq!(unknown["error"]["code"], json!(-32601), "{unknown}");
 

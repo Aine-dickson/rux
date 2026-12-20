@@ -62,6 +62,7 @@ function makeVscode(record, config = {}) {
       registerDefinitionProvider: () => (record.providers.push('definition'), disposable),
       registerDocumentSymbolProvider: () => (record.providers.push('symbols'), disposable),
       registerDocumentFormattingEditProvider: () => (record.providers.push('formatter'), disposable),
+      registerFoldingRangeProvider: () => (record.providers.push('folding'), disposable),
       registerDocumentSemanticTokensProvider: () => (record.providers.push('semantic'), disposable),
       registerCodeActionsProvider: () => (record.providers.push('codeActions'), disposable),
       // Re-declared as the cursor moves between sections, so that Ctrl+/ writes

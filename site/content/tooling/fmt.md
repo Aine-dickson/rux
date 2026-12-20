@@ -1,6 +1,6 @@
 +++
 title = "rux fmt"
-description = "Re-indent templates and scripts, format the CSS, and rewrite nothing else."
+description = "Re-indent templates and scripts, give one-line nested tags lines of their own, format the CSS, and rewrite nothing else."
 weight = 4
 +++
 
@@ -17,6 +17,37 @@ rux fmt -                      # read stdin, write stdout, which is what an edit
 
 `<template>` and `<script>` are **only re-indented**. Nothing on a line is
 rewritten, wrapped or reordered.
+
+The one thing added in the template is **line breaks between tags**. Nested
+tags written on one line get lines of their own, so the tree has a shape to
+indent:
+
+```rux
+<view class="row"><text>Total</text><text>{{ total }}</text></view>
+```
+
+becomes
+
+```rux
+<view class="row">
+  <text>Total</text>
+  <text>{{ total }}</text>
+</view>
+```
+
+Only a line break is ever inserted, and only between tags: attributes,
+expressions and words stay exactly as typed. Three things are left on their
+line:
+
+- **A `<text>` and everything in it**, because inside one the space between
+  tags is part of the sentence.
+- **An element holding only words**, like `<button>Save</button>`.
+- **A wrapper around a single leaf**, like `<view class="btn"><text>+</text></view>`,
+  which is how a button is usually written and reads as one thing.
+
+The result is parsed and compared with the original before it is kept. If the
+tree differs in anything but line numbers, or the file does not parse to begin
+with, no line breaks are added.
 
 That restraint is deliberate. A `@tap` handler is a script expression, and
 rearranging someone's expressions is not a formatter's business. The cost of

@@ -136,6 +136,9 @@ test('against the real server: an unsaved edit is checked', { skip: !built && 'n
   client.open(uri, text);
   assert.deepEqual(await waiting, []);
 
+  const folds = await client.ask('textDocument/foldingRange', { textDocument: { uri } });
+  assert.ok(Array.isArray(folds) && folds.length >= 1, JSON.stringify(folds));
+
   waiting = next();
   client.change(uri, text.replace('</template>', '<view>\n</template>'));
   const found = await waiting;

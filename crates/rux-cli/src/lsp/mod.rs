@@ -13,6 +13,8 @@
 //!   honored CSS properties and their values, pseudo-classes, script globals.
 //! - **Document symbols**, the same outline the VS Code extension draws.
 //! - **Go to definition** on a `use` path and on the component tag it brings in.
+//! - **Folding** from the structure rather than the indentation: each element
+//!   that spans lines, each CSS rule and script block, and each comment.
 //! - **Formatting**, by `rux fmt`'s own re-indenter at its own default indent,
 //!   so the editor and `rux fmt --check` agree.
 //!
@@ -23,6 +25,7 @@
 mod context;
 mod diagnostics;
 mod features;
+mod folding;
 mod symbols;
 mod text;
 
@@ -37,7 +40,8 @@ use lsp_types::notification::{
     Notification as _, PublishDiagnostics,
 };
 use lsp_types::request::{
-    Completion, DocumentSymbolRequest, Formatting, GotoDefinition, HoverRequest, Request as _,
+    Completion, DocumentSymbolRequest, FoldingRangeRequest, Formatting, GotoDefinition, HoverRequest,
+    Request as _,
 };
 use lsp_types::{
     CompletionOptions, CompletionResponse, CompletionTextEdit, DocumentSymbolResponse,
@@ -143,6 +147,7 @@ fn capabilities() -> ServerCapabilities {
         document_symbol_provider: Some(OneOf::Left(true)),
         definition_provider: Some(OneOf::Left(true)),
         document_formatting_provider: Some(OneOf::Left(true)),
+        folding_range_provider: Some(lsp_types::FoldingRangeProviderCapability::Simple(true)),
         ..ServerCapabilities::default()
     }
 }
@@ -309,6 +314,13 @@ impl Server {
                     symbols::definition(text, offset, &path_of(&uri))
                 });
                 json(serde_json::to_value(found.map(GotoDefinitionResponse::Scalar)))
+            }
+            FoldingRangeRequest::METHOD => {
+                let (_, p) = params::<FoldingRangeRequest>(req)?;
+                let Some(doc) = self.docs.get(&p.text_document.uri) else {
+                    return Ok(serde_json::Value::Null);
+                };
+                json(serde_json::to_value(folding::ranges(&doc.text)))
             }
             Formatting::METHOD => {
                 let (_, p) = params::<Formatting>(req)?;
