@@ -313,3 +313,52 @@ fn a_row_whose_instance_moved_its_own_state_is_built_again() {
     assert_eq!(all_text(&d), ["picked 3", "a 1", "b 0"], "the tapped row shows its own count");
     assert_eq!(d.row_reuse(), (1, 1), "the untouched row is reused, the tapped one built");
 }
+
+const ALONE_APP: &str = "<template><screen>\
+       <text>picked {{ pick }}</text>\
+       <item-row r-for=\"item in items\" r-key=\"item.id\" :name=\"item.name\" :on=\"item.id == pick\" />\
+     </screen></template>\n\
+     <script>\nuse item_row;\nlet pick = signal(1);\n\
+     let items = signal([#{ id: 1, name: \"a\" }, #{ id: 2, name: \"b\" }, #{ id: 3, name: \"c\" }]);\n</script>";
+
+/// A change that reaches only instances' props looks at each instance on its
+/// own: the ones whose props held are left as they are, the ones whose props
+/// moved are expanded again alone, and the document is not built. Debug
+/// builds build it anyway, to check, and panic on any difference.
+#[test]
+fn a_pick_expands_only_the_instances_it_changes() {
+    let mut d = with_component(ALONE_APP, "item-row", PICK_ROW);
+    let (whole, spliced) = (d.whole_builds(), d.splice_builds());
+    assert!(d.apply_handler("pick = 2;"));
+    assert_eq!(all_text(&d), ["picked 2", "a 0", "b 0", "picked", "c 0"]);
+    assert!(d.apply_handler("pick = 3;"));
+    assert_eq!(all_text(&d), ["picked 3", "a 0", "b 0", "c 0", "picked"]);
+    assert_eq!((d.whole_builds(), d.splice_builds()), (whole, spliced), "no whole build");
+    assert_eq!(d.components_built_alone(), 2);
+}
+
+/// An instance expanded again alone keeps its own state.
+#[test]
+fn an_instance_expanded_alone_keeps_its_state() {
+    let mut d = with_component(ALONE_APP, "item-row", PICK_ROW);
+    let first = find(&d.root, &|n| n.on_tap.is_some() && n.instance.is_some()).expect("a row");
+    let (body, instance) = (first.on_tap.clone().unwrap(), first.instance.clone());
+    d.apply_handler_in(&body, instance.as_deref());
+    d.apply_handler_in(&body, instance.as_deref());
+    assert!(d.apply_handler("pick = 2;"));
+    assert_eq!(all_text(&d), ["picked 2", "a 2", "b 0", "picked", "c 0"]);
+    d.apply_handler_in(&body, instance.as_deref());
+    assert!(d.apply_handler("pick = 1;"));
+    assert_eq!(all_text(&d), ["picked 1", "a 3", "picked", "b 0", "c 0"]);
+}
+
+/// A pick that changes no instance's props leaves every one as it is.
+#[test]
+fn a_change_no_instance_shows_changes_nothing() {
+    let mut d = with_component(ALONE_APP, "item-row", PICK_ROW);
+    assert!(d.apply_handler("pick = 7;"));
+    let before = format!("{:?}", d.root);
+    assert!(d.apply_handler("pick = 8;"));
+    assert_eq!(format!("{:?}", d.root).replace("picked 8", "picked 7"), before);
+    assert_eq!(all_text(&d), ["picked 8", "a 0", "b 0", "c 0"]);
+}

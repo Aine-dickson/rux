@@ -362,6 +362,50 @@ pub struct ComponentBinding {
     pub path: Vec<usize>,
     /// Signals its props read.
     pub deps: HashSet<String>,
+    /// What the instance was expanded from, when it may be expanded again on
+    /// its own. See [`rebuild_components`].
+    pub ctx: Option<Rc<CompCtx>>,
+}
+
+/// Everything a component tag is expanded from besides the template and the
+/// state: where the tag is written, the caller's scope, the ancestors and
+/// what they hand down. Kept so a reconcile can expand one instance whose
+/// props moved without building the whole document. See [`rebuild_components`].
+pub struct CompCtx {
+    /// The component whose template the tag is written in, `None` for the
+    /// document's own, and the tag's place in it, by element children.
+    owner: Option<String>,
+    rel: Vec<usize>,
+    /// The tag, to be sure the place still finds it.
+    tag: String,
+    /// The component the tag names, by the key it is registered under.
+    comp_tag: String,
+    tpl_path: Vec<usize>,
+    parent_locals: Locals,
+    ancestors: Vec<AncNode>,
+    inherited: Inherited,
+    /// The instance the tag is written in, and the row it is in.
+    caller: Option<String>,
+    row: Option<String>,
+    /// The instance itself.
+    key: String,
+    /// The `<boundary>` around it, and the caller's file and namespace.
+    boundary: Option<String>,
+    namespace: String,
+    file: Option<std::path::PathBuf>,
+}
+
+impl CompCtx {
+    /// The instance's key.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+}
+
+impl std::fmt::Debug for CompCtx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CompCtx")
+    }
 }
 
 /// A node with a dynamic `:class` / `:style` that reads signals: a change
@@ -3416,6 +3460,43 @@ pub fn build_styled_tree_tracked(
     )
 }
 
+/// The components a build expands, each with the document's rules ahead of
+/// its own unless either side is `scoped`. See [`build_styled_tree_stateful`].
+fn make_components(sfc: &Sfc, components: &HashMap<String, Sfc>, env: Environment, rules: &[Rule]) -> Components {
+    let cascading: &[Rule] = if sfc.style_scoped { &[] } else { rules };
+    components
+        .iter()
+        .map(|(tag, c)| {
+            let own = parsed_once(true, c, env, || parse_component_rules(c, env));
+            let merged = if c.style_scoped {
+                own
+            } else {
+                cascading.iter().cloned().chain(own).collect()
+            };
+            (
+                tag.clone(),
+                Component {
+                    file: c.file.clone(),
+                    template: c.template.clone(),
+                    rules: merged,
+                    script: component_statements(&c.script),
+                    props: c.props.clone(),
+                    prop_types: c
+                        .props
+                        .iter()
+                        .map(|p| p.ty.as_deref().and_then(|t| rux_script::types::parse_type(t).ok()))
+                        .collect(),
+                    types: c
+                        .types
+                        .iter()
+                        .filter_map(|(n, t)| Some((n.clone(), rux_script::types::parse_decl(t).ok()?)))
+                        .collect(),
+                },
+            )
+        })
+        .collect()
+}
+
 /// Like [`build_styled_tree_tracked`], but matches pseudo-class selectors against
 /// the shell's current [`InteractionState`], what is hovered, pressed, focused,
 /// and `@media` queries against the current [`Environment`]. The runtime passes its
@@ -3474,38 +3555,7 @@ pub fn build_styled_tree_stateful(
     //
     // Document rules come first so a component's own rules win a tie, which is
     // CSS's own order: same specificity, later wins.
-    let cascading: &[Rule] = if sfc.style_scoped { &[] } else { &rules };
-    let comps: Components = components
-        .iter()
-        .map(|(tag, c)| {
-            let own = parsed_once(true, c, env, || parse_component_rules(c, env));
-            let merged = if c.style_scoped {
-                own
-            } else {
-                cascading.iter().cloned().chain(own).collect()
-            };
-            (
-                tag.clone(),
-                Component {
-                    file: c.file.clone(),
-                    template: c.template.clone(),
-                    rules: merged,
-                    script: component_statements(&c.script),
-                    props: c.props.clone(),
-                    prop_types: c
-                        .props
-                        .iter()
-                        .map(|p| p.ty.as_deref().and_then(|t| rux_script::types::parse_type(t).ok()))
-                        .collect(),
-                    types: c
-                        .types
-                        .iter()
-                        .filter_map(|(n, t)| Some((n.clone(), rux_script::types::parse_decl(t).ok()?)))
-                        .collect(),
-                },
-            )
-        })
-        .collect();
+    let comps = make_components(sfc, components, env, &rules);
     KEEP_SIBLINGS.with(|k| {
         k.set(
             rules.iter().any(Rule::reads_ancestor_siblings)
@@ -10457,61 +10507,21 @@ fn build_node_inner(
     node
 }
 
-/// Expand a `<custom-element :prop="expr" …>` into its component's tree. Props
-/// (attributes prefixed `:`) are evaluated in the caller's scope and become the
-/// only locals visible inside the component (component instances are isolated).
+/// What a component tag hands its instance: the props, evaluated in the
+/// caller's scope and held to what the component declares, the signals they
+/// read, and the listeners written on the tag. Asked by every expansion, and
+/// by a reconcile that only wants to know whether they moved
+/// ([`rebuild_components`]).
 #[allow(clippy::too_many_arguments)]
-fn expand_component(
+fn component_props(
     el: &Element,
     component: &Component,
-    comps: &Components,
-    // The chain above the component tag.
-    //
-    // Handed in rather than started empty, because a document's rules style the
-    // components it uses and half a cascade is worse than none: `.page` reached
-    // a component's root and `.stage.slow .page` silently did not, so a rule
-    // that looked like it applied simply never fired. Found by turning on the
-    // router example's slow motion and watching a navigation run at full speed.
-    caller_ancestors: &[AncNode],
-    inherited: &Inherited,
     engine: &mut Engine,
     parent_locals: &Locals,
-    path: &[usize],
-    tpl_path: &[usize],
-    reg: &mut BindingRegistry,
-    state: &InteractionState,
-    // The caller's stylesheet, for whatever it wrote between the tags.
-    caller_rules: &[Rule],
-    instances: &mut Instances,
-    swaps: &mut Swaps,
-    // The instance the *caller* is in, which is where a listener body belongs.
     caller: Option<&str>,
-    row: Option<&str>,
-    // Props resolved by the caller rather than written as attributes: the route
-    // parameters a `<router>` captured. Empty for an ordinary component tag.
+    instances: &Instances,
     extra_props: &Locals,
-    // The path this was expanded under, when a `<router>` chose it. Recorded so
-    // leaving the route can drop the instance's state.
-    route: Option<&str>,
-    // The rest of the matched route chain, when this *is* a route's view. An
-    // ordinary component tag gets `None` and its `<router-view />`, if it wrote
-    // one, says so.
-    outlet: Option<Outlet>,
-    // What the component is *called*, which is not always `el.tag`.
-    //
-    // For a route's view the element standing in for the component tag is the
-    // `<route>` itself, so recording `el.tag` filed every route view under the
-    // tag `route`. Everything an instance looks up afterwards is keyed by this:
-    // its `mounted` / `unmounted` bodies, its `computed`s and its `effect`s. So
-    // a route view silently had none of them, which is the kind of failure this
-    // project keeps closing off.
-    comp_tag: &str,
-    // Which side of a swap this expansion is on. For an ordinary component tag
-    // it is whatever the *caller's* element carries; for a route's view there is
-    // no caller element and the view itself is the thing swapping, so the
-    // pseudo-classes land on the component's own root either way.
-    swap: Option<SwapSide>,
-) -> LayoutNode {
+) -> (Locals, HashSet<String>, Vec<(String, String)>) {
     let mut props: Locals = Vec::new();
     let mut prop_deps: HashSet<String> = HashSet::new();
     let mut listeners: Vec<(String, String)> = Vec::new();
@@ -10642,13 +10652,71 @@ fn expand_component(
     // what the path actually says, and a `:prop` of the same name is more likely
     // a leftover than an override.
     props.extend(from_route);
+    (props, prop_deps, listeners)
+}
+
+/// Expand a `<custom-element :prop="expr" …>` into its component's tree. Props
+/// (attributes prefixed `:`) are evaluated in the caller's scope and become the
+/// only locals visible inside the component (component instances are isolated).
+#[allow(clippy::too_many_arguments)]
+fn expand_component(
+    el: &Element,
+    component: &Component,
+    comps: &Components,
+    // The chain above the component tag.
+    //
+    // Handed in rather than started empty, because a document's rules style the
+    // components it uses and half a cascade is worse than none: `.page` reached
+    // a component's root and `.stage.slow .page` silently did not, so a rule
+    // that looked like it applied simply never fired. Found by turning on the
+    // router example's slow motion and watching a navigation run at full speed.
+    caller_ancestors: &[AncNode],
+    inherited: &Inherited,
+    engine: &mut Engine,
+    parent_locals: &Locals,
+    path: &[usize],
+    tpl_path: &[usize],
+    reg: &mut BindingRegistry,
+    state: &InteractionState,
+    // The caller's stylesheet, for whatever it wrote between the tags.
+    caller_rules: &[Rule],
+    instances: &mut Instances,
+    swaps: &mut Swaps,
+    // The instance the *caller* is in, which is where a listener body belongs.
+    caller: Option<&str>,
+    row: Option<&str>,
+    // Props resolved by the caller rather than written as attributes: the route
+    // parameters a `<router>` captured. Empty for an ordinary component tag.
+    extra_props: &Locals,
+    // The path this was expanded under, when a `<router>` chose it. Recorded so
+    // leaving the route can drop the instance's state.
+    route: Option<&str>,
+    // The rest of the matched route chain, when this *is* a route's view. An
+    // ordinary component tag gets `None` and its `<router-view />`, if it wrote
+    // one, says so.
+    outlet: Option<Outlet>,
+    // What the component is *called*, which is not always `el.tag`.
+    //
+    // For a route's view the element standing in for the component tag is the
+    // `<route>` itself, so recording `el.tag` filed every route view under the
+    // tag `route`. Everything an instance looks up afterwards is keyed by this:
+    // its `mounted` / `unmounted` bodies, its `computed`s and its `effect`s. So
+    // a route view silently had none of them, which is the kind of failure this
+    // project keeps closing off.
+    comp_tag: &str,
+    // Which side of a swap this expansion is on. For an ordinary component tag
+    // it is whatever the *caller's* element carries; for a route's view there is
+    // no caller element and the view itself is the thing swapping, so the
+    // pseudo-classes land on the component's own root either way.
+    swap: Option<SwapSide>,
+) -> LayoutNode {
+    let (props, prop_deps, listeners) = component_props(el, component, engine, parent_locals, caller, instances, extra_props);
     // Reconcile this component instance in place when a prop's signals change.
-    if !prop_deps.is_empty() {
-        reg.components.push(ComponentBinding {
-            path: path.to_vec(),
-            deps: prop_deps,
-        });
-    }
+    // What it was expanded from is filled in below, once it is known.
+    let binding_at = (!prop_deps.is_empty()).then(|| {
+        reg.components.push(ComponentBinding { path: path.to_vec(), deps: prop_deps, ctx: None });
+        reg.components.len() - 1
+    });
 
     // Whatever was written between the tags becomes this instance's slot
     // content. It stays in the caller's rules and the caller's scope: the
@@ -10746,6 +10814,36 @@ fn expand_component(
     } else {
         UNREPLAYABLE.with(|u| u.set(u.get() + 1));
     }
+    // Where the tag is written and the scope it was read in, so this instance
+    // can be expanded again on its own when only its props move. Not for one
+    // given slot content, a route or a swap, and not for a tag inside slot
+    // content, whose place is the caller's.
+    if let Some(at) = binding_at {
+        let place = TPL_OWNER.with(|o| match o.borrow().last() {
+            None => Some((None, tpl_path.to_vec())),
+            Some(Some((owner, base))) => tpl_path.get(*base..).map(|rel| (Some(owner.clone()), rel.to_vec())),
+            Some(None) => None,
+        });
+        let plain = supplied.is_empty() && outlet.is_none() && route.is_none() && extra_props.is_empty() && swap.is_none();
+        if let (true, Some((owner, rel))) = (plain, place) {
+            reg.components[at].ctx = Some(Rc::new(CompCtx {
+                owner,
+                rel,
+                tag: el.tag.clone(),
+                comp_tag: comp_tag.to_string(),
+                tpl_path: tpl_path.to_vec(),
+                parent_locals: parent_locals.clone(),
+                ancestors: caller_ancestors.to_vec(),
+                inherited: inherited.clone(),
+                caller: caller.map(str::to_string),
+                row: row.map(str::to_string),
+                key: key.clone(),
+                boundary: boundary.clone(),
+                namespace: caller_namespace.clone(),
+                file: caller_file.clone(),
+            }));
+        }
+    }
     let memo = replayable && !fresh && ROWS.with(|r| r.borrow().as_ref().is_some_and(|b| !b.off));
     if memo {
         let kept = ROWS.with(|r| r.borrow_mut().as_mut().and_then(|b| b.comps_old.remove(&key)));
@@ -10786,6 +10884,7 @@ fn expand_component(
     if memo {
         rux_script::begin_reads();
     }
+    TPL_OWNER.with(|o| o.borrow_mut().push(Some((comp_tag.to_string(), tpl_path.len()))));
     let node = in_file(component.file.clone(), || {
         in_namespace(comp_tag, || {
         build_node(
@@ -10814,6 +10913,7 @@ fn expand_component(
         )
         })
     });
+    TPL_OWNER.with(|o| o.borrow_mut().pop());
     if !memo {
         return node;
     }
@@ -11946,6 +12046,7 @@ fn build_children_from(
                     // as anywhere else (UD-009). `slot: None` inside, since a
                     // component's own `<slot>` is not a place to put the outer
                     // one's content.
+                    TPL_OWNER.with(|o| o.borrow_mut().push(None));
                     let (nodes, deps) = in_file(s.file.clone(), || {
                         in_namespace(s.namespace, || {
                             build_children_from(
@@ -11954,6 +12055,7 @@ fn build_children_from(
                             )
                         })
                     });
+                    TPL_OWNER.with(|o| o.borrow_mut().pop());
                     structural_deps.extend(deps);
                     out.extend(nodes);
                     prev.extend(s.children.iter().map(|c| ElemDesc::of(c)));
@@ -12597,6 +12699,12 @@ thread_local! {
     /// stretch its build added, and touches them again when it is replayed,
     /// so the build still finds them on screen. See [`replay_instances`].
     static INSTANCE_LOG: std::cell::RefCell<Vec<(String, Locals)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Whose template the element being built is written in, and how long
+    /// the template path was at that template's root: the component being
+    /// expanded, innermost last, or `None` for slot content, whose elements
+    /// are the caller's and are not found by their path. Empty in the
+    /// document's own markup. See [`CompCtx`].
+    static TPL_OWNER: std::cell::RefCell<Vec<Option<(String, usize)>>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Bumped by everything a build does that a reused row would skip: an
     /// instance expanded, a swap of an `r-transition` consulted, a slot or an
     /// outlet filled. A row whose build moved it is never kept.
@@ -12869,6 +12977,200 @@ pub struct Rebuilt {
     pub reg: BindingRegistry,
     /// What the parent's structural directives read now.
     pub deps: HashSet<String>,
+}
+
+/// What [`rebuild_components`] made of an instance whose props' signals moved.
+pub enum Alone {
+    /// Its props and listeners came out as they were, so nothing it shows
+    /// can have moved: the signals they read now, for its binding.
+    Same { deps: HashSet<String> },
+    /// Expanded again on its own: its node, and the registry entries of it
+    /// and everything in it.
+    Built { node: Box<LayoutNode>, reg: Box<BindingRegistry> },
+}
+
+/// The component instance `binding` stands for, looked at again on its own,
+/// without building the rest of the document: unchanged if its props and
+/// listeners come out as they were, and otherwise expanded again from what it
+/// was expanded from last time ([`CompCtx`]), as a whole build would.
+///
+/// A whole build used to be the only way, for every prop of every instance
+/// on the screen: a pick on the editor screen in `rux-runtime/tests/frame_cost.rs`
+/// moves `selected` for 320 instances and changes two.
+///
+/// `None`, with nothing done, when that would not come out as a whole build
+/// does, and the caller builds the whole document as before: no context kept,
+/// no whole build yet since the cache was cleared, a swap pending, the place
+/// no longer finding the tag, or anything in the component's template that a
+/// whole build does more for (another component, a slot, a route, a
+/// boundary, an `r-transition`, a `for=` label, a canvas).
+///
+/// Debug builds of the runtime check every one against a whole build.
+#[allow(clippy::too_many_arguments)]
+pub fn rebuild_components(
+    sfc: &Sfc,
+    components: &HashMap<String, Sfc>,
+    namespaces: &HashMap<String, Namespace>,
+    engine: &mut Engine,
+    instances: &mut Instances,
+    swaps: &mut Swaps,
+    state: &InteractionState,
+    env: Environment,
+    cache: &RowCache,
+    bindings: &[ComponentBinding],
+) -> Option<Vec<Alone>> {
+    let mut found = Vec::with_capacity(bindings.len());
+    for binding in bindings {
+        let el = component_target(sfc, components, namespaces, instances, swaps, env, cache, binding)?;
+        found.push((binding, binding.ctx.as_ref()?, el));
+    }
+    let (keep_siblings, sibling_step) = cache.shape?;
+    // The registers a whole build sets up, as it sets them, once for them all.
+    let rules = parsed_once(false, sfc, env, || parse_document_rules(sfc, env));
+    let comps = make_components(sfc, components, env, &rules);
+    set_build_env(env);
+    register_properties(sfc);
+    register_component_keyframes(components);
+    ROUTER.with(|r| *r.borrow_mut() = find_router(&sfc.template).cloned());
+    NAMESPACES.with(|n| *n.borrow_mut() = namespaces.clone());
+    KEEP_SIBLINGS.with(|k| k.set(keep_siblings));
+    SIBLING_STEP.with(|s| s.set(sibling_step));
+    let mut out = Vec::with_capacity(found.len());
+    for (binding, ctx, el) in found {
+        let component = comps.get(&ctx.comp_tag)?;
+        out.push(rebuild_one(engine, instances, swaps, state, env, &comps, component, binding, ctx, el));
+    }
+    Some(out)
+}
+
+/// One instance for [`rebuild_components`], with the registers set.
+#[allow(clippy::too_many_arguments)]
+fn rebuild_one(
+    engine: &mut Engine,
+    instances: &mut Instances,
+    swaps: &mut Swaps,
+    state: &InteractionState,
+    env: Environment,
+    comps: &Components,
+    component: &Component,
+    binding: &ComponentBinding,
+    ctx: &CompCtx,
+    el: &Element,
+) -> Alone {
+    CURRENT_FILE.with(|c| *c.borrow_mut() = ctx.namespace.clone());
+    if let Some(key) = &ctx.boundary {
+        OPEN_BOUNDARIES.with(|b| b.borrow_mut().push(key.clone()));
+    }
+    // The caller's scope as it is now: a tag written in a component reads
+    // that instance's state, which its own handlers and effects move without
+    // anything around it being built.
+    // Its scope starts with that state, in order (see `expand_component`), so
+    // that is what is refreshed; a prop of the same name after it still wins.
+    let mut parent_locals = ctx.parent_locals.clone();
+    if let Some(caller) = ctx.caller.as_deref().and_then(|c| instances.get(c)) {
+        for ((name, value), (now_name, now)) in parent_locals.iter_mut().zip(&caller.state) {
+            if name == now_name && value != now {
+                *value = now.clone();
+            }
+        }
+    }
+    let out = in_file(ctx.file.clone(), || {
+        let (props, deps, listeners) =
+            component_props(el, component, engine, &parent_locals, ctx.caller.as_deref(), instances, &Locals::new());
+        let held = instances.get(&ctx.key).is_some_and(|i| i.props == props && i.listeners == listeners);
+        if held {
+            return Alone::Same { deps };
+        }
+        swaps.begin_part();
+        if let Some(owner) = &ctx.owner {
+            let base = ctx.tpl_path.len() - ctx.rel.len();
+            TPL_OWNER.with(|o| o.borrow_mut().push(Some((owner.clone(), base))));
+        }
+        let mut reg = BindingRegistry::default();
+        let mut node = expand_component(
+            el, component, comps, &ctx.ancestors, &ctx.inherited, engine, &parent_locals, &binding.path,
+            &ctx.tpl_path, &mut reg, state, &[], instances, swaps, ctx.caller.as_deref(), ctx.row.as_deref(),
+            &Locals::new(), None, None, &ctx.comp_tag, None,
+        );
+        if ctx.owner.is_some() {
+            TPL_OWNER.with(|o| o.borrow_mut().pop());
+        }
+        // What it shows replaces what this instance showed, and only this
+        // one: the rows of one `r-for` share a template path.
+        let tpl = &ctx.tpl_path;
+        let row = ctx.row.as_deref();
+        swaps.shown.retain(|(p, r)| !(p.len() > tpl.len() && p.starts_with(tpl) && r.as_deref() == row));
+        swaps.shown.extend(swaps.building.drain());
+        if env.reduced_motion {
+            still_the_motion(&mut node);
+        }
+        Alone::Built { node: Box::new(node), reg: Box::new(reg) }
+    });
+    if ctx.boundary.is_some() {
+        OPEN_BOUNDARIES.with(|b| b.borrow_mut().pop());
+    }
+    out
+}
+
+/// Whether [`rebuild_components`] can look at `binding`'s instance on its own,
+/// asked of every instance a change reaches before any is touched.
+#[allow(clippy::too_many_arguments)]
+pub fn can_rebuild_component(
+    sfc: &Sfc,
+    components: &HashMap<String, Sfc>,
+    namespaces: &HashMap<String, Namespace>,
+    instances: &Instances,
+    swaps: &Swaps,
+    env: Environment,
+    cache: &RowCache,
+    binding: &ComponentBinding,
+) -> bool {
+    component_target(sfc, components, namespaces, instances, swaps, env, cache, binding).is_some()
+}
+
+/// The tag `binding`'s instance was expanded from, when it can be expanded
+/// again on its own. See [`rebuild_components`].
+#[allow(clippy::too_many_arguments)]
+fn component_target<'a>(
+    sfc: &'a Sfc,
+    components: &'a HashMap<String, Sfc>,
+    namespaces: &HashMap<String, Namespace>,
+    instances: &Instances,
+    swaps: &Swaps,
+    env: Environment,
+    cache: &RowCache,
+    binding: &ComponentBinding,
+) -> Option<&'a Element> {
+    let ctx = binding.ctx.as_ref()?;
+    cache.shape?;
+    if cache.env != Some(env) || !swaps.is_empty() || !instances.contains_key(&ctx.key) {
+        return None;
+    }
+    let template = match &ctx.owner {
+        None => &sfc.template,
+        Some(owner) => &components.get(owner)?.template,
+    };
+    let mut el = template;
+    for &i in &ctx.rel {
+        el = *element_children(el).get(i)?;
+    }
+    // A tag written in a component reads that instance's state, which is
+    // refreshed by place: it has to be where the scope starts.
+    if let Some(caller) = ctx.caller.as_deref() {
+        let state = &instances.get(caller)?.state;
+        let starts = ctx.parent_locals.len() >= state.len()
+            && ctx.parent_locals.iter().zip(state).all(|((a, _), (b, _))| a == b);
+        if !starts {
+            return None;
+        }
+    }
+    let own = &components.get(&ctx.comp_tag)?.template;
+    (el.tag == ctx.tag && plain_subtree(own, namespaces.get(&ctx.comp_tag)) && !has_canvas(own)).then_some(el)
+}
+
+/// Whether a `<canvas>` is anywhere in `el`.
+fn has_canvas(el: &Element) -> bool {
+    el.tag == "canvas" || element_children(el).into_iter().any(has_canvas)
 }
 
 /// Build the children of the reconcilable `parent` again, without building
@@ -13176,6 +13478,82 @@ impl BindingRegistry {
                 self.structural_parents[i].deps = deps;
             }
         }
+    }
+
+    /// [`take_under`](Self::take_under) for a node and everything under it,
+    /// the node's own entries included: what a component instance built
+    /// alone replaces ([`rebuild_components`]). A parent's entry is recorded
+    /// after everything under it, so where a list has none of the node's, the
+    /// place is before the first entry later in the tree or above it there.
+    pub fn take_at(&mut self, node: &[usize]) -> Taken {
+        fn inside(p: &[usize], node: &[usize]) -> bool {
+            p.starts_with(node)
+        }
+        fn after(p: &[usize], node: &[usize]) -> bool {
+            p > node && !p.starts_with(node)
+        }
+        fn take<T>(list: &mut Vec<T>, inside: impl Fn(&T) -> bool, later: impl Fn(&T) -> bool) -> (Vec<T>, usize) {
+            match list.iter().position(&inside) {
+                Some(s) => {
+                    let end = s + list[s..].iter().take_while(|b| inside(b)).count();
+                    debug_assert!(!list[end..].iter().any(&inside), "entries of one node are together");
+                    (list.drain(s..end).collect(), s)
+                }
+                None => (Vec::new(), list.iter().position(later).unwrap_or(list.len())),
+            }
+        }
+        let mut reg = BindingRegistry::default();
+        let mut at = [0; 10];
+        (reg.text, at[0]) = take(&mut self.text, |b| inside(&b.path, node), |b| after(&b.path, node));
+        (reg.value, at[1]) = take(&mut self.value, |b| inside(&b.path, node), |b| after(&b.path, node));
+        (reg.show, at[2]) = take(&mut self.show, |b| inside(&b.path, node), |b| after(&b.path, node));
+        (reg.src, at[3]) = take(&mut self.src, |b| inside(&b.path, node), |b| after(&b.path, node));
+        (reg.options, at[4]) = take(&mut self.options, |b| inside(&b.path, node), |b| after(&b.path, node));
+        (reg.structural_parents, at[5]) = take(
+            &mut self.structural_parents,
+            |b| inside(&b.tree_path, node),
+            |b| after(&b.tree_path, node) || node.starts_with(&b.tree_path),
+        );
+        (reg.toggles, at[6]) = take(&mut self.toggles, |b| inside(&b.path, node), |b| after(&b.path, node));
+        (reg.components, at[7]) = take(&mut self.components, |b| inside(&b.path, node), |b| after(&b.path, node));
+        (reg.styled, at[8]) = take(&mut self.styled, |b| inside(&b.path, node), |b| after(&b.path, node));
+        (reg.elements.entries, at[9]) =
+            take(&mut self.elements.entries, |e| inside(&e.path, node), |e| after(&e.path, node));
+        Taken { reg, place: Place(at) }
+    }
+
+    /// Put `fresh`, a build of one node, where [`take_at`](Self::take_at)
+    /// took that node's entries from.
+    pub fn put_at(&mut self, place: &Place, fresh: BindingRegistry) {
+        let at = place.0;
+        let BindingRegistry {
+            text,
+            value,
+            show,
+            src,
+            options,
+            structural_parents,
+            toggles,
+            components,
+            styled,
+            boundaries,
+            structural,
+            elements,
+            canvases,
+        } = fresh;
+        self.text.splice(at[0]..at[0], text);
+        self.value.splice(at[1]..at[1], value);
+        self.show.splice(at[2]..at[2], show);
+        self.src.splice(at[3]..at[3], src);
+        self.options.splice(at[4]..at[4], options);
+        self.structural_parents.splice(at[5]..at[5], structural_parents);
+        self.toggles.splice(at[6]..at[6], toggles);
+        self.components.splice(at[7]..at[7], components);
+        self.styled.splice(at[8]..at[8], styled);
+        self.elements.entries.splice(at[9]..at[9], elements.entries);
+        self.structural.extend(structural);
+        self.boundaries.extend(boundaries);
+        self.canvases.extend(canvases);
     }
 }
 
@@ -13581,6 +13959,11 @@ fn replay_row(
     for b in &f.components {
         let mut b = b.clone();
         fix_path(&mut b.path);
+        // What it was expanded from holds the row's locals and where the row
+        // was: a row replayed anywhere else leaves it to a whole build.
+        if moved || re_place.is_some() {
+            b.ctx = None;
+        }
         reg.components.push(b);
     }
     for b in &f.styled {
