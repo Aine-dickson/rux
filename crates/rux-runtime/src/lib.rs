@@ -4384,8 +4384,7 @@ impl Document {
         }
         for (path, mut node, reg) in nodes {
             resolve_images(&mut node, &self.base);
-            let taken = self.registry.take_at(&path);
-            self.registry.put_at(&taken.place, reg);
+            self.registry.replace_at(&path, reg);
             let row = row_at(&self.root, &path);
             let real = self.focused_shown();
             if let Some(live) = self.root.get_mut_at(&path) {
@@ -5252,8 +5251,7 @@ impl Document {
         for (s, (mut node, reg)) in restyled.iter().zip(nodes) {
             built += 1;
             resolve_images(&mut node, &self.base);
-            let taken = self.registry.take_at(&s.path);
-            self.registry.put_at(&taken.place, reg);
+            self.registry.replace_at(&s.path, reg);
             let row = row_at(&self.root, &s.path);
             let real = self.focused_shown();
             if let Some(live) = self.root.get_mut_at(&s.path) {
@@ -5276,8 +5274,7 @@ impl Document {
                 rux_style::Alone::Built { mut node, reg } => {
                     built += 1;
                     resolve_images(&mut node, &self.base);
-                    let taken = self.registry.take_at(&c.path);
-                    self.registry.put_at(&taken.place, *reg);
+                    self.registry.replace_at(&c.path, *reg);
                     let row = row_at(&self.root, &c.path);
                     let real = self.focused_shown();
                     if let Some(live) = self.root.get_mut_at(&c.path) {

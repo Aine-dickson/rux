@@ -3390,7 +3390,7 @@ impl Node {
 
 /// A resolved, absolutely-positioned box: an optional fill and an optional
 /// border, sharing one rounded-rect geometry.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PaintRect {
     pub x: f32,
     pub y: f32,
@@ -3413,7 +3413,7 @@ pub struct PaintRect {
 }
 
 /// A resolved, absolutely-positioned text block.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PaintText {
     pub x: f32,
     pub y: f32,
@@ -3423,7 +3423,7 @@ pub struct PaintText {
 }
 
 /// A checkmark stroked inside its laid-out box.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaintTick {
     pub x: f32,
     pub y: f32,
@@ -3433,7 +3433,7 @@ pub struct PaintTick {
 }
 
 /// Vector geometry, positioned at its laid-out box's content corner.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PaintPath {
     pub x: f32,
     pub y: f32,
@@ -3442,7 +3442,7 @@ pub struct PaintPath {
 }
 
 /// An image scaled to fill its laid-out box.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PaintImage {
     pub x: f32,
     pub y: f32,
@@ -3452,7 +3452,7 @@ pub struct PaintImage {
 }
 
 /// A drawable item in painter's order (parents before children).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Paint {
     Rect(PaintRect),
     /// A background with image layers. See [`PaintBackground`].
@@ -3622,7 +3622,7 @@ impl BorderStyle {
 
 /// A background with image layers, drawn under the box's border. The box is
 /// its border box; `border` and `padding` find its other two inside it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PaintBackground {
     pub x: f32,
     pub y: f32,
@@ -3644,7 +3644,7 @@ pub struct PaintBackground {
 
 /// A border that is not plain solid on every side, drawn over the box's
 /// background on its own.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PaintBorder {
     pub x: f32,
     pub y: f32,
@@ -4816,7 +4816,7 @@ enum PaintKind {
 }
 
 /// The resolved paint for one `<path>`, lifted off the style at build time.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PathPaint {
     pub fill: Option<Rgba>,
     pub fill_rule: FillRule,
@@ -8689,6 +8689,10 @@ pub struct LayoutState {
     /// How many subtrees the last layout took whole. See
     /// [`LayoutState::taken_whole`].
     taken_whole: usize,
+    /// How long the last frame's paint, hit, metrics, focus, state and
+    /// access lists came out, so the next frame's start that long and are
+    /// not grown a push at a time.
+    lens: [usize; 6],
 }
 
 /// A frame's layout short of where the scroll offsets put it: the boxes
@@ -8772,6 +8776,7 @@ impl LayoutState {
             nudges: Default::default(),
             touched: None,
             taken_whole: 0,
+            lens: [0; 6],
         }
     }
 
@@ -9002,8 +9007,17 @@ impl LayoutState {
         let Prepared { root_id, built, geometry, .. } = self.prepared.as_ref().expect("prepared above");
         let (root_id, tree, tried_before) = (*root_id, &self.tree, &self.tried);
         let tried_before = std::rc::Rc::new(tried_before.clone());
+        let lens = self.lens;
         let walk_once = |known: Option<HashMap<String, AnchorBox>>, dry: bool| {
-            let mut out = Layout::default();
+            let mut out = Layout {
+                paints: Vec::with_capacity(lens[0]),
+                hits: Vec::with_capacity(lens[1]),
+                metrics: Vec::with_capacity(lens[2]),
+                focusables: Vec::with_capacity(lens[3]),
+                states: Vec::with_capacity(lens[4]),
+                access: Vec::with_capacity(lens[5]),
+                ..Layout::default()
+            };
             let mut walk = Walk {
                 scrolls: vec![None; built.scroll_ids.len()],
                 known,
@@ -9044,6 +9058,7 @@ impl LayoutState {
         // follow the document, whatever is drawn over what.
         out.focusables = in_order(std::mem::take(&mut out.focusables), &walk.focus_seq);
         out.access = in_order(std::mem::take(&mut out.access), &walk.access_seq);
+        self.lens = [out.paints.len(), out.hits.len(), out.metrics.len(), out.focusables.len(), out.states.len(), out.access.len()];
         out
     }
 

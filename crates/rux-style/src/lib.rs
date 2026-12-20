@@ -13846,6 +13846,73 @@ impl BindingRegistry {
         Taken { reg, place: Place(at) }
     }
 
+    /// [`take_at`](Self::take_at) and [`put_at`](Self::put_at) in one step,
+    /// the old entries dropped: each list's entries for `node` are replaced
+    /// where they stand. A node rebuilt with as many entries as it had (a
+    /// class or a hover that changed) moves nothing after it, where taking
+    /// and putting back moved every later entry twice, which on a screen of
+    /// a thousand elements was most of the cost of a rebuild done alone.
+    pub fn replace_at(&mut self, node: &[usize], fresh: BindingRegistry) {
+        fn inside(p: &[usize], node: &[usize]) -> bool {
+            p.starts_with(node)
+        }
+        fn after(p: &[usize], node: &[usize]) -> bool {
+            p > node && !p.starts_with(node)
+        }
+        fn swap<T>(list: &mut Vec<T>, fresh: Vec<T>, inside: impl Fn(&T) -> bool, later: impl Fn(&T) -> bool) {
+            let range = match list.iter().position(&inside) {
+                Some(s) => {
+                    let end = s + list[s..].iter().take_while(|b| inside(b)).count();
+                    debug_assert!(!list[end..].iter().any(&inside), "entries of one node are together");
+                    s..end
+                }
+                None => {
+                    let at = list.iter().position(later).unwrap_or(list.len());
+                    at..at
+                }
+            };
+            list.splice(range, fresh);
+        }
+        let BindingRegistry {
+            text,
+            value,
+            show,
+            src,
+            options,
+            structural_parents,
+            toggles,
+            components,
+            styled,
+            boundaries,
+            structural,
+            elements,
+            canvases,
+        } = fresh;
+        swap(&mut self.text, text, |b| inside(&b.path, node), |b| after(&b.path, node));
+        swap(&mut self.value, value, |b| inside(&b.path, node), |b| after(&b.path, node));
+        swap(&mut self.show, show, |b| inside(&b.path, node), |b| after(&b.path, node));
+        swap(&mut self.src, src, |b| inside(&b.path, node), |b| after(&b.path, node));
+        swap(&mut self.options, options, |b| inside(&b.path, node), |b| after(&b.path, node));
+        swap(
+            &mut self.structural_parents,
+            structural_parents,
+            |b| inside(&b.tree_path, node),
+            |b| after(&b.tree_path, node) || node.starts_with(&b.tree_path),
+        );
+        swap(&mut self.toggles, toggles, |b| inside(&b.path, node), |b| after(&b.path, node));
+        swap(&mut self.components, components, |b| inside(&b.path, node), |b| after(&b.path, node));
+        swap(&mut self.styled, styled, |b| inside(&b.path, node), |b| after(&b.path, node));
+        swap(
+            std::sync::Arc::make_mut(&mut self.elements.entries),
+            std::sync::Arc::unwrap_or_clone(elements.entries),
+            |e| inside(&e.path, node),
+            |e| after(&e.path, node),
+        );
+        self.structural.extend(structural);
+        self.boundaries.extend(boundaries);
+        self.canvases.extend(canvases);
+    }
+
     /// Put `fresh`, a build of one node, where [`take_at`](Self::take_at)
     /// took that node's entries from.
     pub fn put_at(&mut self, place: &Place, fresh: BindingRegistry) {

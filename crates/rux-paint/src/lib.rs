@@ -1286,7 +1286,7 @@ pub fn build_scene(
     images: &mut ImageCache,
     caret_visible: bool,
 ) -> Scene {
-    build(items, text, images, caret_visible, None, None)
+    build(items, text, images, caret_visible, None, None, None)
 }
 
 /// A part of the frame drawn apart, to be put through `ops` by the renderer
@@ -1322,7 +1322,24 @@ pub fn build_scene_apart(
 ) -> (Scene, Vec<Offscreen>) {
     let shown = visible_paints(items, view, |tc, width| text.measure(&tc.text, &text_style(tc), Some(width)));
     let mut apart = Apart { view, scale, jobs: Vec::new() };
-    let scene = build(items, text, images, caret_visible, Some(&shown), Some(&mut apart));
+    let scene = build(items, text, images, caret_visible, Some(&shown), Some(&mut apart), None);
+    (scene, apart.jobs)
+}
+
+/// [`build_scene_apart`], keeping each run of paints in `kept` so that the
+/// next frame draws again only the runs that changed. See [`SceneCache`].
+pub fn build_scene_apart_kept(
+    items: &[Paint],
+    text: &mut TextEngine,
+    images: &mut ImageCache,
+    caret_visible: bool,
+    view: (f32, f32),
+    scale: f32,
+    kept: &mut SceneCache,
+) -> (Scene, Vec<Offscreen>) {
+    let shown = visible_paints(items, view, |tc, width| text.measure(&tc.text, &text_style(tc), Some(width)));
+    let mut apart = Apart { view, scale, jobs: Vec::new() };
+    let scene = build(items, text, images, caret_visible, Some(&shown), Some(&mut apart), Some(kept));
     (scene, apart.jobs)
 }
 
@@ -1365,7 +1382,136 @@ pub fn build_scene_within(
     view: (f32, f32),
 ) -> Scene {
     let shown = visible_paints(items, view, |tc, width| text.measure(&tc.text, &text_style(tc), Some(width)));
-    build(items, text, images, caret_visible, Some(&shown), None)
+    build(items, text, images, caret_visible, Some(&shown), None, None)
+}
+
+/// [`build_scene_within`], keeping each run of paints in `kept` so that the
+/// next frame draws again only the runs that changed. See [`SceneCache`].
+pub fn build_scene_within_kept(
+    items: &[Paint],
+    text: &mut TextEngine,
+    images: &mut ImageCache,
+    caret_visible: bool,
+    view: (f32, f32),
+    kept: &mut SceneCache,
+) -> Scene {
+    let shown = visible_paints(items, view, |tc, width| text.measure(&tc.text, &text_style(tc), Some(width)));
+    build(items, text, images, caret_visible, Some(&shown), None, Some(kept))
+}
+
+/// How many paints one kept run holds. A change draws its whole run again,
+/// and every run costs a comparison a frame, so a run is a few boxes' worth.
+const RUN: usize = 16;
+
+/// The scene of each run of [`RUN`] paints from the frame before, for
+/// [`build_scene_within_kept`] and [`build_scene_apart_kept`]. A run whose
+/// paints, visibility, transforms and caret are the same as last frame's is
+/// appended from here instead of drawn again: a scene is a function of its
+/// paints, so the copy is what drawing would give. A run with an image, a
+/// background image, a mask or a filter in it is always drawn, because those
+/// read the image cache (which counts what each frame drew, and a `<video>`
+/// or `<canvas>` picture changes under the same paint) or are drawn apart.
+#[derive(Default)]
+pub struct SceneCache {
+    runs: Vec<Option<Run>>,
+    fonts: u64,
+    kept: usize,
+    drawn: usize,
+}
+
+struct Run {
+    items: Vec<Paint>,
+    shown: Option<Vec<bool>>,
+    tstack: Vec<Affine>,
+    /// Whether the caret was showing, for a run that draws one.
+    caret: Option<bool>,
+    scene: Scene,
+}
+
+impl SceneCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The runs the last frame took from here and the ones it drew.
+    pub fn last_frame(&self) -> (usize, usize) {
+        (self.kept, self.drawn)
+    }
+
+    /// Forget every run, so the next frame draws all of it.
+    pub fn clear(&mut self) {
+        self.runs.clear();
+    }
+
+    fn get(&self, at: usize, items: &[Paint], shown: Option<&[bool]>, tstack: &[Affine], caret: Option<bool>) -> Option<&Scene> {
+        let run = self.runs.get(at)?.as_ref()?;
+        (run.caret == caret && run.tstack == tstack && run.shown.as_deref() == shown && run.items == items)
+            .then_some(&run.scene)
+    }
+}
+
+/// Whether drawing `item` reads nothing but the item, the transform it is
+/// drawn under and the text engine: what a kept run may hold.
+fn keepable(item: &Paint) -> bool {
+    match item {
+        Paint::Image(_)
+        | Paint::Background(_)
+        | Paint::MaskWith { .. }
+        | Paint::PushFilter { .. }
+        | Paint::PopFilter
+        | Paint::Backdrop { .. } => false,
+        Paint::Rect(r) => !matches!(r.background, Some(Background::Layers(_))),
+        Paint::TextFill { fill, .. } => !matches!(fill, Background::Layers(_)),
+        _ => true,
+    }
+}
+
+/// Whether `item` draws a caret, so its run depends on whether one shows.
+fn has_caret(item: &Paint) -> bool {
+    matches!(item, Paint::Text(t) if t.content.caret.is_some())
+}
+
+/// The transforms and open layers a run leaves, for a run taken whole from
+/// [`SceneCache`]: what drawing it would have done to them.
+fn replay(items: &[Paint], shown: Option<&[bool]>, tstack: &mut Vec<Affine>, depth: &mut usize) {
+    for (i, item) in items.iter().enumerate() {
+        if shown.is_some_and(|s| !s[i]) {
+            continue;
+        }
+        let cur = tstack.last().copied().unwrap_or(Affine::IDENTITY);
+        match item {
+            Paint::PushClip { .. } | Paint::PushShapeClip { .. } | Paint::PushOpacity { .. } => *depth += 1,
+            Paint::PopClip | Paint::PopOpacity => *depth = depth.saturating_sub(1),
+            Paint::PushTransform(m) => {
+                let mat = Affine::new([
+                    m[0] as f64, m[1] as f64, m[2] as f64, m[3] as f64, m[4] as f64, m[5] as f64,
+                ]);
+                tstack.push(cur * mat);
+            }
+            Paint::PopTransform => {
+                tstack.pop();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Two scenes' encodings, compared: a kept run against the same run drawn
+/// now, in debug builds.
+#[cfg(debug_assertions)]
+fn same_encoding(a: &Scene, b: &Scene) -> bool {
+    let (a, b) = (a.encoding(), b.encoding());
+    let glyphs = |gs: &[vello::Glyph]| -> Vec<(u32, u32, u32)> { gs.iter().map(|g| (g.id, g.x.to_bits(), g.y.to_bits())).collect() };
+    a.path_tags == b.path_tags
+        && a.path_data == b.path_data
+        && a.draw_tags == b.draw_tags
+        && a.draw_data == b.draw_data
+        && a.transforms == b.transforms
+        && a.styles == b.styles
+        && glyphs(&a.resources.glyphs) == glyphs(&b.resources.glyphs)
+        && a.resources.glyph_runs.len() == b.resources.glyph_runs.len()
+        && a.resources.patches.len() == b.resources.patches.len()
+        && a.resources.color_stops.len() == b.resources.color_stops.len()
 }
 
 fn build(
@@ -1375,6 +1521,7 @@ fn build(
     caret_visible: bool,
     shown: Option<&[bool]>,
     mut apart: Option<&mut Apart>,
+    mut keep: Option<&mut SceneCache>,
 ) -> Scene {
     let mut scene = Scene::new();
     // Each `filter` group being drawn apart: the scene it interrupted, the
@@ -1386,7 +1533,56 @@ fn build(
     // transformed element carries its subtree with it. (Hit regions are computed
     // untransformed, so they don't follow, a documented limitation.)
     let mut tstack: Vec<Affine> = Vec::new();
+    // The run being drawn into a scene of its own for `keep`, and past which
+    // paint the run taken whole from it ends.
+    let mut open: Option<Open> = None;
+    let mut skip_to = 0usize;
+    if let Some(k) = keep.as_deref_mut() {
+        if k.fonts != text.fonts_registered() {
+            k.fonts = text.fonts_registered();
+            k.runs.clear();
+        }
+        k.kept = 0;
+        k.drawn = 0;
+        k.runs.resize_with(items.len().div_ceil(RUN), || None);
+    }
     for (i, item) in items.iter().enumerate() {
+        if let Some(k) = keep.as_deref_mut() {
+            if i % RUN == 0 {
+                close_run(&mut open, &mut scene, k, items, shown);
+                let at = i / RUN;
+                let end = (i + RUN).min(items.len());
+                let run = &items[i..end];
+                let seen = shown.map(|s| &s[i..end]);
+                if run.iter().all(keepable) {
+                    let caret = run.iter().any(has_caret).then_some(caret_visible);
+                    let had = k.get(at, run, seen, &tstack, caret);
+                    if cfg!(debug_assertions) || had.is_none() {
+                        // Drawn now; in a debug build a kept run is drawn as
+                        // well, and the two compared when it closes.
+                        let check = had.cloned();
+                        if check.is_some() {
+                            k.kept += 1;
+                        } else {
+                            k.drawn += 1;
+                        }
+                        let outer = std::mem::take(&mut scene);
+                        open = Some(Open { at, outer, tstack: tstack.clone(), caret, check, end });
+                    } else if let Some(had) = had {
+                        scene.append(had, None);
+                        replay(run, seen, &mut tstack, &mut depth);
+                        k.kept += 1;
+                        skip_to = end;
+                    }
+                } else {
+                    k.runs[at] = None;
+                    k.drawn += 1;
+                }
+            }
+            if i < skip_to {
+                continue;
+            }
+        }
         if shown.is_some_and(|s| !s[i]) {
             continue;
         }
@@ -1895,7 +2091,43 @@ fn build(
             Paint::PopOpacity => scene.pop_layer(),
         }
     }
+    if let Some(k) = keep {
+        close_run(&mut open, &mut scene, k, items, shown);
+    }
     scene
+}
+
+/// A run of paints being drawn into a scene of its own, for [`SceneCache`].
+struct Open {
+    at: usize,
+    /// The scene the run is drawn into once it is closed.
+    outer: Scene,
+    tstack: Vec<Affine>,
+    caret: Option<bool>,
+    /// In a debug build, the run as it was kept, to compare with this one.
+    check: Option<Scene>,
+    end: usize,
+}
+
+/// Put the run drawn apart into the frame's scene and keep it for the next.
+fn close_run(open: &mut Option<Open>, scene: &mut Scene, k: &mut SceneCache, items: &[Paint], shown: Option<&[bool]>) {
+    let Some(o) = open.take() else { return };
+    let part = std::mem::replace(scene, o.outer);
+    #[cfg(debug_assertions)]
+    if let Some(kept) = &o.check {
+        assert!(same_encoding(kept, &part), "a kept run of paints draws what drawing it again draws");
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = &o.check;
+    scene.append(&part, None);
+    let start = o.at * RUN;
+    k.runs[o.at] = Some(Run {
+        items: items[start..o.end].to_vec(),
+        shown: shown.map(|s| s[start..o.end].to_vec()),
+        tstack: o.tstack,
+        caret: o.caret,
+        scene: part,
+    });
 }
 
 #[cfg(test)]
