@@ -1,15 +1,15 @@
 # Handoff
 
 Read this first. Keep it short; history goes to an archive, not here.
-Last updated 2026-12-21 (Mava MS-048 scene-cache fix hand-tested on `fix/ui-speed-paint-context`; see below). The `r-remote` line below it (2026-11-29) is unchanged.
+Last updated 2026-12-21 (Mava MS-048 scene-cache fix merged into `perf/ui-speed` at `d642286`; see below). The `r-remote` line below it (2026-11-29) is unchanged.
 
 ## 2026-12-21: Mava MS-048 scene-cache layer boundary
 
-Mava reproduced missing icons and popup content on `perf/ui-speed` at `f670a73`; a pinned Rux build rendered them. `perf/ui-speed` includes local `build/v0.10` at `a0a9d6d` as an ancestor. Root cause: the retained-scene optimization split paints into 16-item scenes, so a `pop_layer()` in a later scene could not close a clip or opacity layer opened in an earlier scene. Branch `fix/ui-speed-paint-context` keeps runs eligible for caching only when they start and end outside layer context; crossing runs are drawn into the surrounding scene. Mava hand-tested the fix in a populated course on 2026-12-21; icons, menus and workspace panels render correctly.
+Mava reproduced missing icons and popup content on `perf/ui-speed` at `f670a73`; a pinned Rux build rendered them. `perf/ui-speed` includes local `build/v0.10` at `a0a9d6d` as an ancestor. Root cause: the retained-scene optimization split paints into 16-item scenes, so a `pop_layer()` in a later scene could not close a clip or opacity layer opened in an earlier scene. Commit `bb75188` on `fix/ui-speed-paint-context` keeps runs eligible for caching only when they start and end outside layer context; crossing runs are drawn into the surrounding scene. Mava hand-tested the fix in a populated course on 2026-12-21; icons, menus and workspace panels render correctly. The fix was merged into `perf/ui-speed` at `d642286`.
 
 Regression `a_layer_spanning_runs_keeps_its_context` failed before the fix and checks clips and opacity on first and retained frames. `balanced_layer_runs_are_still_cached` checks that balanced layers still use cached scenes. `cargo test -p rux-paint` passes; `cargo test --release -p rux-paint --test kept` passes. A fresh Mava copy built against this branch with the local-only L-043 SVF patch and launched under a fresh app identity.
 
-**Next:** commit this verified fix and fast-forward `perf/ui-speed`, preserving the existing speed optimizations.
+**Next:** use `perf/ui-speed` at `d642286` for Mava builds, preserving the existing speed optimizations. The original installed Studio executable remains untouched.
 
 ## 2026-12-18: Mava MS-041 follow-up, MS-044, MS-045, MS-046 fixed; MS-043 fixed-box regression (local, unpushed, `build/v0.10`)
 Commits `61ca7c4` (MS-045: slider node now carries `node.instance`), `951eb78` (MS-046: section tags matched by whole name, `names_whole_tag` in rux-parser), `bee63a5` (MS-044: `STYLE_MAY_DEFINE_VARS` in rux-style hides undefined-var warnings while a bound `:style` has set no custom property; MS-043 `4d321d0` had broken `anchor.rs::a_fixed_menu_is_not_cut_by_the_button_s_panel`, a fixed box is now left out of the hoisted clips). Verified: parser, layout, style, runtime tests all green (91 binaries, `-j2`; a full `--workspace` build exhausts memory here, os error 1450). None driven in a window.
