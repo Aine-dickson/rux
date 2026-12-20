@@ -108,3 +108,94 @@ fn a_transform_opened_in_a_kept_run_carries_on_after_it() {
     let moved = |s: &vello::Scene| s.encoding().transforms.iter().any(|t| t.translation[0] == 50.0);
     assert!(moved(&scene) && moved(&fresh), "the second run is drawn moved");
 }
+
+#[test]
+fn a_layer_spanning_runs_keeps_its_context() {
+    let layers = [
+        (
+            "clip",
+            Paint::PushClip {
+                x: 0.0,
+                y: 0.0,
+                width: VIEW.0,
+                height: VIEW.1,
+                radius: [0.0; 4],
+                radius_y: None,
+            },
+            Paint::PopClip,
+        ),
+        (
+            "opacity",
+            Paint::PushOpacity {
+                alpha: 0.5,
+                blend: BlendMode::Normal,
+                width: VIEW.0,
+                height: VIEW.1,
+            },
+            Paint::PopOpacity,
+        ),
+    ];
+
+    for (name, push, pop) in layers {
+        let (mut text, mut images, mut kept) =
+            (TextEngine::new(), ImageCache::new(), SceneCache::new());
+        let mut items = screen();
+        items[0] = push;
+        items[33] = pop;
+
+        for frame in 0..2 {
+            let scene =
+                build_scene_within_kept(&items, &mut text, &mut images, false, VIEW, &mut kept);
+            let fresh = build_scene_within(&items, &mut text, &mut images, false, VIEW);
+            if frame == 1 {
+                assert!(
+                    kept.last_frame().0 > 0,
+                    "{name} layer boundary must not disable later balanced runs"
+                );
+            }
+            assert!(
+                scene.encoding().draw_tags == fresh.encoding().draw_tags,
+                "{name} layer tags must match an unsplit scene"
+            );
+            assert_eq!(
+                scene.encoding().draw_data,
+                fresh.encoding().draw_data,
+                "{name} layer data must match an unsplit scene"
+            );
+        }
+    }
+}
+
+#[test]
+fn balanced_layer_runs_are_still_cached() {
+    let (mut text, mut images, mut kept) =
+        (TextEngine::new(), ImageCache::new(), SceneCache::new());
+    let mut items = screen();
+    items[0] = Paint::PushClip {
+        x: 0.0,
+        y: 0.0,
+        width: VIEW.0,
+        height: VIEW.1,
+        radius: [0.0; 4],
+        radius_y: None,
+    };
+    items[2] = Paint::PopClip;
+    items[3] = Paint::PushOpacity {
+        alpha: 0.5,
+        blend: BlendMode::Normal,
+        width: VIEW.0,
+        height: VIEW.1,
+    };
+    items[5] = Paint::PopOpacity;
+
+    build_scene_within_kept(&items, &mut text, &mut images, false, VIEW, &mut kept);
+    let scene = build_scene_within_kept(&items, &mut text, &mut images, false, VIEW, &mut kept);
+    if !cfg!(debug_assertions) {
+        assert_eq!(kept.last_frame(), (7, 0));
+    } else {
+        assert_eq!(kept.last_frame().0, 7);
+    }
+    let fresh = build_scene_within(&items, &mut text, &mut images, false, VIEW);
+    assert!(scene.encoding().draw_tags == fresh.encoding().draw_tags);
+    assert!(scene.encoding().draw_data == fresh.encoding().draw_data);
+}
