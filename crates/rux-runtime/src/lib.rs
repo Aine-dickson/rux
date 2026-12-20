@@ -264,6 +264,9 @@ pub struct Document {
     /// How many reconciles looked at component instances on their own.
     /// See [`Document::components_built_alone`].
     components_alone: usize,
+    /// How many reconciles built a `:class` or `:style` element on its own.
+    /// See [`Document::styled_built_alone`].
+    styled_alone: usize,
     /// `computed` declarations, in declaration order, so one may read another
     /// declared above it and a single pass refreshes them all.
     computeds: Vec<Computed>,
@@ -3688,6 +3691,7 @@ impl Document {
             lists_alone: 0,
             spliced: 0,
             components_alone: 0,
+            styled_alone: 0,
             whole: 0,
             mounted_instances: HashSet::new(),
             close_asked: false,
@@ -3929,6 +3933,7 @@ impl Document {
             lists_alone: 0,
             spliced: 0,
             components_alone: 0,
+            styled_alone: 0,
             whole: 0,
             mounted_instances: HashSet::new(),
             close_asked: false,
@@ -3995,6 +4000,13 @@ impl Document {
     /// reached on their own, rather than building the whole document.
     pub fn components_built_alone(&self) -> usize {
         self.components_alone
+    }
+
+    /// How many reconciles so far built the elements whose `:class` or
+    /// `:style` a change reached on their own, rather than building the whole
+    /// document.
+    pub fn styled_built_alone(&self) -> usize {
+        self.styled_alone
     }
 
     /// How many reconciles so far built only the lists that changed rather
@@ -4497,6 +4509,8 @@ impl Document {
         // A box that shows a remote document holds its tree, not the page's own
         // children, so a binding written in those has nothing to write to.
         let shown = self.shown_remote_boxes();
+        // Where the words moved, for the names taken from them.
+        let mut reworded: Vec<Vec<usize>> = Vec::new();
         for binding in &mut self.registry.text {
             if binding.deps.is_disjoint(changed) {
                 continue;
@@ -4509,7 +4523,10 @@ impl Document {
             binding.deps = deps;
             if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
                 if let Some(content) = node.text.as_mut() {
-                    content.text = text;
+                    if content.text != text {
+                        content.text = text;
+                        reworded.push(binding.path.clone());
+                    }
                 }
             }
         }
@@ -4566,8 +4583,14 @@ impl Document {
             let visible = self.engine.eval_bool(&binding.cond, &binding.locals);
             caught.extend(frame_end(frame, binding.boundary.as_deref()));
             if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
-                node.hidden = !visible;
+                if node.hidden == visible {
+                    node.hidden = !visible;
+                    reworded.push(binding.path.clone());
+                }
             }
+        }
+        if !reworded.is_empty() {
+            rux_style::refresh_names(self.root.get_mut(), &reworded);
         }
         // `:src`: rewrite the image source and re-resolve it (path + intrinsic size).
         // `:d` rides with it: a `<path>`'s geometry, parsed again.
@@ -4889,9 +4912,6 @@ impl Document {
         }
         let hit: Vec<rux_style::ComponentBinding> =
             self.registry.components.iter().filter(|c| !c.deps.is_disjoint(changed)).cloned().collect();
-        if hit.is_empty() {
-            return false;
-        }
         for c in &hit {
             if !rux_style::can_rebuild_component(
                 &self.sfc,
@@ -4923,30 +4943,93 @@ impl Document {
         let answered = |path: &[usize], deps: &HashSet<String>| {
             own_names(path).is_some_and(|names| deps.iter().filter(|d| changed.contains(*d)).all(|d| names.contains(d.as_str())))
         };
-        let styled = self.registry.styled.iter().filter(|s| !s.deps.is_disjoint(changed)).map(|s| (&s.path, &s.deps));
-        let parents = self.registry.structural_parents.iter().filter(|p| !p.deps.is_disjoint(changed)).map(|p| (&p.tree_path, &p.deps));
-        for (path, deps) in styled.chain(parents) {
-            if !answered(path, deps) {
+        // Any other `:class` or `:style` it reaches is built again on its own,
+        // with everything in it, each once and only the outermost: the
+        // bindings of one node share its path.
+        let mut restyled: Vec<rux_style::StyledBinding> = Vec::new();
+        for s in self.registry.styled.iter().filter(|s| !s.deps.is_disjoint(changed)) {
+            if answered(&s.path, &s.deps) {
+                continue;
+            }
+            let Some(s) = self.registry.styled.iter().find(|b| b.path == s.path && b.ctx.is_some()) else {
+                return false;
+            };
+            restyled.push(s.clone());
+        }
+        restyled.sort_by(|a, b| a.path.cmp(&b.path));
+        restyled.dedup_by(|a, b| a.path.starts_with(&b.path));
+        if hit.is_empty() && restyled.is_empty() {
+            return false;
+        }
+        for s in &restyled {
+            if !rux_style::can_rebuild_styled(&self.sfc, &self.namespaces, &self.swaps, self.environment, &self.rows, s) {
+                return false;
+            }
+        }
+        // An `r-if` or `r-for` inside one of those comes with it.
+        let inside = |path: &[usize]| restyled.iter().any(|s| path.starts_with(&s.path));
+        for p in self.registry.structural_parents.iter().filter(|p| !p.deps.is_disjoint(changed)) {
+            if !answered(&p.tree_path, &p.deps) && !inside(&p.tree_path) {
                 return false;
             }
         }
         #[cfg(debug_assertions)]
         let before = rux_layout::self_checking().then(|| LayoutNode::clone(&self.root));
         let mut built = 0;
-        let Some(alone) = rux_style::rebuild_components(
-            &self.sfc,
-            &self.components,
-            &self.namespaces,
-            &mut self.engine,
-            &mut self.instances,
-            &mut self.swaps,
-            &self.state,
-            self.environment,
-            &self.rows,
-            &hit,
-        ) else {
-            unreachable!("instances that could be expanded alone were refused");
+        let alone = if hit.is_empty() {
+            Vec::new()
+        } else {
+            let Some(alone) = rux_style::rebuild_components(
+                &self.sfc,
+                &self.components,
+                &self.namespaces,
+                &mut self.engine,
+                &mut self.instances,
+                &mut self.swaps,
+                &self.state,
+                self.environment,
+                &self.rows,
+                &hit,
+            ) else {
+                unreachable!("instances that could be expanded alone were refused");
+            };
+            alone
         };
+        let nodes = if restyled.is_empty() {
+            Vec::new()
+        } else {
+            let Some(nodes) = rux_style::rebuild_styled(
+                &self.sfc,
+                &self.namespaces,
+                &mut self.engine,
+                &mut self.instances,
+                &mut self.swaps,
+                &self.state,
+                self.environment,
+                &self.rows,
+                &restyled,
+            ) else {
+                unreachable!("elements that could be built alone were refused");
+            };
+            nodes
+        };
+        for (s, (mut node, reg)) in restyled.iter().zip(nodes) {
+            built += 1;
+            resolve_images(&mut node, &self.base);
+            let taken = self.registry.take_at(&s.path);
+            self.registry.put_at(&taken.place, reg);
+            let row = row_at(&self.root, &s.path);
+            let real = self.focused_shown();
+            if let Some(live) = node_at_mut(self.root.get_mut(), &s.path) {
+                // An `r-for` row's key is put on its node by the list.
+                node.key = live.key.take();
+                *live = node;
+                apply_focus_in(live, self.focus.as_ref(), row.as_deref(), real.as_ref());
+            }
+        }
+        if !restyled.is_empty() {
+            self.styled_alone += 1;
+        }
         for (c, alone) in hit.iter().zip(alone) {
             match alone {
                 rux_style::Alone::Same { deps } => {
@@ -4971,11 +5054,14 @@ impl Document {
                 }
             }
         }
-        self.components_alone += 1;
+        if !hit.is_empty() {
+            self.components_alone += 1;
+        }
         self.diagnostics.warnings = self.fresh_warnings();
         #[cfg(debug_assertions)]
         if let Some(before) = before {
-            self.prove_components(before, &hit);
+            let paths: Vec<Vec<usize>> = hit.iter().map(|c| c.path.clone()).chain(restyled.iter().map(|s| s.path.clone())).collect();
+            self.prove_components(before, &paths);
         }
         // An instance left as it was mounted and unmounted nothing.
         if built > 0 {
@@ -4990,7 +5076,7 @@ impl Document {
     /// left alone or expanded, must come out as the whole build makes it, and
     /// the registry must too.
     #[cfg(debug_assertions)]
-    fn prove_components(&mut self, before: LayoutNode, hit: &[rux_style::ComponentBinding]) {
+    fn prove_components(&mut self, before: LayoutNode, hit: &[Vec<usize>]) {
         let mut instances = self.instances.clone();
         let mut swaps = self.swaps.clone();
         let whole = rux_script::without_effects(|| {
@@ -5009,12 +5095,12 @@ impl Document {
         let Ok((mut fresh_root, fresh_reg)) = whole else { return };
         resolve_images(&mut fresh_root, &self.base);
         let mut expected = before;
-        for c in hit {
-            let row = row_at(&fresh_root, &c.path);
-            let Some(fresh) = node_at(&fresh_root, &c.path) else { continue };
+        for path in hit {
+            let row = row_at(&fresh_root, path);
+            let Some(fresh) = node_at(&fresh_root, path) else { continue };
             let fresh = fresh.clone();
             let real = self.focused_shown();
-            if let Some(live) = node_at_mut(&mut expected, &c.path) {
+            if let Some(live) = node_at_mut(&mut expected, path) {
                 *live = fresh;
                 apply_focus_in(live, self.focus.as_ref(), row.as_deref(), real.as_ref());
             }
@@ -5022,12 +5108,12 @@ impl Document {
         assert_eq!(
             format!("{:#?}", self.root),
             format!("{expected:#?}"),
-            "an instance built alone came out different from building the whole document"
+            "an instance or element built alone came out different from building the whole document"
         );
         assert_eq!(
             rux_style::registry_digest(&self.registry),
             rux_style::registry_digest(&fresh_reg),
-            "an instance built alone recorded different bindings from building the whole document"
+            "an instance or element built alone recorded different bindings from building the whole document"
         );
     }
 
