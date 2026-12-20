@@ -259,6 +259,17 @@ pub fn with_elements<R>(resolver: ElementResolver, f: impl FnOnce() -> R) -> R {
     out
 }
 
+/// Drop the element resolver installed now, for the work a handler sets off
+/// once its script is done. The resolver holds a share of the element index,
+/// and a build that edits the index while that share is out copies all of it
+/// first. Nothing is put back: the [`with_elements`] around the handler
+/// restores what was there before it, and whatever runs script in that work
+/// (a hook) installs a resolver of its own.
+pub fn end_elements() {
+    let resolver = ELEMENTS.with(|e| e.borrow_mut().take());
+    drop(resolver);
+}
+
 /// One element matched by [`query`], as script sees it.
 #[derive(Clone, Debug)]
 pub struct ElementHandle {

@@ -267,6 +267,9 @@ pub struct Document {
     /// How many reconciles built a `:class` or `:style` element on its own.
     /// See [`Document::styled_built_alone`].
     styled_alone: usize,
+    /// How many hover and press changes built only the boxes they reached.
+    /// See [`Document::restyled_alone`].
+    restyled_alone: usize,
     /// `computed` declarations, in declaration order, so one may read another
     /// declared above it and a single pass refreshes them all.
     computeds: Vec<Computed>,
@@ -3748,6 +3751,7 @@ impl Document {
             spliced: 0,
             components_alone: 0,
             styled_alone: 0,
+            restyled_alone: 0,
             whole: 0,
             mounted_instances: HashSet::new(),
             close_asked: false,
@@ -3990,6 +3994,7 @@ impl Document {
             spliced: 0,
             components_alone: 0,
             styled_alone: 0,
+            restyled_alone: 0,
             whole: 0,
             mounted_instances: HashSet::new(),
             close_asked: false,
@@ -4063,6 +4068,12 @@ impl Document {
     /// document.
     pub fn styled_built_alone(&self) -> usize {
         self.styled_alone
+    }
+
+    /// How many hover and press changes so far built only the boxes whose
+    /// state changed, rather than building the whole document.
+    pub fn restyled_alone(&self) -> usize {
+        self.restyled_alone
     }
 
     /// How many reconciles so far built only the lists that changed rather
@@ -4221,8 +4232,176 @@ impl Document {
         } else {
             roots.push(Vec::new());
         }
+        // The pointer moved from one box to another under the same parent:
+        // the boxes that stopped being hovered or pressed, and the ones that
+        // started, each with everything in it, and nothing above them.
+        let only_pointer = roots.len() == 2;
+        let heads = only_pointer
+            .then(|| {
+                let mut heads = Vec::new();
+                for (was, now) in [(&self.state.hovered, &next.hovered), (&self.state.active, &next.active)] {
+                    if was == now {
+                        continue;
+                    }
+                    let (Some(was), Some(now)) = (was, now) else { return None };
+                    let k = was.iter().zip(now).take_while(|(a, b)| a == b).count();
+                    for p in [was, now] {
+                        if p.len() > k {
+                            heads.push(p[..=k].to_vec());
+                        }
+                    }
+                }
+                Some(heads)
+            })
+            .flatten();
         self.state = next;
+        if heads.is_some_and(|h| self.restyle_alone(&h)) {
+            return true;
+        }
         self.restyle(&roots);
+        true
+    }
+
+    /// [`restyle`](Self::restyle) of the boxes at `heads` without building the
+    /// whole document: each one is built again as part of the innermost
+    /// component instance or `:class` / `:style` element around it that can be
+    /// built alone ([`rux_style::rebuild_components`], forced, and
+    /// [`rux_style::rebuild_styled`]). `false`, with nothing done, when one has
+    /// none, or a rule could read a sibling's state.
+    ///
+    /// A pointer moving down a list of 200 components built the whole editor
+    /// screen in `tests/frame_cost.rs` on every row it crossed: 51 M
+    /// instructions and 11 ms a frame.
+    fn restyle_alone(&mut self, heads: &[Vec<usize>]) -> bool {
+        if heads.is_empty() {
+            return true;
+        }
+        if self.diagnostics.warnings.len() != self.load_checks.len() || has_label(&self.root) {
+            return false;
+        }
+        // `:hover + .tip` restyles a sibling, which no unit here holds.
+        if self.rows.sibling_rules() != Some(false) {
+            return false;
+        }
+        let mut comps: Vec<rux_style::ComponentBinding> = Vec::new();
+        let mut styled: Vec<rux_style::StyledBinding> = Vec::new();
+        for head in heads {
+            let comp = self
+                .registry
+                .components
+                .iter()
+                .filter(|c| c.ctx.is_some() && head.starts_with(&c.path))
+                .max_by_key(|c| c.path.len());
+            let style = self
+                .registry
+                .styled
+                .iter()
+                .filter(|s| s.ctx.is_some() && head.starts_with(&s.path))
+                .max_by_key(|s| s.path.len());
+            match (comp, style) {
+                (Some(c), Some(s)) if s.path.len() > c.path.len() => styled.push(s.clone()),
+                (Some(c), _) => comps.push(c.clone()),
+                (None, Some(s)) => styled.push(s.clone()),
+                (None, None) => return false,
+            }
+        }
+        comps.sort_by(|a, b| a.path.cmp(&b.path));
+        comps.dedup_by(|a, b| a.path == b.path);
+        styled.sort_by(|a, b| a.path.cmp(&b.path));
+        styled.dedup_by(|a, b| a.path.starts_with(&b.path));
+        // Each once: one inside another is built with it.
+        let all: Vec<Vec<usize>> = comps.iter().map(|c| c.path.clone()).chain(styled.iter().map(|s| s.path.clone())).collect();
+        let outer = |p: &[usize]| !all.iter().any(|q| q.len() < p.len() && p.starts_with(q));
+        comps.retain(|c| outer(&c.path));
+        styled.retain(|s| outer(&s.path));
+        for c in &comps {
+            if !rux_style::can_rebuild_component(
+                &self.sfc,
+                &self.components,
+                &self.namespaces,
+                &self.instances,
+                &self.swaps,
+                self.environment,
+                &self.rows,
+                c,
+            ) {
+                return false;
+            }
+        }
+        for s in &styled {
+            if !rux_style::can_rebuild_styled(&self.sfc, &self.namespaces, &self.swaps, self.environment, &self.rows, s) {
+                return false;
+            }
+        }
+        #[cfg(debug_assertions)]
+        let before = rux_layout::self_checking().then(|| LayoutNode::clone(&self.root));
+        let built_comps = if comps.is_empty() {
+            Vec::new()
+        } else {
+            let Some(built) = rux_style::rebuild_components(
+                &self.sfc,
+                &self.components,
+                &self.namespaces,
+                &mut self.engine,
+                &mut self.instances,
+                &mut self.swaps,
+                &self.state,
+                self.environment,
+                &self.rows,
+                &comps,
+                true,
+            ) else {
+                unreachable!("instances that could be expanded alone were refused");
+            };
+            built
+        };
+        let built_styled = if styled.is_empty() {
+            Vec::new()
+        } else {
+            let Some(built) = rux_style::rebuild_styled(
+                &self.sfc,
+                &self.namespaces,
+                &mut self.engine,
+                &mut self.instances,
+                &mut self.swaps,
+                &self.state,
+                self.environment,
+                &self.rows,
+                &styled,
+            ) else {
+                unreachable!("elements that could be built alone were refused");
+            };
+            built
+        };
+        let mut nodes: Vec<(Vec<usize>, LayoutNode, rux_style::BindingRegistry)> = Vec::new();
+        for (c, alone) in comps.iter().zip(built_comps) {
+            if let rux_style::Alone::Built { node, reg } = alone {
+                nodes.push((c.path.clone(), *node, *reg));
+            }
+        }
+        for (s, (node, reg)) in styled.iter().zip(built_styled) {
+            nodes.push((s.path.clone(), node, reg));
+        }
+        for (path, mut node, reg) in nodes {
+            resolve_images(&mut node, &self.base);
+            let taken = self.registry.take_at(&path);
+            self.registry.put_at(&taken.place, reg);
+            let row = row_at(&self.root, &path);
+            let real = self.focused_shown();
+            if let Some(live) = self.root.get_mut_at(&path) {
+                node.key = live.key.take();
+                *live = node;
+                apply_focus_in(live, self.focus.as_ref(), row.as_deref(), real.as_ref());
+            }
+        }
+        self.restyled_alone += 1;
+        self.diagnostics.warnings = self.fresh_warnings();
+        #[cfg(debug_assertions)]
+        if let Some(before) = before {
+            self.prove_components(before, &all);
+        }
+        self.sync_remotes();
+        self.settle_lifecycle(0);
         true
     }
 
@@ -4417,8 +4596,7 @@ impl Document {
         // changed without a signal saying so, so no kept row is trusted.
         self.rows.clear();
         self.whole += 1;
-        let props_before: HashMap<String, Vec<(String, rux_reactive::Value)>> =
-            self.instances.iter().map(|(k, e)| (k.clone(), e.props.clone())).collect();
+        let _ = rux_style::take_moved_props();
         if let Ok((mut root, registry)) = rux_style::build_styled_tree_stateful(
             &self.sfc,
             &self.components,
@@ -4436,7 +4614,7 @@ impl Document {
             self.registry = registry;
             self.root.set(root);
             self.sync_remotes();
-            self.note_moved_props(&props_before);
+            self.note_moved_props(&rux_style::take_moved_props());
             // A boundary failed in this build after its siblings were counted
             // from the end: build again, with the failure known, so what counts
             // from the end counts the fallback it shows.
@@ -4548,10 +4726,9 @@ impl Document {
             return false;
         }
         // r-if/r-for: reconcile just the affected subtrees in place.
-        let props_before: HashMap<String, Vec<(String, rux_reactive::Value)>> =
-            self.instances.iter().map(|(k, e)| (k.clone(), e.props.clone())).collect();
+        let _ = rux_style::take_moved_props();
         self.reconcile(changed);
-        self.note_moved_props(&props_before);
+        self.note_moved_props(&rux_style::take_moved_props());
         // Text, input values, and r-show update in place.
         self.patch_values(changed);
         true
@@ -4886,6 +5063,7 @@ impl Document {
             };
             if !rux_style::can_rebuild_children(
                 &self.sfc,
+                &self.components,
                 &self.namespaces,
                 &self.swaps,
                 self.environment,
@@ -4908,6 +5086,7 @@ impl Document {
             let frame = self.engine.boundary_open(parent.boundary.as_deref());
             let built = rux_style::rebuild_children(
                 &self.sfc,
+                &self.components,
                 &self.namespaces,
                 &mut self.engine,
                 &mut self.instances,
@@ -5046,6 +5225,7 @@ impl Document {
                 self.environment,
                 &self.rows,
                 &hit,
+                false,
             ) else {
                 unreachable!("instances that could be expanded alone were refused");
             };
@@ -6739,6 +6919,7 @@ impl Document {
             if changed.is_empty() {
                 return false;
             }
+            rux_script::end_elements();
             self.apply_change(&changed);
             return true;
         };
@@ -6802,6 +6983,7 @@ impl Document {
         if !changed.is_empty() {
             // The document signals first, through the reactive pipeline, so
             // computeds refresh and effects fire.
+            rux_script::end_elements();
             self.apply_change(&changed);
             // A patch is driven by which document signals changed, and an
             // instance's own names are not among them: a handler that wrote
@@ -6813,6 +6995,7 @@ impl Document {
             return true;
         }
         if moved {
+            rux_script::end_elements();
             if !self.patch_instance(key, &before) {
                 self.rebuild();
             }
@@ -6920,10 +7103,9 @@ impl Document {
             // A component inside that is handed a prop built from this
             // instance's state is given it here, and its effects are woken
             // by it (Mava MS-041: a caller's own effect wrote the props).
-            let props_before: HashMap<String, Vec<(String, rux_reactive::Value)>> =
-                self.instances.iter().map(|(k, e)| (k.clone(), e.props.clone())).collect();
+            let _ = rux_style::take_moved_props();
             self.reconcile(&moved);
-            self.note_moved_props(&props_before);
+            self.note_moved_props(&rux_style::take_moved_props());
             self.patch_values(&moved);
         });
         true
