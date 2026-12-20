@@ -261,6 +261,9 @@ pub struct Document {
     /// How many reconciles built the whole document to splice part of it.
     /// See [`Document::splice_builds`].
     spliced: usize,
+    /// How many reconciles looked at component instances on their own.
+    /// See [`Document::components_built_alone`].
+    components_alone: usize,
     /// `computed` declarations, in declaration order, so one may read another
     /// declared above it and a single pass refreshes them all.
     computeds: Vec<Computed>,
@@ -3684,6 +3687,7 @@ impl Document {
             rows,
             lists_alone: 0,
             spliced: 0,
+            components_alone: 0,
             whole: 0,
             mounted_instances: HashSet::new(),
             close_asked: false,
@@ -3924,6 +3928,7 @@ impl Document {
             rows,
             lists_alone: 0,
             spliced: 0,
+            components_alone: 0,
             whole: 0,
             mounted_instances: HashSet::new(),
             close_asked: false,
@@ -3984,6 +3989,12 @@ impl Document {
     /// toggle. Each costs what a whole build does (`tests/frame_cost.rs`).
     pub fn splice_builds(&self) -> usize {
         self.spliced
+    }
+
+    /// How many reconciles so far looked at the component instances a change
+    /// reached on their own, rather than building the whole document.
+    pub fn components_built_alone(&self) -> usize {
+        self.components_alone
     }
 
     /// How many reconciles so far built only the lists that changed rather
@@ -4670,6 +4681,9 @@ impl Document {
         if toggles.is_empty() && node_splices.is_empty() && self.reconcile_lists(&roots) {
             return;
         }
+        if toggles.is_empty() && self.reconcile_components(changed) {
+            return;
+        }
 
         let failed_before = self.engine.failed_boundaries().len();
         self.spliced += 1;
@@ -4856,6 +4870,165 @@ impl Document {
         self.sync_remotes();
         self.settle_lifecycle(0);
         true
+    }
+
+    /// [`reconcile`](Self::reconcile) for a change that reaches only component
+    /// instances' props and what is inside those instances: each instance is
+    /// looked at on its own ([`rux_style::rebuild_component`]), left as it is
+    /// when its props came out the same, and expanded again alone when they
+    /// moved, rather than building the whole document to splice them in.
+    /// Returns `false`, having done nothing, when any of them cannot be, or
+    /// when the change reaches a `:class` or `:style` that is not inside one
+    /// of them reading only that instance's own names.
+    ///
+    /// Picking a row on the editor screen of `tests/frame_cost.rs` reaches
+    /// 320 instances through their props and changes two.
+    fn reconcile_components(&mut self, changed: &HashSet<String>) -> bool {
+        if self.diagnostics.warnings.len() != self.load_checks.len() || has_label(&self.root) {
+            return false;
+        }
+        let hit: Vec<rux_style::ComponentBinding> =
+            self.registry.components.iter().filter(|c| !c.deps.is_disjoint(changed)).cloned().collect();
+        if hit.is_empty() {
+            return false;
+        }
+        for c in &hit {
+            if !rux_style::can_rebuild_component(
+                &self.sfc,
+                &self.components,
+                &self.namespaces,
+                &self.instances,
+                &self.swaps,
+                self.environment,
+                &self.rows,
+                c,
+            ) {
+                return false;
+            }
+        }
+        // A `:class` or `:style` the change reaches is answered by the instance
+        // it is in, when what it read of the change is that instance's own
+        // state or props: those are compared whole, so if they held, it did.
+        let mut by_path: HashMap<&[usize], HashSet<&str>> = HashMap::with_capacity(hit.len());
+        for c in &hit {
+            if let Some(i) = c.ctx.as_ref().and_then(|x| self.instances.get(x.key())) {
+                by_path.insert(&c.path, i.state.iter().chain(&i.props).map(|(n, _)| n.as_str()).collect());
+            }
+        }
+        // The innermost instance the path is in, of those the change reached.
+        let own_names = |path: &[usize]| (0..=path.len()).rev().find_map(|l| by_path.get(&path[..l]));
+        // So is an `r-if` or `r-for` inside one, for the same reason: a
+        // component's `r-if` on its own prop reads that prop, whatever the
+        // document calls by the same name.
+        let answered = |path: &[usize], deps: &HashSet<String>| {
+            own_names(path).is_some_and(|names| deps.iter().filter(|d| changed.contains(*d)).all(|d| names.contains(d.as_str())))
+        };
+        let styled = self.registry.styled.iter().filter(|s| !s.deps.is_disjoint(changed)).map(|s| (&s.path, &s.deps));
+        let parents = self.registry.structural_parents.iter().filter(|p| !p.deps.is_disjoint(changed)).map(|p| (&p.tree_path, &p.deps));
+        for (path, deps) in styled.chain(parents) {
+            if !answered(path, deps) {
+                return false;
+            }
+        }
+        #[cfg(debug_assertions)]
+        let before = rux_layout::self_checking().then(|| LayoutNode::clone(&self.root));
+        let mut built = 0;
+        let Some(alone) = rux_style::rebuild_components(
+            &self.sfc,
+            &self.components,
+            &self.namespaces,
+            &mut self.engine,
+            &mut self.instances,
+            &mut self.swaps,
+            &self.state,
+            self.environment,
+            &self.rows,
+            &hit,
+        ) else {
+            unreachable!("instances that could be expanded alone were refused");
+        };
+        for (c, alone) in hit.iter().zip(alone) {
+            match alone {
+                rux_style::Alone::Same { deps } => {
+                    if let Some(b) = self.registry.components.iter_mut().find(|b| b.path == c.path) {
+                        b.deps = deps;
+                    }
+                }
+                rux_style::Alone::Built { mut node, reg } => {
+                    built += 1;
+                    resolve_images(&mut node, &self.base);
+                    let taken = self.registry.take_at(&c.path);
+                    self.registry.put_at(&taken.place, *reg);
+                    let row = row_at(&self.root, &c.path);
+                    let real = self.focused_shown();
+                    if let Some(live) = node_at_mut(self.root.get_mut(), &c.path) {
+                        // An `r-for` row's key is put on its node by the list,
+                        // after the instance is expanded.
+                        node.key = live.key.take();
+                        *live = *node;
+                        apply_focus_in(live, self.focus.as_ref(), row.as_deref(), real.as_ref());
+                    }
+                }
+            }
+        }
+        self.components_alone += 1;
+        self.diagnostics.warnings = self.fresh_warnings();
+        #[cfg(debug_assertions)]
+        if let Some(before) = before {
+            self.prove_components(before, &hit);
+        }
+        // An instance left as it was mounted and unmounted nothing.
+        if built > 0 {
+            self.sync_remotes();
+            self.settle_lifecycle(0);
+        }
+        true
+    }
+
+    /// Debug builds check every [`reconcile_components`](Self::reconcile_components)
+    /// against a whole build of the same change: every instance it reached,
+    /// left alone or expanded, must come out as the whole build makes it, and
+    /// the registry must too.
+    #[cfg(debug_assertions)]
+    fn prove_components(&mut self, before: LayoutNode, hit: &[rux_style::ComponentBinding]) {
+        let mut instances = self.instances.clone();
+        let mut swaps = self.swaps.clone();
+        let whole = rux_script::without_effects(|| {
+            rux_style::build_styled_tree_stateful(
+                &self.sfc,
+                &self.components,
+                &self.namespaces,
+                &mut self.engine,
+                &mut instances,
+                &mut swaps,
+                &self.state,
+                self.environment,
+            )
+        });
+        let _ = collect_warnings();
+        let Ok((mut fresh_root, fresh_reg)) = whole else { return };
+        resolve_images(&mut fresh_root, &self.base);
+        let mut expected = before;
+        for c in hit {
+            let row = row_at(&fresh_root, &c.path);
+            let Some(fresh) = node_at(&fresh_root, &c.path) else { continue };
+            let fresh = fresh.clone();
+            let real = self.focused_shown();
+            if let Some(live) = node_at_mut(&mut expected, &c.path) {
+                *live = fresh;
+                apply_focus_in(live, self.focus.as_ref(), row.as_deref(), real.as_ref());
+            }
+        }
+        assert_eq!(
+            format!("{:#?}", self.root),
+            format!("{expected:#?}"),
+            "an instance built alone came out different from building the whole document"
+        );
+        assert_eq!(
+            rux_style::registry_digest(&self.registry),
+            rux_style::registry_digest(&fresh_reg),
+            "an instance built alone recorded different bindings from building the whole document"
+        );
     }
 
     /// Debug builds check every [`reconcile_lists`](Self::reconcile_lists)
