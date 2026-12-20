@@ -133,7 +133,10 @@ fn run(label: &str, size: &Size, action: &str, also: Also) {
             offsets[0].y = (f % 60) as f32 * 4.0;
         }
         let t = Instant::now();
-        let out = layout.lay_out_revision(&doc.root, doc.root.revision(), w, h, &offsets, &mut rux_paint::EngineMeasure(&mut text));
+        // What the document changed since the last layout, as the shell
+        // hands it over: the boxes nothing touched are not built again.
+        let touched = layout.laid_out_revision().and_then(|r| Some((r, doc.root.touched_since(r)?)));
+        let out = layout.lay_out_touched(&doc.root, doc.root.revision(), touched, w, h, &offsets, &mut rux_paint::EngineMeasure(&mut text));
         lay.push(t.elapsed().as_secs_f64() * 1e6);
         if offsets.len() < out.scrolls.len() {
             offsets.resize(out.scrolls.len(), rux_layout::Offset::default());

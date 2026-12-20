@@ -445,7 +445,19 @@ pub struct Document {
 pub struct Root {
     node: LayoutNode,
     revision: u64,
+    /// The boxes written through [`Root::get_mut_at`] and
+    /// [`Root::get_mut_touching`], each with the revision that wrote it, for
+    /// every revision after `log_from`. A write through [`Root::get_mut`] or
+    /// [`Root::set`] could have been anywhere, so it starts the log again.
+    /// See [`Root::touched_since`].
+    log: Vec<(u64, Vec<usize>)>,
+    log_from: u64,
 }
+
+/// How many writes the log keeps before it gives up and starts again: a
+/// frame writes a handful, and a layout that missed more than this many lays
+/// out everything, as it would have anyway.
+const LOG_LIMIT: usize = 512;
 
 fn next_revision() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -454,19 +466,63 @@ fn next_revision() -> u64 {
 
 impl Root {
     pub fn new(node: LayoutNode) -> Self {
-        Self { node, revision: next_revision() }
+        let revision = next_revision();
+        Self { node, revision, log: Vec::new(), log_from: revision }
     }
 
-    /// The tree, to change. Counts as a change whether or not anything is.
+    /// The tree, to change. Counts as a change whether or not anything is,
+    /// and as one that could be anywhere.
     pub fn get_mut(&mut self) -> &mut LayoutNode {
         self.revision = next_revision();
+        self.log.clear();
+        self.log_from = self.revision;
         &mut self.node
+    }
+
+    /// The box at `path`, to change it or anything inside it, and nothing
+    /// else. Counts as a change there, so the layout can keep the rest.
+    pub fn get_mut_at(&mut self, path: &[usize]) -> Option<&mut LayoutNode> {
+        self.note(std::slice::from_ref(&path));
+        node_at_mut(&mut self.node, path)
+    }
+
+    /// The whole tree, to change the boxes at `paths` and the boxes on the
+    /// way to them, as [`rux_style::refresh_names`] does. Counts as a change
+    /// at each of `paths`: what is on the way is laid out again anyway.
+    pub fn get_mut_touching(&mut self, paths: &[Vec<usize>]) -> &mut LayoutNode {
+        self.note(paths);
+        &mut self.node
+    }
+
+    fn note<P: AsRef<[usize]>>(&mut self, paths: &[P]) {
+        self.revision = next_revision();
+        if self.log.len() + paths.len() > LOG_LIMIT {
+            self.log.clear();
+            self.log_from = self.revision;
+            return;
+        }
+        for p in paths {
+            self.log.push((self.revision, p.as_ref().to_vec()));
+        }
     }
 
     /// Put a whole new tree in place.
     pub fn set(&mut self, node: LayoutNode) {
         self.revision = next_revision();
+        self.log.clear();
+        self.log_from = self.revision;
         self.node = node;
+    }
+
+    /// The boxes written since `revision`, by path, each with everything
+    /// inside it: what a layout of `revision` has to look at again, the rest
+    /// being as it was. `None` when that is not known, because a write could
+    /// have been anywhere since then.
+    pub fn touched_since(&self, revision: u64) -> Option<Vec<Vec<usize>>> {
+        if revision < self.log_from || revision > self.revision {
+            return None;
+        }
+        Some(self.log.iter().filter(|(r, _)| *r > revision).map(|(_, p)| p.clone()).collect())
     }
 
     /// A number that is the same only while the tree has not been written.
@@ -4262,7 +4318,7 @@ impl Document {
             let fresh_node = fresh.clone();
             let row = row_at(&fresh_root, path);
             let real = self.focused_shown();
-            if let Some(live) = node_at_mut(self.root.get_mut(), path) {
+            if let Some(live) = self.root.get_mut_at(path) {
                 *live = fresh_node;
                 apply_focus_in(live, self.focus.as_ref(), row.as_deref(), real.as_ref());
             }
@@ -4521,7 +4577,7 @@ impl Document {
             let (text, deps) = rux_style::eval_text_binding_tracked(binding, &mut self.engine);
             caught.extend(frame_end(frame, binding.boundary.as_deref()));
             binding.deps = deps;
-            if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
+            if let Some(node) = self.root.get_mut_at(&binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
                 if let Some(content) = node.text.as_mut() {
                     if content.text != text {
                         content.text = text;
@@ -4540,7 +4596,7 @@ impl Document {
             let frame = self.engine.boundary_open(binding.boundary.as_deref());
             let (mut text, color) = rux_style::eval_value_binding(binding, &mut self.engine);
             caught.extend(frame_end(frame, binding.boundary.as_deref()));
-            if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
+            if let Some(node) = self.root.get_mut_at(&binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
                 // A select shows its chosen option's label, not the value it holds.
                 if let (Some(meta), Some(options)) = (&node.option_meta, &node.options) {
                     if let Some(label) = meta.label_for(options, &text) {
@@ -4582,7 +4638,7 @@ impl Document {
             let frame = self.engine.boundary_open(binding.boundary.as_deref());
             let visible = self.engine.eval_bool(&binding.cond, &binding.locals);
             caught.extend(frame_end(frame, binding.boundary.as_deref()));
-            if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
+            if let Some(node) = self.root.get_mut_at(&binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
                 if node.hidden == visible {
                     node.hidden = !visible;
                     reworded.push(binding.path.clone());
@@ -4590,7 +4646,7 @@ impl Document {
             }
         }
         if !reworded.is_empty() {
-            rux_style::refresh_names(self.root.get_mut(), &reworded);
+            rux_style::refresh_names(self.root.get_mut_touching(&reworded), &reworded);
         }
         // `:src`: rewrite the image source and re-resolve it (path + intrinsic size).
         // `:d` rides with it: a `<path>`'s geometry, parsed again.
@@ -4601,7 +4657,7 @@ impl Document {
             let frame = self.engine.boundary_open(binding.boundary.as_deref());
             let raw = rux_style::eval_src_binding(binding, &mut self.engine);
             caught.extend(frame_end(frame, binding.boundary.as_deref()));
-            if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
+            if let Some(node) = self.root.get_mut_at(&binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
                 if node.path.is_some() {
                     node.path = Some(rux_layout::PathContent::parse(&raw));
                     continue;
@@ -4628,7 +4684,7 @@ impl Document {
                 .iter()
                 .find(|b| b.path == binding.path)
                 .map(|b| rux_style::eval_value_binding(b, &mut self.engine).0);
-            if let Some(node) = node_at_mut(self.root.get_mut(), &binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
+            if let Some(node) = self.root.get_mut_at(&binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
                 node.options = Some(opts);
                 node.option_meta = meta;
                 if let (Some(held), Some(meta), Some(options)) = (held, &node.option_meta, &node.options) {
@@ -4743,7 +4799,7 @@ impl Document {
                 std::mem::take(&mut fresh.children)
             };
             let real = self.focused_shown();
-            if let Some(live) = node_at_mut(self.root.get_mut(), p) {
+            if let Some(live) = self.root.get_mut_at(p) {
                 live.children = fresh_children;
                 // Put the caret back only within this rebuilt subtree. The rows
                 // carry their own keys, so a caret in a row that moved lands in
@@ -4765,7 +4821,7 @@ impl Document {
             }
             if let Some(fresh) = node_at(&fresh_root, p) {
                 let fresh_node = fresh.clone();
-                if let Some(live) = node_at_mut(self.root.get_mut(), p) {
+                if let Some(live) = self.root.get_mut_at(p) {
                     *live = fresh_node;
                 }
             }
@@ -4791,7 +4847,7 @@ impl Document {
             if let Some(fresh) = node_at_mut(&mut fresh_root, p) {
                 let fresh_node = std::mem::replace(fresh, LayoutNode::new(Default::default()));
                 let real = self.focused_shown();
-                if let Some(live) = node_at_mut(self.root.get_mut(), p) {
+                if let Some(live) = self.root.get_mut_at(p) {
                     *live = fresh_node;
                     apply_focus_in(live, self.focus.as_ref(), row.as_deref(), real.as_ref());
                 }
@@ -4847,7 +4903,7 @@ impl Document {
             let p = &parent.tree_path;
             // The rows being replaced go to the build, which moves the ones
             // it reuses back into place instead of copying them.
-            let live_children = node_at_mut(self.root.get_mut(), p).map(|n| std::mem::take(&mut n.children)).unwrap_or_default();
+            let live_children = self.root.get_mut_at(p).map(|n| std::mem::take(&mut n.children)).unwrap_or_default();
             let taken = self.registry.take_under(p);
             let frame = self.engine.boundary_open(parent.boundary.as_deref());
             let built = rux_style::rebuild_children(
@@ -4874,7 +4930,7 @@ impl Document {
             }
             let row = row_at(&self.root, p);
             let real = self.focused_shown();
-            if let Some(live) = node_at_mut(self.root.get_mut(), p) {
+            if let Some(live) = self.root.get_mut_at(p) {
                 live.children = children;
                 apply_focus_in(live, self.focus.as_ref(), row.as_deref(), real.as_ref());
             }
@@ -5020,7 +5076,7 @@ impl Document {
             self.registry.put_at(&taken.place, reg);
             let row = row_at(&self.root, &s.path);
             let real = self.focused_shown();
-            if let Some(live) = node_at_mut(self.root.get_mut(), &s.path) {
+            if let Some(live) = self.root.get_mut_at(&s.path) {
                 // An `r-for` row's key is put on its node by the list.
                 node.key = live.key.take();
                 *live = node;
@@ -5044,7 +5100,7 @@ impl Document {
                     self.registry.put_at(&taken.place, *reg);
                     let row = row_at(&self.root, &c.path);
                     let real = self.focused_shown();
-                    if let Some(live) = node_at_mut(self.root.get_mut(), &c.path) {
+                    if let Some(live) = self.root.get_mut_at(&c.path) {
                         // An `r-for` row's key is put on its node by the list,
                         // after the instance is expanded.
                         node.key = live.key.take();
