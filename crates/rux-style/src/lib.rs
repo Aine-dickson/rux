@@ -423,9 +423,10 @@ pub struct StyledBinding {
     pub ctx: Option<Rc<StyledCtx>>,
 }
 
-/// Everything one element of the document's own markup is built from besides
-/// the template and the state: its ancestors, the siblings before it, what
-/// it inherits and the scope it is read in. Kept for an element whose
+/// Everything one element of the document's own markup, or of a component's
+/// own template, is built from besides the template and the state: its
+/// ancestors, the siblings before it, what it inherits and the scope it is
+/// read in. Kept for an element whose
 /// `:class` or `:style` reads a signal, so a change to that signal can build
 /// the element again without building the whole document. See
 /// [`rebuild_styled`].
@@ -439,6 +440,26 @@ pub struct StyledCtx {
     locals: Locals,
     row: Option<String>,
     boundary: Option<String>,
+    /// For an element in a component's own template: which component, the
+    /// element's place in that template, and the instance it was built in.
+    /// `None` for the document's own markup.
+    owner: Option<StyledOwner>,
+}
+
+/// Where in a component an element [`StyledCtx`] stands for was written, and
+/// the components the build expanded it from (see [`make_components`]), held
+/// so the element's address in them stays its own.
+struct StyledOwner {
+    comp_tag: String,
+    rel: Vec<usize>,
+    key: String,
+    made: Rc<Components>,
+}
+
+thread_local! {
+    /// The components the build under way expands, as [`make_components`]
+    /// last answered.
+    static EXPANDING: std::cell::RefCell<Option<Rc<Components>>> = const { std::cell::RefCell::new(None) };
 }
 
 impl std::fmt::Debug for StyledCtx {
@@ -3548,6 +3569,7 @@ fn make_components(sfc: &Sfc, components: &HashMap<String, Sfc>, env: Environmen
                 }
             }
         });
+        EXPANDING.with(|e| *e.borrow_mut() = Some(Rc::clone(&comps)));
         return comps;
     }
     let before = WARNINGS.with(|w| std::mem::take(&mut *w.borrow_mut()));
@@ -3569,6 +3591,7 @@ fn make_components(sfc: &Sfc, components: &HashMap<String, Sfc>, env: Environmen
         }
         m.push(Made { doc, env, from: components.clone(), comps: Rc::clone(&comps), warned });
     });
+    EXPANDING.with(|e| *e.borrow_mut() = Some(Rc::clone(&comps)));
     comps
 }
 
@@ -8269,16 +8292,25 @@ fn build_node(
         )
     });
     // What it was built from, when a `:class` or `:style` on it reads a
-    // signal and it is in the document's own markup, outside any component's
-    // expansion, slot, route view or swap: so a change to that signal can
-    // build it again alone. See [`rebuild_styled`].
-    if reg.styled.len() > styled_from
-        && instance.is_none()
-        && slot.is_none()
-        && outlet.is_none()
-        && swap.is_none()
-        && TPL_OWNER.with(|o| o.borrow().is_empty())
-    {
+    // signal and it is in the document's own markup or a component's own
+    // template, outside slot content, a route view or a swap: so a change to
+    // that signal can build it again alone. See [`rebuild_styled`].
+    let place = if outlet.is_some() || swap.is_some() || reg.styled.len() == styled_from {
+        None
+    } else {
+        TPL_OWNER.with(|o| match (o.borrow().last(), instance) {
+            (None, None) if slot.is_none() => Some(None),
+            (Some(Some((owner, base))), Some(key)) => {
+                let made = EXPANDING.with(|e| e.borrow().clone())?;
+                tpl_path.get(*base..).map(|rel| {
+                    Some(StyledOwner { comp_tag: owner.clone(), rel: rel.to_vec(), key: key.to_string(), made })
+                })
+            }
+            _ => None,
+        })
+    };
+    if let Some(owner) = place {
+        let mut owner = Some(owner);
         let mut ctx = None;
         for b in reg.styled[styled_from..].iter_mut().filter(|b| b.path == path) {
             let ctx = ctx.get_or_insert_with(|| {
@@ -8291,6 +8323,7 @@ fn build_node(
                     locals: locals.clone(),
                     row: row.map(str::to_string),
                     boundary: OPEN_BOUNDARIES.with(|b| b.borrow().last().cloned()),
+                    owner: owner.take().flatten(),
                 })
             });
             b.ctx = Some(Rc::clone(ctx));
@@ -13400,6 +13433,7 @@ fn has_canvas(el: &Element) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub fn rebuild_styled(
     sfc: &Sfc,
+    components: &HashMap<String, Sfc>,
     namespaces: &HashMap<String, Namespace>,
     engine: &mut Engine,
     instances: &mut Instances,
@@ -13411,8 +13445,8 @@ pub fn rebuild_styled(
 ) -> Option<Vec<(LayoutNode, BindingRegistry)>> {
     let mut found = Vec::with_capacity(bindings.len());
     for binding in bindings {
-        let el = styled_target(sfc, namespaces, swaps, env, cache, binding)?;
-        found.push((binding, binding.ctx.as_ref()?, el));
+        let target = styled_target(sfc, components, namespaces, instances, swaps, env, cache, binding)?;
+        found.push((binding, binding.ctx.as_ref()?, target));
     }
     let (keep_siblings, sibling_step) = cache.shape?;
     // The registers a whole build sets up, as it sets them, once for them all.
@@ -13427,18 +13461,44 @@ pub fn rebuild_styled(
     KEEP_SIBLINGS.with(|k| k.set(keep_siblings));
     SIBLING_STEP.with(|s| s.set(sibling_step));
     let mut out = Vec::with_capacity(found.len());
-    for (binding, ctx, el) in found {
+    for (binding, ctx, target) in found {
         if let Some(key) = &ctx.boundary {
             OPEN_BOUNDARIES.with(|b| b.borrow_mut().push(key.clone()));
         }
         swaps.begin_part();
         let mut ancestors = ctx.ancestors.clone();
         let mut reg = BindingRegistry::default();
-        let mut node = build_node(
-            el, &rules, &comps, &mut ancestors, &ctx.prev, &ctx.inherited, engine, &ctx.locals,
-            &binding.path, &ctx.tpl_path, &mut reg, state, instances, swaps, None, None, None,
-            ctx.row.as_deref(), None,
-        );
+        let mut node = match (&target, &ctx.owner) {
+            (Target::Document(el), _) => build_node(
+                el, &rules, &comps, &mut ancestors, &ctx.prev, &ctx.inherited, engine, &ctx.locals,
+                &binding.path, &ctx.tpl_path, &mut reg, state, instances, swaps, None, None, None,
+                ctx.row.as_deref(), None,
+            ),
+            (Target::Component(_), None) => return None,
+            (Target::Component(made), Some(owner)) => {
+                let component = made.get(&owner.comp_tag)?;
+                let mut el = &component.template;
+                for &i in &owner.rel {
+                    el = *element_children(el).get(i)?;
+                }
+                let locals = owner_locals(instances, owner, &ctx.locals)?;
+                let base = ctx.tpl_path.len() - owner.rel.len();
+                TPL_OWNER.with(|o| o.borrow_mut().push(Some((owner.comp_tag.clone(), base))));
+                let expanding = EXPANDING.with(|e| e.replace(Some(Rc::clone(made))));
+                let node = in_file(component.file.clone(), || {
+                    in_namespace(&owner.comp_tag, || {
+                        build_node(
+                            el, &component.rules, &comps, &mut ancestors, &ctx.prev, &ctx.inherited, engine,
+                            &locals, &binding.path, &ctx.tpl_path, &mut reg, state, instances, swaps,
+                            Some(owner.key.as_str()), None, None, ctx.row.as_deref(), None,
+                        )
+                    })
+                });
+                TPL_OWNER.with(|o| o.borrow_mut().pop());
+                EXPANDING.with(|e| *e.borrow_mut() = expanding);
+                node
+            }
+        };
         if ctx.boundary.is_some() {
             OPEN_BOUNDARIES.with(|b| b.borrow_mut().pop());
         }
@@ -13458,33 +13518,78 @@ pub fn rebuild_styled(
 
 /// Whether [`rebuild_styled`] can build `binding`'s element on its own,
 /// asked of every one a change reaches before any is touched.
+#[allow(clippy::too_many_arguments)]
 pub fn can_rebuild_styled(
     sfc: &Sfc,
+    components: &HashMap<String, Sfc>,
     namespaces: &HashMap<String, Namespace>,
+    instances: &Instances,
     swaps: &Swaps,
     env: Environment,
     cache: &RowCache,
     binding: &StyledBinding,
 ) -> bool {
-    styled_target(sfc, namespaces, swaps, env, cache, binding).is_some()
+    styled_target(sfc, components, namespaces, instances, swaps, env, cache, binding).is_some()
+}
+
+/// The scope an element in a component is built in now: what it was built
+/// in, with the instance's state and props as they are now. A component's
+/// scope starts with its state and then its props, in order (see
+/// `expand_component`), and what follows, an `r-for` row's names, is kept.
+/// `None` when the scope no longer starts that way.
+fn owner_locals(instances: &Instances, owner: &StyledOwner, was: &Locals) -> Option<Locals> {
+    let instance = instances.get(&owner.key)?;
+    let now: Vec<&(String, Value)> = instance.state.iter().chain(&instance.props).collect();
+    if was.len() < now.len() || !was.iter().zip(&now).all(|((a, _), (b, _))| a == b) {
+        return None;
+    }
+    let mut locals = was.clone();
+    for (slot, (_, value)) in locals.iter_mut().zip(now) {
+        slot.1 = value.clone();
+    }
+    Some(locals)
 }
 
 /// The template element of `binding`, when it can be built alone. See
 /// [`rebuild_styled`].
+#[allow(clippy::too_many_arguments)]
 fn styled_target<'a>(
     sfc: &'a Sfc,
+    components: &'a HashMap<String, Sfc>,
     namespaces: &HashMap<String, Namespace>,
+    instances: &Instances,
     swaps: &Swaps,
     env: Environment,
     cache: &RowCache,
     binding: &StyledBinding,
-) -> Option<&'a Element> {
+) -> Option<Target<'a>> {
     let ctx = binding.ctx.as_ref()?;
     let (_, sibling_step) = cache.shape?;
     // A `+` or `~` after this element can match by its class, so a change to
     // that class can restyle what follows it, which a whole build answers.
     if sibling_step || cache.env != Some(env) || !swaps.is_empty() {
         return None;
+    }
+    if let Some(owner) = &ctx.owner {
+        // In a component's own template, found by its place there in what
+        // the build expanded (see `make_components`), and the instance it
+        // was built in still there with its scope in order.
+        // A document's components do not change while it is open, so the
+        // ones it was built from are the ones a whole build expands.
+        if owner.made.len() != components.len() {
+            return None;
+        }
+        let made = Rc::clone(&owner.made);
+        let mut el = &made.get(&owner.comp_tag)?.template;
+        for &i in &owner.rel {
+            el = *element_children(el).get(i)?;
+        }
+        if el as *const Element as usize != ctx.el {
+            return None;
+        }
+        owner_locals(instances, owner, &ctx.locals)?;
+        let plain = plain_subtree(el, namespaces.get(&owner.comp_tag)) && !has_canvas(el);
+        return plain.then_some(Target::Component(made));
     }
     let mut el = &sfc.template;
     for &i in &ctx.tpl_path {
@@ -13496,7 +13601,15 @@ fn styled_target<'a>(
         return None;
     }
     let document = namespaces.get(DOCUMENT_NAMESPACE);
-    (plain_subtree(el, document) && !has_canvas(el)).then_some(el)
+    (plain_subtree(el, document) && !has_canvas(el)).then_some(Target::Document(el))
+}
+
+/// What [`styled_target`] found: an element of the document's own markup,
+/// or one in a component, which is found again in the components the build
+/// expands.
+enum Target<'a> {
+    Document(&'a Element),
+    Component(Rc<Components>),
 }
 
 /// Build the children of the reconcilable `parent` again, without building

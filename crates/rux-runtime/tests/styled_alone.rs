@@ -1,6 +1,6 @@
-//! A `:class` or `:style` in the document's own markup that reads a signal is
-//! built again on its own when that signal changes, not by building the whole
-//! document. Debug builds build the whole document anyway, to check, and panic
+//! A `:class` or `:style` in the document's own markup or in a component's own
+//! template that reads a signal is built again on its own when that signal
+//! changes, not by building the whole document. Debug builds build the whole document anyway, to check, and panic
 //! on any difference in the tree or the bindings, so every test here is also a
 //! proof that the element came out as a whole build makes it.
 
@@ -150,4 +150,99 @@ fn a_patched_text_renames_its_button() {
     assert_eq!(button.access.label.as_deref(), Some("tapped 3"));
     assert_eq!(button.children[0].access.label.as_deref(), Some("tapped 3"));
     assert_eq!(d.whole_builds(), builds);
+}
+
+mod in_components {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use rux_runtime::Document;
+
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn project(files: &[(&str, &str)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "rux_styled_in_comp_{}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        for (rel, body) in files {
+            let path = dir.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+        dir
+    }
+
+    fn texts(n: &rux_layout::Node) -> Vec<String> {
+        let mut out: Vec<String> = n.text.iter().map(|t| t.text.trim().to_string()).collect();
+        for c in &n.children {
+            out.extend(texts(c));
+        }
+        out
+    }
+
+    fn lefts(n: &rux_layout::Node, out: &mut Vec<String>) {
+        if let Some(left) = n.style.inset[3] {
+            out.push(format!("{left:?}"));
+        }
+        for c in &n.children {
+            lefts(c, out);
+        }
+    }
+
+    fn tap_first(doc: &mut Document, label: &str) {
+        fn find<'a>(n: &'a rux_layout::Node, l: &str) -> Option<&'a rux_layout::Node> {
+            if n.on_tap.is_some() && texts(n).iter().any(|t| t == l) {
+                return Some(n);
+            }
+            n.children.iter().find_map(|c| find(c, l))
+        }
+        let node = find(&doc.root, label).unwrap_or_else(|| panic!("nothing says {label}")).clone();
+        assert!(doc.apply_handler_in(&node.on_tap.clone().unwrap(), node.instance.as_deref()));
+    }
+
+    const UI: &str = "<script>\nexport let x: int = signal(0);\nexport fn setX(v: int) { x = v; }\n</script>";
+    const PANE: &str = "<template><view class=\"pane\">\
+        <view @tap=\"n = n + 1\"><text>inc {{ label }}</text></view>\
+        <view class=\"ghost\" :style=\"`left: ${ui.x}px`\"><text>{{ label }} {{ n }}</text></view>\
+        </view></template>\n\
+        <style>\n.ghost { position: absolute; }\n</style>\n\
+        <script>\nuse stores::ui;\nprop label: string;\nlet n = signal(0);\n</script>";
+    const APP: &str = "<template><screen><pane label=\"a\" /><pane label=\"b\" /></screen></template>\n\
+        <script>\nuse components::pane;\nuse stores::ui;\n</script>";
+
+    /// A `:style` in a component's own template that reads a store's signal
+    /// is built again on its own, in each instance, with no whole build.
+    #[test]
+    fn a_style_in_a_component_is_built_alone() {
+        let dir = project(&[("stores/ui.rux", UI), ("components/pane.rux", PANE), ("app.rux", APP)]);
+        let mut d = Document::load(dir.join("app.rux")).expect("loads");
+        let (whole, spliced, alone) = (d.whole_builds(), d.splice_builds(), d.styled_built_alone());
+        for v in 1..4 {
+            assert!(d.apply_handler(&format!("ui.setX({});", v * 10)));
+        }
+        assert_eq!((d.whole_builds(), d.splice_builds()), (whole, spliced), "no whole build");
+        assert_eq!(d.styled_built_alone() - alone, 3);
+        let mut out = Vec::new();
+        lefts(&d.root, &mut out);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(out.iter().all(|l| l.contains("30")), "{out:?}");
+    }
+
+    /// Built alone, it reads the instance's state as it is now, not as it
+    /// was when the element was last built: the text inside moved with its
+    /// own patch in between.
+    #[test]
+    fn a_style_in_a_component_reads_the_state_as_it_is_now() {
+        let dir = project(&[("stores/ui.rux", UI), ("components/pane.rux", PANE), ("app.rux", APP)]);
+        let mut d = Document::load(dir.join("app.rux")).expect("loads");
+        tap_first(&mut d, "inc b");
+        tap_first(&mut d, "inc b");
+        assert!(texts(&d.root).iter().any(|t| t == "b 2"), "{:?}", texts(&d.root));
+        assert!(d.apply_handler("ui.setX(5);"));
+        let shown = texts(&d.root);
+        assert!(shown.iter().any(|t| t == "b 2") && shown.iter().any(|t| t == "a 0"), "{shown:?}");
+    }
 }
