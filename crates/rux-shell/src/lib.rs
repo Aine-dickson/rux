@@ -4812,6 +4812,13 @@ impl App {
         // selection drag has to start, so by here the tap is on something else.
         // Tapping elsewhere drops focus.
         self.set_focus(None);
+        // The field left commits and blurs before the tap's own handler runs,
+        // as a browser orders them, not after it. Run afterwards, a `@blur`
+        // that closes an editor undid what the tap had just opened: tapping a
+        // second field in Mava Studio's properties pane closed it again, and
+        // only a second tap opened it. Not from inside the focus change, so
+        // the usual reason to queue holds (see `dispatch_key`).
+        self.flush_field_events();
 
         // The topmost box under the pointer takes the tap, and runs its own
         // `@tap` or its nearest ancestor's, as a click bubbles in CSS. A box
