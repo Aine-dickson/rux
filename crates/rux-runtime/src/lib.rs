@@ -4789,8 +4789,20 @@ impl Document {
             }
             let frame = self.engine.boundary_open(binding.boundary.as_deref());
             let (mut text, color) = rux_style::eval_value_binding(binding, &mut self.engine);
+            // What a screen reader is told it holds, as the build words it.
+            let said = Some(self.engine.eval_display(&binding.model, &binding.locals)).filter(|v| !v.is_empty());
             caught.extend(frame_end(frame, binding.boundary.as_deref()));
             if let Some(node) = self.root.get_mut_at(&binding.path).filter(|_| !behind_remote(&shown, &binding.path)) {
+                // A box or switch says checked, not a value.
+                if !matches!(
+                    node.access.role,
+                    rux_layout::AccessRole::CheckBox
+                        | rux_layout::AccessRole::RadioButton
+                        | rux_layout::AccessRole::Switch
+                        | rux_layout::AccessRole::Button
+                ) {
+                    node.access.value = said;
+                }
                 // A select shows its chosen option's label, not the value it holds.
                 if let (Some(meta), Some(options)) = (&node.option_meta, &node.options) {
                     if let Some(label) = meta.label_for(options, &text) {
@@ -4812,6 +4824,9 @@ impl Document {
                                 content.rich = Some(rich);
                             }
                         }
+                    }
+                    if content.text != text {
+                        reworded.push(binding.path.clone());
                     }
                     content.text = text;
                     content.color = color;
@@ -5132,6 +5147,9 @@ impl Document {
             }
             self.registry.put_under(p, &taken.place, rebuilt.reg, rebuilt.deps);
         }
+        // A name taken from the words inside is taken again where the words
+        // were built again, as a whole build takes it.
+        rux_style::refresh_names(self.root.get_mut_touching(roots), roots);
         self.diagnostics.warnings = self.fresh_warnings();
         // A failed boundary is shown by the next build, which the proof's
         // whole build would already have shown.
@@ -5333,8 +5351,10 @@ impl Document {
             };
             nodes
         };
+        let mut built_paths: Vec<Vec<usize>> = Vec::new();
         for (s, (mut node, reg)) in restyled.iter().zip(nodes) {
             built += 1;
+            built_paths.push(s.path.clone());
             resolve_images(&mut node, &self.base);
             self.registry.replace_at(&s.path, reg);
             let row = row_at(&self.root, &s.path);
@@ -5356,9 +5376,17 @@ impl Document {
                         b.deps = deps;
                     }
                 }
+                rux_style::Alone::Held { deps, moved } => {
+                    if let Some(b) = self.registry.components.iter_mut().find(|b| b.path == c.path) {
+                        b.deps = deps;
+                    }
+                    let inside = instances_under(&self.root, &c.path);
+                    rux_style::refresh_held(&mut self.registry, &mut self.instances, &c.path, &inside, &moved);
+                }
                 rux_style::Alone::Covered => {}
                 rux_style::Alone::Built { mut node, reg } => {
                     built += 1;
+                    built_paths.push(c.path.clone());
                     resolve_images(&mut node, &self.base);
                     self.registry.replace_at(&c.path, *reg);
                     let row = row_at(&self.root, &c.path);
@@ -5372,6 +5400,10 @@ impl Document {
                     }
                 }
             }
+        }
+        let replaced: Vec<Vec<usize>> = built_paths;
+        if !replaced.is_empty() {
+            rux_style::refresh_names(self.root.get_mut_touching(&replaced), &replaced);
         }
         if !hit.is_empty() || !forced.is_empty() {
             self.components_alone += 1;
@@ -5429,6 +5461,7 @@ impl Document {
                 apply_focus_in(live, self.focus.as_ref(), row.as_deref(), real.as_ref());
             }
         }
+        rux_style::refresh_names(&mut expected, hit);
         assert_eq!(
             format!("{:#?}", self.root),
             format!("{expected:#?}"),
@@ -5477,6 +5510,7 @@ impl Document {
                 apply_focus_in(live, self.focus.as_ref(), row.as_deref(), real.as_ref());
             }
         }
+        rux_style::refresh_names(&mut expected, roots);
         assert_eq!(
             format!("{:#?}", self.root),
             format!("{expected:#?}"),
@@ -7046,7 +7080,25 @@ impl Document {
         // above, so a listener that rebuilds rebuilds against the state the
         // handler left, not the state it started from.
         let mut fired = false;
-        for (event, payload) in rux_script::take_emissions() {
+        let emissions = rux_script::take_emissions();
+        // What it moved of its own state is put on screen before a listener
+        // runs: the listener's change can leave this instance where it is (its
+        // caller's props moved only where it does not read them), and the
+        // instance would show its old state until the patch after it.
+        let heard = emissions.iter().any(|(event, _)| self.instances[key].listeners.iter().any(|(n, _)| n == event));
+        let mut before = before;
+        let mut moved = moved;
+        if moved && heard {
+            fired = true;
+            if !self.patch_instance(key, &before) {
+                self.rebuild();
+            }
+            if let Some(entry) = self.instances.get(key) {
+                before = entry.state.clone();
+            }
+            moved = false;
+        }
+        for (event, payload) in emissions {
             let listener = self.instances[key]
                 .listeners
                 .iter()
@@ -7925,6 +7977,9 @@ impl Document {
                     continue;
                 }
                 self.mounted_instances.insert(fresh.key.clone());
+                // What the build drew it with, to patch what its computeds
+                // and effects move below.
+                let drawn = self.instances.get(&fresh.key).map(|i| i.state.clone());
                 // The instance gets its own copies, with their own dependency
                 // sets, before any hook runs: a `mounted` body reading a
                 // computed should see the value, not the initial `let`.
@@ -7954,10 +8009,21 @@ impl Document {
                 // starts as and whatever an effect replaced. Rebuilt below,
                 // once for the round and before the frame is presented, so
                 // this is invisible rather than a flash of the wrong value.
+                // What moved in its own state is patched where it is read, as
+                // a handler's write to it is, and only what cannot be patched
+                // waits for the rebuild: selecting on Mava's Styles tab mounts
+                // fields whose effects rebuilt the whole window, 30% of the
+                // selection.
                 if self.instance_computeds.contains_key(&fresh.key)
                     || self.instance_effects.contains_key(&fresh.key)
                 {
-                    stale = true;
+                    let moved = match (&drawn, self.instances.get(&fresh.key)) {
+                        (Some(was), Some(now)) => now.state != *was,
+                        _ => false,
+                    };
+                    if moved && !self.patch_instance(&fresh.key, drawn.as_deref().unwrap_or_default()) {
+                        stale = true;
+                    }
                 }
                 let bodies = self
                     .component_hooks
