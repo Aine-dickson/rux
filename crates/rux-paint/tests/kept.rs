@@ -108,3 +108,22 @@ fn a_transform_opened_in_a_kept_run_carries_on_after_it() {
     let moved = |s: &vello::Scene| s.encoding().transforms.iter().any(|t| t.translation[0] == 50.0);
     assert!(moved(&scene) && moved(&fresh), "the second run is drawn moved");
 }
+
+/// A clip that opens in one run and closes in the next is drawn where it
+/// is, not kept: a kept run is a scene of its own, and a scene cannot close
+/// what another opened.
+#[test]
+fn a_clip_across_two_runs_is_drawn_not_kept() {
+    let (mut text, mut images, mut kept) = (TextEngine::new(), ImageCache::new(), SceneCache::new());
+    let mut items = screen();
+    items[10] = Paint::PushClip { x: 0.0, y: 0.0, width: 100.0, height: 100.0, radius: [0.0; 4], radius_y: None };
+    items[20] = Paint::PopClip;
+    let first = build_scene_within_kept(&items, &mut text, &mut images, false, VIEW, &mut kept);
+    let second = build_scene_within_kept(&items, &mut text, &mut images, false, VIEW, &mut kept);
+    assert_eq!(kept.last_frame().1, 2, "the two runs the clip spans are drawn each time");
+    let fresh = build_scene_within(&items, &mut text, &mut images, false, VIEW);
+    for s in [&first, &second] {
+        assert_eq!(s.encoding().n_open_clips, 0, "every layer closed");
+        assert_eq!(s.encoding().draw_tags.len(), fresh.encoding().draw_tags.len());
+    }
+}

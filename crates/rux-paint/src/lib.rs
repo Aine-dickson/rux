@@ -1466,6 +1466,28 @@ fn keepable(item: &Paint) -> bool {
     }
 }
 
+/// Whether every layer `run` opens it also closes, and it closes none it
+/// did not open: a kept run is a scene of its own, and a scene cannot close
+/// a clip or a fade that another scene opened (Mava's MS-048, where icons
+/// and menus inside a clip that began in the run before went undrawn).
+fn balanced(run: &[Paint], shown: Option<&[bool]>) -> bool {
+    let mut open = 0usize;
+    for (i, item) in run.iter().enumerate() {
+        if shown.is_some_and(|s| !s[i]) {
+            continue;
+        }
+        match item {
+            Paint::PushClip { .. } | Paint::PushShapeClip { .. } | Paint::PushOpacity { .. } => open += 1,
+            Paint::PopClip | Paint::PopOpacity => {
+                let Some(left) = open.checked_sub(1) else { return false };
+                open = left;
+            }
+            _ => {}
+        }
+    }
+    open == 0
+}
+
 /// Whether `item` draws a caret, so its run depends on whether one shows.
 fn has_caret(item: &Paint) -> bool {
     matches!(item, Paint::Text(t) if t.content.caret.is_some())
@@ -1554,7 +1576,7 @@ fn build(
                 let end = (i + RUN).min(items.len());
                 let run = &items[i..end];
                 let seen = shown.map(|s| &s[i..end]);
-                if run.iter().all(keepable) {
+                if run.iter().all(keepable) && balanced(run, seen) {
                     let caret = run.iter().any(has_caret).then_some(caret_visible);
                     let had = k.get(at, run, seen, &tstack, caret);
                     if cfg!(debug_assertions) || had.is_none() {
