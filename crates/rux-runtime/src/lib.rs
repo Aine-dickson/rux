@@ -4329,7 +4329,7 @@ impl Document {
             }
         }
         for s in &styled {
-            if !rux_style::can_rebuild_styled(&self.sfc, &self.namespaces, &self.swaps, self.environment, &self.rows, s) {
+            if !rux_style::can_rebuild_styled(&self.sfc, &self.components, &self.namespaces, &self.instances, &self.swaps, self.environment, &self.rows, s) {
                 return false;
             }
         }
@@ -4360,6 +4360,7 @@ impl Document {
         } else {
             let Some(built) = rux_style::rebuild_styled(
                 &self.sfc,
+                &self.components,
                 &self.namespaces,
                 &mut self.engine,
                 &mut self.instances,
@@ -5196,7 +5197,7 @@ impl Document {
             return false;
         }
         for s in &restyled {
-            if !rux_style::can_rebuild_styled(&self.sfc, &self.namespaces, &self.swaps, self.environment, &self.rows, s) {
+            if !rux_style::can_rebuild_styled(&self.sfc, &self.components, &self.namespaces, &self.instances, &self.swaps, self.environment, &self.rows, s) {
                 return false;
             }
         }
@@ -5235,6 +5236,7 @@ impl Document {
         } else {
             let Some(nodes) = rux_style::rebuild_styled(
                 &self.sfc,
+                &self.components,
                 &self.namespaces,
                 &mut self.engine,
                 &mut self.instances,
@@ -7072,8 +7074,12 @@ impl Document {
                     slot.1 = value.clone();
                 }
             };
+            // Every one of this instance's, whatever it reads: an element in it
+            // may be built again on its own later (`rebuild_styled`), and what
+            // it records is then held against a whole build, which records
+            // the live state in each.
             for b in &mut self.registry.text {
-                if !b.deps.is_disjoint(&moved) && mine(&b.path) {
+                if mine(&b.path) {
                     refresh(&mut b.locals);
                 }
             }
@@ -7086,12 +7092,12 @@ impl Document {
                 }
             }
             for b in &mut self.registry.show {
-                if !b.deps.is_disjoint(&moved) && mine(&b.path) {
+                if mine(&b.path) {
                     refresh(&mut b.locals);
                 }
             }
             for b in self.registry.src.iter_mut().chain(self.registry.options.iter_mut()) {
-                if !b.deps.is_disjoint(&moved) && mine(&b.path) {
+                if mine(&b.path) {
                     refresh(&mut b.locals);
                 }
             }
