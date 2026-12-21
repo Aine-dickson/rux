@@ -266,6 +266,10 @@ pub struct Sfc {
     pub template: Element,
     pub style: String,
     pub script: String,
+    /// The script as written. Loading a component takes its props, computeds,
+    /// effects and hooks out of [`Sfc::script`], and what it reads of its
+    /// props is read from all of them, so from this.
+    pub script_written: String,
     /// 1-based line in the *file* where `style`'s first character sits.
     ///
     /// The later stages parse `style` on its own, so everything they know a
@@ -520,6 +524,7 @@ pub fn parse_sfc(src: &str) -> Result<Sfc, ParseError> {
             template: Element { tag: "view".to_string(), attrs: Vec::new(), children: Vec::new(), line: 1 },
             style: String::new(),
             style_line: 1,
+            script_written: script.clone(),
             script,
             script_line,
             style_src: Vec::new(),
@@ -627,6 +632,7 @@ pub fn parse_sfc(src: &str) -> Result<Sfc, ParseError> {
         template,
         style,
         style_line,
+        script_written: script.clone(),
         script,
         script_line,
         style_src,

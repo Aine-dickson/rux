@@ -192,6 +192,21 @@ impl PartialEq for Opaque {
 }
 
 impl Value {
+    /// `==`, with a list both hold taken as equal without reading it: a value
+    /// handed down unchanged shares its lists, and a list of a screen's rows
+    /// compared item by item cost more than what it was compared to spare.
+    pub fn same(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::List(a), Value::List(b)) => {
+                std::rc::Rc::ptr_eq(a, b) || (a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.same(y)))
+            }
+            (Value::Map(a), Value::Map(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|((k, x), (l, y))| k == l && x.same(y))
+            }
+            _ => self == other,
+        }
+    }
+
     /// A list of `items`.
     pub fn list(items: Vec<Value>) -> Value {
         Value::List(items.into())

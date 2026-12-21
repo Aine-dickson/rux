@@ -51,6 +51,7 @@ mod color;
 /// Logical properties (`margin-inline-start` and the rest), put on a side.
 mod layer;
 mod logical;
+mod prop_reads;
 
 /// Whether a declaration is one a browser would keep, asked before the cascade.
 mod validity;
@@ -324,6 +325,7 @@ pub struct StructuralParent {
 /// the state: the ancestors selectors match against (the parent last), what
 /// they inherit, and the loop locals in scope. Kept so a reconcile can build
 /// one list without building the whole document. See [`rebuild_children`].
+#[derive(Clone)]
 pub struct ListCtx {
     /// The parent's template element, by address, to be sure the template
     /// path still finds the same one.
@@ -451,6 +453,7 @@ pub struct ComponentBinding {
 /// state: where the tag is written, the caller's scope, the ancestors and
 /// what they hand down. Kept so a reconcile can expand one instance whose
 /// props moved without building the whole document. See [`rebuild_components`].
+#[derive(Clone)]
 pub struct CompCtx {
     /// The component whose template the tag is written in, `None` for the
     /// document's own, and the tag's place in it, by element children.
@@ -510,6 +513,7 @@ pub struct StyledBinding {
 /// `:class` or `:style` reads a signal, so a change to that signal can build
 /// the element again without building the whole document. See
 /// [`rebuild_styled`].
+#[derive(Clone)]
 pub struct StyledCtx {
     /// The element, by address, to be sure the template path still finds it.
     el: usize,
@@ -529,6 +533,7 @@ pub struct StyledCtx {
 /// Where in a component an element [`StyledCtx`] stands for was written, and
 /// the components the build expanded it from (see [`make_components`]), held
 /// so the element's address in them stays its own.
+#[derive(Clone)]
 struct StyledOwner {
     comp_tag: String,
     rel: Vec<usize>,
@@ -1021,6 +1026,60 @@ struct Component {
     prop_types: Vec<Option<rux_script::types::Type>>,
     /// What a declared name in one of those stands for.
     types: HashMap<String, rux_script::validate::Decl>,
+    /// What its own template and script read of each of `props`, in order.
+    /// See [`prop_reads`].
+    prop_uses: Vec<prop_reads::PropUse>,
+    /// `types`, as a number two components with the same types share, for
+    /// [`FITTED`].
+    types_print: u64,
+}
+
+/// The `types` of a component as one number. See [`Component::types_print`].
+fn types_print(types: &HashMap<String, rux_script::validate::Decl>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut sorted: Vec<_> = types.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    sorted.hash(&mut h);
+    h.finish()
+}
+
+thread_local! {
+    /// Props lately found to fit their types, with the types they were held
+    /// to and the declared names those read through: one record of a whole
+    /// screen (Mava's view) is handed to every pane and checked field by field
+    /// in each, 8% of a selection.
+    static FITTED: std::cell::RefCell<Vec<(u64, rux_script::types::Type, Value)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Whether `value` fits `ty`, as [`rux_script::validate::fits`] says, asked
+/// once for a value handed to many instances.
+fn fits_once(
+    value: &Value,
+    ty: &rux_script::types::Type,
+    print: u64,
+    named: &dyn Fn(&str) -> Option<rux_script::validate::Decl>,
+) -> bool {
+    // A small value is checked faster than it is looked up.
+    if !matches!(value, Value::Map(_) | Value::List(_)) {
+        return rux_script::validate::fits(value, ty, named);
+    }
+    let seen = FITTED.with(|f| f.borrow().iter().any(|(p, t, v)| *p == print && t == ty && v.same(value)));
+    if seen {
+        return true;
+    }
+    let fits = rux_script::validate::fits(value, ty, named);
+    if fits {
+        FITTED.with(|f| {
+            let mut f = f.borrow_mut();
+            if f.len() >= 16 {
+                f.remove(0);
+            }
+            f.push((print, ty.clone(), value.clone()));
+        });
+    }
+    fits
 }
 
 impl Component {
@@ -3613,6 +3672,7 @@ fn same_component(a: &Sfc, b: &Sfc) -> bool {
         && a.style_includes.len() == b.style_includes.len()
         && a.style_includes.iter().zip(&b.style_includes).all(|(x, y)| x.css == y.css)
         && a.script == b.script
+        && a.script_written == b.script_written
         && a.props == b.props
         && a.types == b.types
         && a.template == b.template
@@ -3704,6 +3764,17 @@ fn make_components_now(sfc: &Sfc, components: &HashMap<String, Sfc>, env: Enviro
                         .iter()
                         .filter_map(|(n, t)| Some((n.clone(), rux_script::types::parse_decl(t).ok()?)))
                         .collect(),
+                    types_print: types_print(
+                        &c.types
+                            .iter()
+                            .filter_map(|(n, t)| Some((n.clone(), rux_script::types::parse_decl(t).ok()?)))
+                            .collect(),
+                    ),
+                    prop_uses: prop_reads::prop_uses(
+                        &c.template,
+                        &c.script_written,
+                        &c.props.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+                    ),
                 },
             )
         })
@@ -10824,6 +10895,9 @@ fn component_props(
     caller: Option<&str>,
     instances: &Instances,
     extra_props: &Locals,
+    // What the instance was given last, already held to what it declares: a
+    // prop given the same is not held to it again.
+    known: Option<&Locals>,
 ) -> (Locals, HashSet<String>, Vec<(String, String)>) {
     let mut props: Locals = Vec::new();
     let mut prop_deps: HashSet<String> = HashSet::new();
@@ -10891,7 +10965,10 @@ fn component_props(
     let written_tag = if el.tag == "route" { el.attr("view").unwrap_or("route") } else { el.tag.as_str() };
     props.retain(|(name, value)| {
         let Some(ty) = component.prop_type(name) else { return true };
-        if rux_script::validate::fits(value, ty, &named) {
+        if known.is_some_and(|k| k.iter().any(|(n, v)| n == name && v.same(value))) {
+            return true;
+        }
+        if fits_once(value, ty, component.types_print, &named) {
             return true;
         }
         let written = el.attrs.iter().find(|a| a.name.trim_start_matches(':').replace('-', "_") == *name);
@@ -11013,7 +11090,9 @@ fn expand_component(
     // pseudo-classes land on the component's own root either way.
     swap: Option<SwapSide>,
 ) -> LayoutNode {
-    let (props, prop_deps, listeners) = component_props(el, component, engine, parent_locals, caller, instances, extra_props);
+    let known = instances.get(&instance_key(tpl_path, row)).map(|i| &i.props);
+    let (props, prop_deps, listeners) =
+        component_props(el, component, engine, parent_locals, caller, instances, extra_props, known);
     // Reconcile this component instance in place when a prop's signals change.
     // What it was expanded from is filled in below, once it is known.
     // Recorded whatever its props read, signals or not: a hover inside it
@@ -13308,6 +13387,103 @@ pub enum Alone {
     /// Inside another instance of the same call that was expanded again,
     /// which built it too: nothing of its own to put in place.
     Covered,
+    /// Its props moved only in fields nothing in it reads, so nothing it
+    /// shows can have moved either: the signals they read now, and each prop
+    /// that moved, by every name it is known by inside, as it was and as it
+    /// is. What it and the instances in it recorded is brought up to date
+    /// with [`refresh_held`].
+    Held { deps: HashSet<String>, moved: Vec<HeldProp> },
+}
+
+/// A prop of an instance left as it was by [`rebuild_components`] although it
+/// moved, in fields nothing inside reads.
+#[derive(Debug)]
+pub struct HeldProp {
+    /// Its name, and the names of the props inside it is handed on to whole.
+    pub names: HashSet<String>,
+    pub was: Value,
+    pub now: Value,
+}
+
+/// Whether props `now` are `was` in everything their instance reads: the
+/// same props in the same order, each equal where it is read whole, and in the
+/// fields it reads where only those are.
+fn props_read_same(was: &Locals, now: &Locals, reads: &[(String, Rc<prop_reads::Reads>)]) -> bool {
+    was.len() == now.len()
+        && was.iter().zip(now).all(|((wn, wv), (nn, nv))| {
+            if wn != nn {
+                return false;
+            }
+            let fields = reads.iter().find(|(n, _)| n == wn).and_then(|(_, r)| r.fields.as_ref());
+            match (fields, wv, nv) {
+                (Some(fields), Value::Map(w), Value::Map(n)) => fields.iter().all(|f| {
+                    match (w.iter().find(|(k, _)| k == f), n.iter().find(|(k, _)| k == f)) {
+                        (Some((_, a)), Some((_, b))) => a.same(b),
+                        (None, None) => true,
+                        _ => false,
+                    }
+                }),
+                _ => wv.same(nv),
+            }
+        })
+}
+
+/// Bring what the instance at `under` and everything in it recorded up to
+/// date with props it was left with ([`Alone::Held`]): each local and each
+/// instance's prop that held a moved prop as it was, under one of its names,
+/// holds it as it is now. Nothing it shows reads what moved, so this changes
+/// no value anything shows, only what a later build of part of it starts
+/// from and what a whole build would record.
+pub fn refresh_held(reg: &mut BindingRegistry, instances: &mut Instances, under: &[usize], inside: &HashSet<String>, moved: &[HeldProp]) {
+    let swap = |name: &str, v: &mut Value| -> bool {
+        for m in moved {
+            if m.names.contains(name) && v.same(&m.was) {
+                *v = m.now.clone();
+                return true;
+            }
+        }
+        false
+    };
+    let refresh = |locals: &mut Locals| {
+        for (n, v) in locals.iter_mut() {
+            swap(n, v);
+        }
+    };
+    let stale = |locals: &Locals| locals.iter().any(|(n, v)| moved.iter().any(|m| m.names.contains(n) && v.same(&m.was)));
+    let mine = |p: &[usize]| p.starts_with(under);
+    for b in reg.text.iter_mut().filter(|b| mine(&b.path)) {
+        refresh(&mut b.locals);
+    }
+    for b in reg.value.iter_mut().filter(|b| mine(&b.path)) {
+        refresh(&mut b.locals);
+    }
+    for b in reg.show.iter_mut().filter(|b| mine(&b.path)) {
+        refresh(&mut b.locals);
+    }
+    for b in reg.src.iter_mut().chain(reg.options.iter_mut()).filter(|b| mine(&b.path)) {
+        refresh(&mut b.locals);
+    }
+    for b in reg.structural_parents.iter_mut().filter(|b| mine(&b.tree_path)) {
+        if let Some(ctx) = b.ctx.as_mut().filter(|c| stale(&c.locals)) {
+            refresh(&mut Rc::make_mut(ctx).locals);
+        }
+    }
+    // Its own tag's scope is its caller's, which did not move.
+    for b in reg.components.iter_mut().filter(|b| b.path.len() > under.len() && mine(&b.path)) {
+        if let Some(ctx) = b.ctx.as_mut().filter(|c| stale(&c.parent_locals)) {
+            refresh(&mut Rc::make_mut(ctx).parent_locals);
+        }
+    }
+    for b in reg.styled.iter_mut().filter(|b| mine(&b.path)) {
+        if let Some(ctx) = b.ctx.as_mut().filter(|c| stale(&c.locals)) {
+            refresh(&mut Rc::make_mut(ctx).locals);
+        }
+    }
+    for key in inside {
+        if let Some(i) = instances.get_mut(key) {
+            refresh(&mut i.props);
+        }
+    }
 }
 
 /// The component instance `binding` stands for, looked at again on its own,
@@ -13372,7 +13548,13 @@ pub fn rebuild_components(
         }
         let component = comps.get(&ctx.comp_tag)?;
         let shown = under.get(i).unwrap_or(&none);
-        let alone = rebuild_one(engine, instances, swaps, state, env, &comps, component, binding, ctx, el, force, shown);
+        let reads: Vec<(String, Rc<prop_reads::Reads>)> = component
+            .props
+            .iter()
+            .map(|p| (p.name.clone(), prop_reads::reads_of(&comps, namespaces, &ctx.comp_tag, &p.name)))
+            .collect();
+        let alone =
+            rebuild_one(engine, instances, swaps, state, env, &comps, component, binding, ctx, el, force, shown, &reads);
         if matches!(alone, Alone::Built { .. }) {
             built.push(&binding.path);
         }
@@ -13396,6 +13578,7 @@ fn rebuild_one(
     el: &Element,
     force: bool,
     shown: &HashSet<String>,
+    reads: &[(String, Rc<prop_reads::Reads>)],
 ) -> Alone {
     CURRENT_FILE.with(|c| *c.borrow_mut() = ctx.namespace.clone());
     if let Some(key) = &ctx.boundary {
@@ -13416,10 +13599,38 @@ fn rebuild_one(
     }
     let out = in_file(ctx.file.clone(), || {
         let (props, deps, listeners) =
-            component_props(el, component, engine, &parent_locals, ctx.caller.as_deref(), instances, &Locals::new());
-        let held = instances.get(&ctx.key).is_some_and(|i| i.props == props && i.listeners == listeners);
+            component_props(
+                el,
+                component,
+                engine,
+                &parent_locals,
+                ctx.caller.as_deref(),
+                instances,
+                &Locals::new(),
+                instances.get(&ctx.key).map(|i| &i.props),
+            );
+        let held = instances.get(&ctx.key).is_some_and(|i| i.listeners == listeners && props_read_same(&i.props, &props, reads));
         if held && !force {
-            return Alone::Same { deps };
+            // A prop that moved where nothing inside reads it (Mava's whole
+            // view handed to every pane, which reads a few of its fields):
+            // the instance is kept, and given what it is given now.
+            let Some(instance) = instances.get_mut(&ctx.key) else { return Alone::Same { deps } };
+            let moved: Vec<HeldProp> = instance
+                .props
+                .iter()
+                .zip(&props)
+                .filter(|((_, was), (_, now))| !was.same(now))
+                .map(|((name, was), (_, now))| HeldProp {
+                    names: reads.iter().find(|(n, _)| n == name).map(|(_, r)| r.names.clone()).unwrap_or_else(|| HashSet::from([name.clone()])),
+                    was: was.clone(),
+                    now: now.clone(),
+                })
+                .collect();
+            if moved.is_empty() {
+                return Alone::Same { deps };
+            }
+            instance.props = props;
+            return Alone::Held { deps, moved };
         }
         // The instances inside it are reached again by its expansion, or have
         // left with what it no longer shows.
