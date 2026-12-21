@@ -277,16 +277,20 @@ impl V {
                 Err(_) => V::str(format!("{o:?}")),
             },
             Value::List(items) => converted::into(items),
-            Value::Map(entries) => {
-                let shape = Shape::open(entries.iter().map(|(k, _)| k.as_str()));
-                // A name twice: a map, the later entry replacing the earlier.
-                if entries.iter().enumerate().any(|(i, (k, _))| shape.slot(k) != Some(i)) {
-                    return V::Map(Rc::new(entries.iter().map(|(k, v)| (k.clone(), V::from_value(v))).collect()));
-                }
-                let vals = entries.iter().map(|(_, v)| V::from_value(v)).collect();
-                V::Rec(Rc::new(Record { shape, vals }))
-            }
+            Value::Map(entries) if entries.len() >= converted::MAP_LONG => converted::map(v, entries),
+            Value::Map(entries) => V::from_map(entries),
         }
+    }
+
+    /// A map's entries from the runtime, converted as [`V::from_value`] does.
+    fn from_map(entries: &[(String, Value)]) -> V {
+        let shape = Shape::open(entries.iter().map(|(k, _)| k.as_str()));
+        // A name twice: a map, the later entry replacing the earlier.
+        if entries.iter().enumerate().any(|(i, (k, _))| shape.slot(k) != Some(i)) {
+            return V::Map(Rc::new(entries.iter().map(|(k, v)| (k.clone(), V::from_value(v))).collect()));
+        }
+        let vals = entries.iter().map(|(_, v)| V::from_value(v)).collect();
+        V::Rec(Rc::new(Record { shape, vals }))
     }
 
     /// Field `name` of a map or a record, as a read finds it: `None` where
@@ -464,6 +468,55 @@ mod converted {
         v
     }
 
+    /// A map this many entries long is remembered once converted, by where
+    /// its entries are, for the next run handed the same map: a record of a
+    /// whole screen's state (Mava's view) is handed to every binding of a
+    /// component that reads it.
+    pub(super) const MAP_LONG: usize = 32;
+    /// Past this many, the remembered maps are forgotten and begun again.
+    /// A map's copy holds its own text, so few are kept.
+    const MAP_CAP: usize = 32;
+
+    thread_local! {
+        /// Each map converted, by the address and length of its entries: a
+        /// copy of the map as it was, and what it became.
+        static MAPS: RefCell<HashMap<(usize, usize), (Value, V)>> = RefCell::new(HashMap::new());
+    }
+
+    /// `whole`, a map of `entries`, converted, or taken from the last
+    /// conversion of a map at the same place with the same contents. A map
+    /// has no identity of its own, so the place is only where to look: the
+    /// copy kept beside the answer is compared with `whole` before the answer
+    /// is used, and the comparison shares every list both hold, so it is
+    /// cheap where nothing changed and right where something did.
+    pub(super) fn map(whole: &Value, entries: &[(String, Value)]) -> V {
+        let key = (entries.as_ptr() as usize, entries.len());
+        let hit = MAPS.with(|m| m.borrow().get(&key).filter(|(was, _)| same(was, whole)).map(|(_, v)| v.clone()));
+        if let Some(v) = hit {
+            return v;
+        }
+        let v = super::V::from_map(entries);
+        MAPS.with(|m| {
+            let mut m = m.borrow_mut();
+            if m.len() >= MAP_CAP {
+                m.clear();
+            }
+            m.insert(key, (whole.clone(), v.clone()));
+        });
+        v
+    }
+
+    /// `a == b`, with a list both share taken as equal without reading it.
+    fn same(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::List(x), Value::List(y)) => Rc::ptr_eq(x, y) || (x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| same(p, q))),
+            (Value::Map(x), Value::Map(y)) => {
+                x.len() == y.len() && x.iter().zip(y.iter()).all(|((k, p), (l, q))| k == l && same(p, q))
+            }
+            _ => a == b,
+        }
+    }
+
     pub(super) fn out(items: &Rc<Vec<V>>) -> Value {
         if items.len() < LONG {
             return Value::List(items.iter().map(V::to_value).collect());
@@ -484,6 +537,19 @@ mod converted {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A long map handed in twice is converted once, and one changed where
+    /// it stands is converted again.
+    #[test]
+    fn a_long_map_is_converted_once_and_again_when_it_changes() {
+        let mut map = Value::Map((0..40).map(|i| (format!("f{i}"), Value::Number(i as f64))).collect());
+        let (V::Rec(a), V::Rec(b)) = (V::from_value(&map), V::from_value(&map)) else { panic!() };
+        assert!(Rc::ptr_eq(&a, &b), "converted once");
+        let Value::Map(entries) = &mut map else { unreachable!() };
+        entries[3].1 = Value::Number(99.0);
+        let changed = V::from_value(&map);
+        assert_eq!(changed.field_of("f3"), Some(&V::Float(99.0)), "the change is seen");
+    }
 
     /// A long list handed in twice is converted once, both ways, and a copy
     /// of a `Value` holding it copies no rows (Tracer's AW-012).
