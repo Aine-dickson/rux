@@ -4349,6 +4349,7 @@ impl Document {
                 self.environment,
                 &self.rows,
                 &comps,
+                &comps.iter().map(|c| instances_under(&self.root, &c.path)).collect::<Vec<_>>(),
                 true,
             ) else {
                 unreachable!("instances that could be expanded alone were refused");
@@ -4642,6 +4643,7 @@ impl Document {
     /// its effects (MS-041).
     fn note_moved_props(&mut self, before: &HashMap<String, Vec<(String, rux_reactive::Value)>>) {
         let mut any_computed = false;
+        let mut computed_in: Vec<String> = Vec::new();
         for (key, was) in before {
             let Some(now) = self.instances.get(key).map(|e| e.props.clone()) else { continue };
             let names: HashSet<String> = now
@@ -4653,13 +4655,28 @@ impl Document {
                 continue;
             }
             let moved = self.refresh_computeds_of(vec![key.clone()], Some(&names)).remove(key).unwrap_or_default();
-            any_computed |= !moved.is_empty();
+            if !moved.is_empty() {
+                any_computed = true;
+                computed_in.push(key.clone());
+            }
             let wake = self.prop_wake.entry(key.clone()).or_default();
             wake.extend(names);
             wake.extend(moved);
         }
         if any_computed {
-            // The tree still shows the old values.
+            // The tree still shows the old values: the instances whose computed
+            // moved are expanded again, each on its own where it can be, as a
+            // pointer coming onto one of their boxes would have them.
+            let at: Vec<Vec<usize>> = self
+                .registry
+                .components
+                .iter()
+                .filter(|c| c.ctx.as_ref().is_some_and(|x| computed_in.iter().any(|k| k == x.key())))
+                .map(|c| c.path.clone())
+                .collect();
+            if at.len() == computed_in.len() && self.restyle_alone(&at) {
+                return;
+            }
             self.rebuild_untimed();
         }
     }
@@ -5193,20 +5210,56 @@ impl Document {
         }
         restyled.sort_by(|a, b| a.path.cmp(&b.path));
         restyled.dedup_by(|a, b| a.path.starts_with(&b.path));
-        if hit.is_empty() && restyled.is_empty() {
-            return false;
-        }
         for s in &restyled {
             if !rux_style::can_rebuild_styled(&self.sfc, &self.components, &self.namespaces, &self.instances, &self.swaps, self.environment, &self.rows, s) {
                 return false;
             }
         }
-        // An `r-if` or `r-for` inside one of those comes with it.
+        // An `r-if` or `r-for` inside one of those comes with it. Any other
+        // in a component, one that reads what is not that instance's own, a
+        // store's signal say, comes with its instance expanded again.
         let inside = |path: &[usize]| restyled.iter().any(|s| path.starts_with(&s.path));
+        let mut forced: Vec<rux_style::ComponentBinding> = Vec::new();
         for p in self.registry.structural_parents.iter().filter(|p| !p.deps.is_disjoint(changed)) {
-            if !answered(&p.tree_path, &p.deps) && !inside(&p.tree_path) {
+            if answered(&p.tree_path, &p.deps) || inside(&p.tree_path) {
+                continue;
+            }
+            // Its `r-if`s and `r-for`s choose as they did: what moved under it
+            // is in the lists above.
+            if rux_style::children_unchanged(&self.sfc, p, &mut self.engine) {
+                continue;
+            }
+            let Some(c) = self
+                .registry
+                .components
+                .iter()
+                .filter(|c| c.ctx.is_some() && p.tree_path.starts_with(&c.path))
+                .max_by_key(|c| c.path.len())
+            else {
+                return false;
+            };
+            if !forced.iter().any(|f| f.path == c.path) {
+                forced.push(c.clone());
+            }
+        }
+        forced.sort_by(|a, b| a.path.cmp(&b.path));
+        forced.dedup_by(|a, b| a.path.starts_with(&b.path));
+        for c in &forced {
+            if !rux_style::can_rebuild_component(
+                &self.sfc,
+                &self.components,
+                &self.namespaces,
+                &self.instances,
+                &self.swaps,
+                self.environment,
+                &self.rows,
+                c,
+            ) {
                 return false;
             }
+        }
+        if hit.is_empty() && restyled.is_empty() && forced.is_empty() {
+            return false;
         }
         #[cfg(debug_assertions)]
         let before = rux_layout::self_checking().then(|| LayoutNode::clone(&self.root));
@@ -5225,7 +5278,37 @@ impl Document {
                 self.environment,
                 &self.rows,
                 &hit,
+                &hit.iter().map(|c| instances_under(&self.root, &c.path)).collect::<Vec<_>>(),
                 false,
+            ) else {
+                unreachable!("instances that could be expanded alone were refused");
+            };
+            alone
+        };
+        // Those of `forced` not already expanded as part of one `hit` built.
+        let hit_built: Vec<Vec<usize>> = hit
+            .iter()
+            .zip(&alone)
+            .filter(|(_, a)| matches!(a, rux_style::Alone::Built { .. }))
+            .map(|(c, _)| c.path.clone())
+            .collect();
+        forced.retain(|f| !hit_built.iter().any(|b| f.path.starts_with(b)));
+        let forced_alone = if forced.is_empty() {
+            Vec::new()
+        } else {
+            let Some(alone) = rux_style::rebuild_components(
+                &self.sfc,
+                &self.components,
+                &self.namespaces,
+                &mut self.engine,
+                &mut self.instances,
+                &mut self.swaps,
+                &self.state,
+                self.environment,
+                &self.rows,
+                &forced,
+                &forced.iter().map(|c| instances_under(&self.root, &c.path)).collect::<Vec<_>>(),
+                true,
             ) else {
                 unreachable!("instances that could be expanded alone were refused");
             };
@@ -5266,13 +5349,14 @@ impl Document {
         if !restyled.is_empty() {
             self.styled_alone += 1;
         }
-        for (c, alone) in hit.iter().zip(alone) {
+        for (c, alone) in hit.iter().zip(alone).chain(forced.iter().zip(forced_alone)) {
             match alone {
                 rux_style::Alone::Same { deps } => {
                     if let Some(b) = self.registry.components.iter_mut().find(|b| b.path == c.path) {
                         b.deps = deps;
                     }
                 }
+                rux_style::Alone::Covered => {}
                 rux_style::Alone::Built { mut node, reg } => {
                     built += 1;
                     resolve_images(&mut node, &self.base);
@@ -5289,13 +5373,18 @@ impl Document {
                 }
             }
         }
-        if !hit.is_empty() {
+        if !hit.is_empty() || !forced.is_empty() {
             self.components_alone += 1;
         }
         self.diagnostics.warnings = self.fresh_warnings();
         #[cfg(debug_assertions)]
         if let Some(before) = before {
-            let paths: Vec<Vec<usize>> = hit.iter().map(|c| c.path.clone()).chain(restyled.iter().map(|s| s.path.clone())).collect();
+            let paths: Vec<Vec<usize>> = hit
+                .iter()
+                .chain(&forced)
+                .map(|c| c.path.clone())
+                .chain(restyled.iter().map(|s| s.path.clone()))
+                .collect();
             self.prove_components(before, &paths);
         }
         // An instance left as it was mounted and unmounted nothing.
@@ -8332,6 +8421,23 @@ fn form_fields(
 /// A splice re-applies focus to a subtree, and the subtree cannot tell you which
 /// row it is in: the key is on an ancestor that the splice never looks at. This
 /// walks down from the root to recover it.
+/// The component instances shown in the node at `path` and inside it.
+fn instances_under(root: &LayoutNode, path: &[usize]) -> HashSet<String> {
+    fn walk(n: &LayoutNode, out: &mut HashSet<String>) {
+        if let Some(k) = &n.instance {
+            out.insert(k.clone());
+        }
+        for c in &n.children {
+            walk(c, out);
+        }
+    }
+    let mut out = HashSet::new();
+    if let Some(n) = node_at(root, path) {
+        walk(n, &mut out);
+    }
+    out
+}
+
 fn row_at(root: &LayoutNode, path: &[usize]) -> Option<String> {
     let mut node = root;
     let mut row = node.key.clone();

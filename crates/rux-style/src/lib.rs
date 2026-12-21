@@ -334,6 +334,86 @@ pub struct ListCtx {
     /// The unkeyed row it is in, if any, which everything inside it is
     /// identified by. See [`only_by_position`].
     row: Option<String>,
+    /// Which branch of each `r-if` chain under it was shown and what each
+    /// `r-for` under it went over, when that can be read again without
+    /// building anything. See [`children_unchanged`].
+    shape: Option<Vec<Shape>>,
+}
+
+/// What one directive under a parent chose: see [`children_shape`].
+#[derive(Clone, Debug, PartialEq)]
+enum Shape {
+    /// The branch of an `r-if` chain shown, by its place in the chain, or
+    /// none.
+    Branch(Option<usize>),
+    /// What an `r-for` went over.
+    List(Option<Value>),
+}
+
+/// Which branch of each `r-if` chain among `children` is shown and what each
+/// `r-for` goes over, read now. `None` where a build decides more than that:
+/// an `r-transition`, which keeps a branch that has just closed, an `r-for`
+/// with an `r-if` beside it, which reads each row, or a router, a route or a
+/// slot.
+fn children_shape(children: &[&Element], engine: &mut Engine, locals: &Locals) -> Option<Vec<Shape>> {
+    let mut out = Vec::new();
+    let mut chain: Option<(usize, Option<usize>)> = None;
+    let close = |chain: &mut Option<(usize, Option<usize>)>, out: &mut Vec<Shape>| {
+        if let Some((_, chosen)) = chain.take() {
+            out.push(Shape::Branch(chosen));
+        }
+    };
+    for el in children {
+        if el.attr("r-transition").is_some() || matches!(el.tag.as_str(), "router" | "route" | "router-view" | "slot") {
+            return None;
+        }
+        if let Some(for_expr) = el.attr("r-for") {
+            close(&mut chain, &mut out);
+            if el.attr("r-if").is_some() {
+                return None;
+            }
+            let coll = parse_for(for_expr)?.coll;
+            out.push(Shape::List(engine.eval_value(coll, locals)));
+        } else if let Some(cond) = el.attr("r-if") {
+            close(&mut chain, &mut out);
+            let taken = engine.eval_bool(cond, locals);
+            chain = Some((1, taken.then_some(0)));
+        } else if let Some(cond) = el.attr("r-elif") {
+            let (n, chosen) = chain.as_mut()?;
+            if chosen.is_none() && engine.eval_bool(cond, locals) {
+                *chosen = Some(*n);
+            }
+            *n += 1;
+        } else if el.attr("r-else").is_some() {
+            let (n, chosen) = chain.as_mut()?;
+            if chosen.is_none() {
+                *chosen = Some(*n);
+            }
+            close(&mut chain, &mut out);
+        } else {
+            close(&mut chain, &mut out);
+        }
+    }
+    close(&mut chain, &mut out);
+    Some(out)
+}
+
+/// Whether the `r-if` chains and `r-for`s under `parent` would come out as
+/// they did, read now: then what a change moved under it is what its own
+/// bindings answer for, and its children need not be built again. `false`
+/// when that cannot be told.
+pub fn children_unchanged(sfc: &Sfc, parent: &StructuralParent, engine: &mut Engine) -> bool {
+    let Some(ctx) = parent.ctx.as_ref() else { return false };
+    let Some(was) = ctx.shape.as_ref() else { return false };
+    let mut el = &sfc.template;
+    for &i in &parent.tpl_path {
+        let Some(next) = element_children(el).get(i).copied() else { return false };
+        el = next;
+    }
+    if !parent.tpl_path.is_empty() && el as *const Element as usize != ctx.el {
+        return false;
+    }
+    children_shape(&element_children(el), engine, &ctx.locals).as_ref() == Some(was)
 }
 
 impl std::fmt::Debug for ListCtx {
@@ -8871,6 +8951,7 @@ fn build_text(
                 inherited: child_inherited.clone(),
                 locals: locals.clone(),
                 row: row.map(str::to_string),
+                shape: children_shape(&element_children(el), engine, locals),
             })
         });
         ancestors.pop();
@@ -10613,6 +10694,7 @@ fn build_node_inner(
             inherited: child_inherited.clone(),
             locals: locals.clone(),
             row: row.map(str::to_string),
+            shape: children_shape(&element_children, engine, locals),
         })
     });
     ancestors.pop();
@@ -13223,6 +13305,9 @@ pub enum Alone {
     /// Expanded again on its own: its node, and the registry entries of it
     /// and everything in it.
     Built { node: Box<LayoutNode>, reg: Box<BindingRegistry> },
+    /// Inside another instance of the same call that was expanded again,
+    /// which built it too: nothing of its own to put in place.
+    Covered,
 }
 
 /// The component instance `binding` stands for, looked at again on its own,
@@ -13254,6 +13339,9 @@ pub fn rebuild_components(
     env: Environment,
     cache: &RowCache,
     bindings: &[ComponentBinding],
+    // The instances shown inside each one now, its own included, which its
+    // expansion reaches again or unmounts, as a whole build does.
+    under: &[HashSet<String>],
     // Expand each even when its props held: what the person is doing moved
     // inside it, as a pointer that came onto one of its boxes.
     force: bool,
@@ -13275,9 +13363,20 @@ pub fn rebuild_components(
     KEEP_SIBLINGS.with(|k| k.set(keep_siblings));
     SIBLING_STEP.with(|s| s.set(sibling_step));
     let mut out = Vec::with_capacity(found.len());
-    for (binding, ctx, el) in found {
+    let none = HashSet::new();
+    let mut built: Vec<&[usize]> = Vec::new();
+    for (i, (binding, ctx, el)) in found.into_iter().enumerate() {
+        if built.iter().any(|b| binding.path.len() > b.len() && binding.path.starts_with(b)) {
+            out.push(Alone::Covered);
+            continue;
+        }
         let component = comps.get(&ctx.comp_tag)?;
-        out.push(rebuild_one(engine, instances, swaps, state, env, &comps, component, binding, ctx, el, force));
+        let shown = under.get(i).unwrap_or(&none);
+        let alone = rebuild_one(engine, instances, swaps, state, env, &comps, component, binding, ctx, el, force, shown);
+        if matches!(alone, Alone::Built { .. }) {
+            built.push(&binding.path);
+        }
+        out.push(alone);
     }
     Some(out)
 }
@@ -13296,6 +13395,7 @@ fn rebuild_one(
     ctx: &CompCtx,
     el: &Element,
     force: bool,
+    shown: &HashSet<String>,
 ) -> Alone {
     CURRENT_FILE.with(|c| *c.borrow_mut() = ctx.namespace.clone());
     if let Some(key) = &ctx.boundary {
@@ -13321,6 +13421,14 @@ fn rebuild_one(
         if held && !force {
             return Alone::Same { deps };
         }
+        // The instances inside it are reached again by its expansion, or have
+        // left with what it no longer shows.
+        let inner: Vec<&String> = shown.iter().filter(|k| **k != ctx.key).collect();
+        for k in &inner {
+            if let Some(i) = instances.get_mut(k.as_str()) {
+                i.touched = false;
+            }
+        }
         swaps.begin_part();
         if let Some(owner) = &ctx.owner {
             let base = ctx.tpl_path.len() - ctx.rel.len();
@@ -13334,6 +13442,18 @@ fn rebuild_one(
         );
         if ctx.owner.is_some() {
             TPL_OWNER.with(|o| o.borrow_mut().pop());
+        }
+        // What it showed and no longer does is gone, its state with it.
+        if !inner.is_empty() {
+            instances.retain(|key, instance| {
+                if !inner.contains(&key) || instance.touched {
+                    return true;
+                }
+                let mut locals = std::mem::take(&mut instance.state);
+                locals.extend(instance.props.iter().cloned());
+                UNMOUNTS.with(|u| u.borrow_mut().push(Lifecycle { key: key.clone(), tag: instance.tag.clone(), locals }));
+                false
+            });
         }
         // What it shows replaces what this instance showed, and only this
         // one: the rows of one `r-for` share a template path.
@@ -13405,7 +13525,7 @@ fn component_target<'a>(
         }
     }
     let own = &components.get(&ctx.comp_tag)?.template;
-    (el.tag == ctx.tag && plain_subtree(own, namespaces.get(&ctx.comp_tag)) && !has_canvas(own)).then_some(el)
+    (el.tag == ctx.tag && plain_nested(own, components, namespaces, &ctx.comp_tag, 0)).then_some(el)
 }
 
 /// Whether a `<canvas>` is anywhere in `el`.
@@ -13588,7 +13708,7 @@ fn styled_target<'a>(
             return None;
         }
         owner_locals(instances, owner, &ctx.locals)?;
-        let plain = plain_subtree(el, namespaces.get(&owner.comp_tag)) && !has_canvas(el);
+        let plain = plain_subtree(el, namespaces.get(&owner.comp_tag));
         return plain.then_some(Target::Component(made));
     }
     let mut el = &sfc.template;
@@ -13601,7 +13721,7 @@ fn styled_target<'a>(
         return None;
     }
     let document = namespaces.get(DOCUMENT_NAMESPACE);
-    (plain_subtree(el, document) && !has_canvas(el)).then_some(Target::Document(el))
+    plain_subtree(el, document).then_some(Target::Document(el))
 }
 
 /// What [`styled_target`] found: an element of the document's own markup,
@@ -13873,6 +13993,36 @@ fn plain_or_instances(
         && element_children(el).into_iter().all(|c| plain_or_instances(c, components, namespaces, document))
 }
 
+/// [`plain_subtree`] for a component's template `el`, written in the file
+/// `namespace`, letting through a component tag given no slot content whose
+/// own template is the same, however deep: expanding an instance alone
+/// expands those inside it as a whole build does, and [`rebuild_components`]
+/// unmounts the ones it no longer shows.
+fn plain_nested(
+    el: &Element,
+    components: &HashMap<String, Sfc>,
+    namespaces: &HashMap<String, Namespace>,
+    namespace: &str,
+    depth: usize,
+) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    let tag = el.tag.as_str();
+    let names = namespaces.get(namespace);
+    let named = names.and_then(|n| n.get(tag).or_else(|| n.get(&tag.replace('_', "-"))));
+    if let Some(key) = named {
+        let Some(own) = components.get(key.as_str()) else { return false };
+        return element_children(el).is_empty()
+            && el.attr("r-transition").is_none()
+            && plain_nested(&own.template, components, namespaces, key, depth + 1);
+    }
+    !matches!(tag, "slot" | "router" | "route" | "router-view" | "boundary" | "fallback")
+        && el.attr("r-transition").is_none()
+        && el.attr("for").is_none()
+        && element_children(el).into_iter().all(|c| plain_nested(c, components, namespaces, namespace, depth))
+}
+
 /// Whether a component tag is anywhere in `el`.
 fn has_component(el: &Element, namespaces: &HashMap<String, Namespace>) -> bool {
     let document = namespaces.get(DOCUMENT_NAMESPACE);
@@ -14105,7 +14255,14 @@ impl BindingRegistry {
         );
         self.structural.extend(structural);
         self.boundaries.extend(boundaries);
-        self.canvases.extend(canvases);
+        // A canvas is listed by its key, which a node built again keeps: its
+        // entry is the fresh one, in the place the old one had.
+        for (key, surface) in canvases {
+            match self.canvases.iter_mut().find(|(k, _)| *k == key) {
+                Some(slot) => slot.1 = surface,
+                None => self.canvases.push((key, surface)),
+            }
+        }
     }
 
     /// Put `fresh`, a build of one node, where [`take_at`](Self::take_at)
