@@ -220,11 +220,13 @@ fn with_component(app: &str, name: &str, component: &str) -> Document {
     d.expect("loads")
 }
 
-// The `r-if` on the document's own text reads `pick` too, so every pick
-// builds the whole document: these are about what a whole build reuses. A
-// `:class` there used to do the same, and is now built on its own.
+// The list on the document's own text reads `pick` too, with an `r-if`
+// beside its `r-for` that only building it can answer, so every pick builds
+// the whole document: these are about what a whole build reuses. A `:class`
+// there used to do the same, and is now built on its own, and so is a plain
+// `r-if` whose branch held.
 const PICK_APP: &str = "<template><screen>\
-       <text r-if=\"pick >= 0\">picked {{ pick }}</text>\
+       <text r-for=\"p in [pick]\" r-if=\"p >= 0\">picked {{ p }}</text>\
        <item-row r-for=\"item in items\" r-key=\"item.id\" :name=\"item.name\" :on=\"item.id == pick\" />\
      </screen></template>\n\
      <script>\nuse item_row;\nlet pick = signal(1);\n\
