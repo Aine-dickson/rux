@@ -7814,6 +7814,13 @@ impl Document {
                 }
             }
 
+            // One rebuild for all the instances below that came with
+            // computeds or effects, not one each: a tab that opens with a
+            // dozen fields, each with an effect, rebuilt the whole document a
+            // dozen times (MS-050). Taken before the first `mounted` body
+            // that runs, so a body still sees the values its own instance
+            // and those before it settled, and at the end of the round.
+            let mut stale = false;
             for fresh in mounts {
                 // Gone again already: a later build in this same drain pruned
                 // it. Running its body now would run it in the document's scope,
@@ -7849,19 +7856,23 @@ impl Document {
                 }
                 // Both wrote into instance state *after* the build that will be
                 // painted, so the tree still holds the placeholder a computed
-                // starts as and whatever an effect replaced. Rebuilt here, which
-                // is before the frame is presented, so this is invisible rather
-                // than a flash of the wrong value.
+                // starts as and whatever an effect replaced. Rebuilt below,
+                // once for the round and before the frame is presented, so
+                // this is invisible rather than a flash of the wrong value.
                 if self.instance_computeds.contains_key(&fresh.key)
                     || self.instance_effects.contains_key(&fresh.key)
                 {
-                    self.rebuild();
+                    stale = true;
                 }
                 let bodies = self
                     .component_hooks
                     .get(&fresh.tag)
                     .map(|h| h.mounted.clone())
                     .unwrap_or_default();
+                if stale && !bodies.is_empty() {
+                    stale = false;
+                    self.rebuild();
+                }
                 for body in bodies {
                     // The instance is still live, so this is an ordinary handler
                     // run in its scope: state written back, emissions delivered
@@ -7872,6 +7883,9 @@ impl Document {
                     // and it belongs to the instance that started it.
                     self.apply_timer_requests(Some(&fresh.key));
                 }
+            }
+            if stale {
+                self.rebuild();
             }
 
             if !writes.is_empty() {
