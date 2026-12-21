@@ -313,6 +313,97 @@ pub struct Builder {
 /// document's names (step 7.4 of `docs/archive/language-build-log.md`).
 pub const SCOPE_LOCAL: &str = "__scope";
 
+/// How many expressions' read names [`Engine`] keeps before starting over.
+const READS_CAP: usize = 8192;
+
+/// Every name `src` could read, or `None` when it calls a function by name.
+///
+/// Words in the code count, a field name after a dot included: a name kept
+/// for nothing is only converted for nothing. The text of a string, and of a
+/// template string outside its `${}`, is skipped, so `rotate(` in a style is
+/// no call. A call is the one way an expression reaches a local it does not
+/// name, since a function body finds a name it does not declare in the
+/// running piece's locals, so an expression with one gets them all. A method
+/// call (`list.map(...)`) is not such a call.
+pub(crate) fn names_read(src: &str) -> Option<HashSet<String>> {
+    let chars: Vec<char> = src.chars().collect();
+    let word = |c: char| c == '_' || c.is_alphanumeric();
+    let mut names = HashSet::new();
+    // `None` is template text; `Some(depth)` is code, `depth` braces deep
+    // in it. The bottom is code.
+    let mut modes: Vec<Option<usize>> = vec![Some(0)];
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match modes.last().copied().flatten() {
+            None => {
+                match c {
+                    '\\' => i += 1,
+                    '`' => {
+                        modes.pop();
+                    }
+                    '$' if chars.get(i + 1) == Some(&'{') => {
+                        modes.push(Some(0));
+                        i += 1;
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            Some(depth) => {
+                match c {
+                    '"' | '\'' => {
+                        i += 1;
+                        while i < chars.len() && chars[i] != c {
+                            if chars[i] == '\\' {
+                                i += 1;
+                            }
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                    '`' => {
+                        modes.push(None);
+                        i += 1;
+                    }
+                    '{' => {
+                        *modes.last_mut().expect("a mode") = Some(depth + 1);
+                        i += 1;
+                    }
+                    '}' => {
+                        if depth == 0 && modes.len() > 1 {
+                            modes.pop();
+                        } else {
+                            *modes.last_mut().expect("a mode") = Some(depth.saturating_sub(1));
+                        }
+                        i += 1;
+                    }
+                    c if word(c) && !c.is_ascii_digit() => {
+                        let start = i;
+                        while i < chars.len() && word(chars[i]) {
+                            i += 1;
+                        }
+                        let before = chars[..start].iter().rev().find(|c| !c.is_whitespace());
+                        let after = chars[i..].iter().find(|c| !c.is_whitespace());
+                        if after == Some(&'(') && before != Some(&'.') {
+                            return None;
+                        }
+                        names.insert(chars[start..i].iter().collect());
+                    }
+                    c if c.is_ascii_digit() => {
+                        // A number and what follows it in one word, `100px`.
+                        while i < chars.len() && word(chars[i]) {
+                            i += 1;
+                        }
+                    }
+                    _ => i += 1,
+                }
+            }
+        }
+    }
+    Some(names)
+}
+
 /// A component's functions, for [`Builder::component`].
 #[derive(Clone, Debug)]
 pub struct ComponentSource {
@@ -1120,6 +1211,10 @@ pub struct Engine {
     /// Where the shared stores were when this engine last looked: see
     /// [`shared`].
     store_epoch: u64,
+    /// The names each expression's text could read, by its text: `None`
+    /// where it calls a function, which may read any of them. See
+    /// [`names_read`].
+    reads: HashMap<String, Option<std::rc::Rc<HashSet<String>>>>,
     /// The built-in names this document was not granted, with the grant each
     /// needs: what a sandboxed build found, kept so that it is this
     /// document's whichever was built last. See [`Engine::apply_terms`].
@@ -2084,6 +2179,7 @@ impl Engine {
             source_hash: 0,
             check_scope: std::cell::RefCell::new(None),
             store_epoch: 0,
+            reads: HashMap::new(),
             withheld: WITHHELD.with(|w| w.borrow().clone()),
             component_computeds: HashMap::new(),
             boundaries: HashMap::new(),
@@ -2276,7 +2372,19 @@ impl Engine {
     /// failed, which has been reported. The locals as they stand afterwards
     /// come back too, since a handler may write them.
     fn run(&mut self, src: &str, locals: &[(String, Value)], said: Said) -> (Option<interp::V>, Vec<Value>) {
-        let (out, after) = match self.ir.run(src, locals, true) {
+        // An expression is handed only the locals its text names (see
+        // `Interp::run_reading`); a handler gets them all, since it writes
+        // them back.
+        let reads = match said {
+            Said::Expression if locals.len() > 1 => {
+                if self.reads.len() >= READS_CAP {
+                    self.reads.clear();
+                }
+                self.reads.entry(src.to_string()).or_insert_with(|| names_read(src).map(std::rc::Rc::new)).clone()
+            }
+            _ => None,
+        };
+        let (out, after) = match self.ir.run_reading(src, locals, reads.as_deref(), true) {
             Err(e) => {
                 let message = format!("failed to compile: {}", explain(&e.message));
                 note_fault(fault_value(&interp::Fault::new(message.clone())));
@@ -3186,6 +3294,35 @@ pub(crate) fn declared_in(stmts: &[rux_syntax::ast::Stmt]) -> HashSet<String> {
         true
     });
     names
+}
+
+#[cfg(test)]
+mod names_read_tests {
+    use super::names_read;
+
+    fn names(src: &str) -> Vec<String> {
+        let mut v: Vec<String> = names_read(src).expect("no call").into_iter().collect();
+        v.sort();
+        v
+    }
+
+    /// Words in code count; a template string's text and a string's do not,
+    /// so a style's `rotate(` is no call.
+    #[test]
+    fn the_names_an_expression_reads() {
+        assert_eq!(names("it.x + view.count"), ["count", "it", "view", "x"]);
+        assert_eq!(names("`left: ${it.x}px; transform: rotate(${it.r}deg)`"), ["it", "r", "x"]);
+        assert_eq!(names("\"call(me)\" + a"), ["a"]);
+        assert_eq!(names("rows.map(r => r.id)"), ["id", "map", "r", "rows"]);
+        assert_eq!(names("`${ {a: b}.a }`"), ["a", "b"]);
+    }
+
+    /// A call by name may reach any local, so it names none.
+    #[test]
+    fn a_call_names_every_local() {
+        assert!(names_read("orNone(s.fill)").is_none());
+        assert!(names_read("`${pick (x)}`").is_none());
+    }
 }
 
 #[cfg(test)]

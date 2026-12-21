@@ -118,6 +118,10 @@ struct Frame {
 }
 
 /// A piece of text the runtime runs, lowered.
+/// What a run gives back: its value, the locals it was handed as they stand
+/// afterwards, and what its top level declared.
+pub type Ran = (Result<V, Fault>, Vec<V>, Vec<(String, V)>);
+
 struct Compiled {
     lowered: Lowered,
     /// The names handed in with it, in order.
@@ -808,10 +812,26 @@ impl Interp {
         locals: &[(String, Value)],
         globals: bool,
     ) -> Result<(Result<V, Fault>, Vec<V>, Vec<(String, V)>), rux_syntax::SyntaxError> {
-        let names: Vec<String> = locals.iter().map(|(n, _)| n.clone()).collect();
+        self.run_reading(src, locals, None, globals)
+    }
+
+    /// [`Interp::run`] handed only the locals `reads` names, when it names
+    /// any: the others are not converted. Converting a local is a copy of
+    /// all of it, so a binding in a component that holds a large value (a
+    /// whole view passed as a prop) paid for that value on every run, read
+    /// or not. The caller names every local the text could reach.
+    pub fn run_reading(
+        &mut self,
+        src: &str,
+        locals: &[(String, Value)],
+        reads: Option<&HashSet<String>>,
+        globals: bool,
+    ) -> Result<Ran, rux_syntax::SyntaxError> {
+        let kept = |n: &str| reads.is_none_or(|r| n == crate::SCOPE_LOCAL || r.contains(n));
+        let names: Vec<String> = locals.iter().filter(|(n, _)| kept(n)).map(|(n, _)| n.clone()).collect();
         let scope = scope_of(locals);
         let piece = self.compiled(src, &names, globals, scope.as_deref())?;
-        let given: Vec<V> = locals.iter().map(|(_, v)| V::from_value(v)).collect();
+        let given: Vec<V> = locals.iter().filter(|(n, _)| kept(n)).map(|(_, v)| V::from_value(v)).collect();
         Ok(self.run_piece(piece, given))
     }
 
