@@ -256,3 +256,52 @@ fn ms041_a_callers_effect_in_a_chain_of_props() {
     tap(&mut doc, "A");
     assert!(shown(&doc).contains("red|red"), "after A: {}", shown(&doc));
 }
+
+/// A tab that opens with many fields, each with an effect, is rebuilt once
+/// for them all, not once a field, and each field still shows what its
+/// effect wrote.
+#[test]
+fn fields_with_effects_that_open_together_rebuild_once() {
+    let dir = project(&[
+        (
+            "components/field.rux",
+            "<template><text>field {{ n }} {{ probe }}</text></template>\n\
+             <script>\nprop n: int;\nlet probe = signal(\"\");\neffect { probe = `seen ${n}`; }\n</script>",
+        ),
+        (
+            "app.rux",
+            "<template><screen><view @tap=\"open = !open\"><text>toggle</text></view>\
+             <view r-if=\"open\"><field r-for=\"k in ks\" r-key=\"k\" :n=\"k\" /></view></screen></template>\n\
+             <script>\nuse components::field;\nlet open = signal(false);\nlet ks = signal([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);\n</script>",
+        ),
+    ]);
+    let mut doc = Document::load(dir.join("app.rux")).expect("loads");
+    let before = doc.whole_builds();
+    tap(&mut doc, "toggle");
+    let s = shown(&doc);
+    for k in 1..=10 {
+        assert!(s.contains(&format!("field {k} seen {k}")), "field {k}: {s}");
+    }
+    let builds = doc.whole_builds() - before;
+    assert!(builds <= 3, "opening ten fields took {builds} whole builds");
+}
+
+/// A component edited between two loads, as a hot reload does, shows the
+/// edit, also when the file is the same length as before.
+#[test]
+fn an_edited_component_is_built_from_its_new_text() {
+    let app = "<template><screen><badge /></screen></template>\n<script>\nuse components::badge;\n</script>";
+    let dir = project(&[
+        ("components/badge.rux", "<template><text>shown AAAA</text></template>\n<style>\ntext { color: red; }\n</style>"),
+        ("app.rux", app),
+    ]);
+    let doc = Document::load(dir.join("app.rux")).expect("loads");
+    assert!(shown(&doc).contains("shown AAAA"), "{}", shown(&doc));
+    fs::write(
+        dir.join("components/badge.rux"),
+        "<template><text>shown BBBB</text></template>\n<style>\ntext { color: red; }\n</style>",
+    )
+    .unwrap();
+    let doc = Document::load(dir.join("app.rux")).expect("loads again");
+    assert!(shown(&doc).contains("shown BBBB"), "{}", shown(&doc));
+}

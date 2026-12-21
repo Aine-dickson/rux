@@ -323,7 +323,7 @@ pub struct StyleInclude {
 }
 
 /// An element node: a tag, its attributes (in source order), and its children.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Element {
     pub tag: String,
     pub attrs: Vec<Attr>,
@@ -351,7 +351,7 @@ pub struct Element {
 /// line would put it on the first. That is a smaller lie than the one this
 /// replaces, but it is still a lie, and the cost of not telling it is one
 /// `usize`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Attr {
     pub name: String,
     pub value: String,
@@ -368,7 +368,7 @@ pub struct Attr {
 }
 
 /// A node in the template tree.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     Element(Element),
     /// Text, and the 1-based **file** line it starts on. A `{{ }}` that fails

@@ -3488,9 +3488,91 @@ pub fn build_styled_tree_tracked(
     )
 }
 
+/// What [`make_components`] made for a document, with what it was made from.
+struct Made {
+    doc: (u64, Option<std::path::PathBuf>, bool),
+    env: Environment,
+    from: HashMap<String, Sfc>,
+    comps: Rc<Components>,
+    warned: Vec<Warning>,
+}
+
+thread_local! {
+    /// The components the last whole builds made, a few documents' worth: see
+    /// [`make_components`].
+    static MADE: std::cell::RefCell<Vec<Made>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The parts of a component file [`make_components`] reads.
+fn same_component(a: &Sfc, b: &Sfc) -> bool {
+    a.file == b.file
+        && a.style == b.style
+        && a.style_line == b.style_line
+        && a.style_scoped == b.style_scoped
+        && a.style_includes.len() == b.style_includes.len()
+        && a.style_includes.iter().zip(&b.style_includes).all(|(x, y)| x.css == y.css)
+        && a.script == b.script
+        && a.props == b.props
+        && a.types == b.types
+        && a.template == b.template
+}
+
 /// The components a build expands, each with the document's rules ahead of
 /// its own unless either side is `scoped`. See [`build_styled_tree_stateful`].
-fn make_components(sfc: &Sfc, components: &HashMap<String, Sfc>, env: Environment, rules: &[Rule]) -> Components {
+///
+/// Made again only when a file it reads changed. Every component of the app
+/// was copied whole on every build, templates, the document's rules ahead of
+/// each one's own, and each type a prop names parsed again: in an app of 80
+/// components with a large shared sheet that was most of a build. The files
+/// are compared, not hashed, so an edit is never missed; the warnings their
+/// sheets raised are raised again each time, as a parse kept by
+/// [`parsed_once`] raises them.
+fn make_components(sfc: &Sfc, components: &HashMap<String, Sfc>, env: Environment, rules: &[Rule]) -> Rc<Components> {
+    let doc = (rules_print(sfc), sfc.file.clone(), sfc.style_scoped);
+    let kept = MADE.with(|m| {
+        let m = m.borrow();
+        let made = m.iter().find(|made| {
+            made.doc == doc
+                && made.env == env
+                && made.from.len() == components.len()
+                && components.iter().all(|(tag, c)| made.from.get(tag).is_some_and(|was| same_component(was, c)))
+        })?;
+        Some((Rc::clone(&made.comps), made.warned.clone()))
+    });
+    if let Some((comps, warned)) = kept {
+        WARNINGS.with(|sink| {
+            let mut sink = sink.borrow_mut();
+            for w in warned {
+                if !sink.contains(&w) {
+                    sink.push(w);
+                }
+            }
+        });
+        return comps;
+    }
+    let before = WARNINGS.with(|w| std::mem::take(&mut *w.borrow_mut()));
+    let comps = Rc::new(make_components_now(sfc, components, env, rules));
+    let warned = WARNINGS.with(|w| std::mem::replace(&mut *w.borrow_mut(), before));
+    WARNINGS.with(|sink| {
+        let mut sink = sink.borrow_mut();
+        for w in &warned {
+            if !sink.contains(w) {
+                sink.push(w.clone());
+            }
+        }
+    });
+    MADE.with(|m| {
+        let mut m = m.borrow_mut();
+        m.retain(|made| made.doc != doc);
+        if m.len() >= 4 {
+            m.remove(0);
+        }
+        m.push(Made { doc, env, from: components.clone(), comps: Rc::clone(&comps), warned });
+    });
+    comps
+}
+
+fn make_components_now(sfc: &Sfc, components: &HashMap<String, Sfc>, env: Environment, rules: &[Rule]) -> Components {
     let cascading: &[Rule] = if sfc.style_scoped { &[] } else { rules };
     components
         .iter()
@@ -13537,7 +13619,7 @@ pub fn rebuild_children(
         register_component_keyframes(components);
         make_components(sfc, components, env, &rules)
     } else {
-        Components::new()
+        Rc::new(Components::new())
     };
     let mut ancestors = ctx.ancestors.clone();
     let mut reg = BindingRegistry::default();
