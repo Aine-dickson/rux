@@ -18,9 +18,11 @@
 //! - **Formatting**, by `rux fmt`'s own re-indenter at its own default indent,
 //!   so the editor and `rux fmt --check` agree.
 //!
-//! Synchronous on purpose: one editor, one document at a time, and the loader's
-//! warning sinks are thread-local, so everything runs on the thread that owns
-//! them.
+//! Requests are answered on the server thread. The diagnostics check, which
+//! reloads the whole project and takes a second on a large page, runs on a
+//! worker thread of its own, so a hover or completion sent while it runs is not
+//! kept waiting. The loader's warning sinks and source are thread-local, so a
+//! check is set up and drained entirely on the worker.
 
 mod context;
 mod diagnostics;
@@ -33,7 +35,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::RecvTimeoutError;
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
@@ -65,6 +66,40 @@ struct Server {
     docs: HashMap<Url, Doc>,
     /// Documents whose diagnostics are owed, and when.
     due: HashMap<Url, Instant>,
+    /// Sends checks to the worker.
+    jobs: crossbeam_channel::Sender<Job>,
+    /// The check the worker is running, if any. One at a time, so a burst of
+    /// edits costs one check of the newest text and not a queue of stale ones.
+    running: Option<Url>,
+}
+
+/// One diagnostics check for the worker.
+struct Job {
+    uri: Url,
+    version: Option<i32>,
+    text: String,
+    path: PathBuf,
+    overlay: diagnostics::Overlay,
+}
+
+/// A finished check.
+struct Done {
+    uri: Url,
+    version: Option<i32>,
+    found: Vec<lsp_types::Diagnostic>,
+}
+
+/// The worker: checks one job at a time until the server drops its sender.
+fn check_worker(jobs: crossbeam_channel::Receiver<Job>, done: crossbeam_channel::Sender<Done>) {
+    rux_runtime::set_stderr_echo(false);
+    crate::iconset::install();
+    for job in jobs {
+        let found = diagnostics::check(&job.text, &job.path, job.overlay);
+        let sent = done.send(Done { uri: job.uri, version: job.version, found });
+        if sent.is_err() {
+            return;
+        }
+    }
 }
 
 /// Run the server until the editor says to stop. Returns the exit code.
@@ -153,24 +188,38 @@ fn capabilities() -> ServerCapabilities {
 }
 
 fn serve(connection: &Connection) -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
-    let mut server = Server { docs: HashMap::new(), due: HashMap::new() };
+    let (job_tx, job_rx) = crossbeam_channel::unbounded::<Job>();
+    let (done_tx, done_rx) = crossbeam_channel::unbounded::<Done>();
+    // The same large stack as the server thread, for the same recursion.
+    std::thread::Builder::new()
+        .stack_size(256 * 1024 * 1024)
+        .spawn(move || check_worker(job_rx, done_tx))?;
+    let mut server =
+        Server { docs: HashMap::new(), due: HashMap::new(), jobs: job_tx, running: None };
     loop {
-        let next_due = server.due.values().min().copied();
-        let message = match next_due {
-            None => match connection.receiver.recv() {
+        // While a check runs, nothing more is started, so the next wake-up is
+        // for the worker's answer or a message, not for a document that is due.
+        let next_due = if server.running.is_some() { None } else { server.due.values().min().copied() };
+        let wait = next_due.map(|when| when.saturating_duration_since(Instant::now()));
+        let message = crossbeam_channel::select! {
+            recv(connection.receiver) -> m => match m {
                 Ok(m) => m,
                 Err(_) => return Ok(()),
             },
-            Some(when) => {
-                match connection.receiver.recv_timeout(when.saturating_duration_since(Instant::now())) {
-                    Ok(m) => m,
-                    Err(RecvTimeoutError::Timeout) => {
-                        server.publish_due(connection)?;
-                        continue;
-                    }
-                    Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            recv(done_rx) -> d => {
+                if let Ok(done) = d {
+                    server.finish(connection, done)?;
                 }
-            }
+                server.start_due()?;
+                continue;
+            },
+            recv(match wait {
+                Some(w) => crossbeam_channel::after(w),
+                None => crossbeam_channel::never(),
+            }) -> _ => {
+                server.start_due()?;
+                continue;
+            },
         };
         match message {
             Message::Request(req) => {
@@ -235,17 +284,48 @@ impl Server {
         Ok(())
     }
 
-    fn publish_due(&mut self, connection: &Connection) -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
+    /// Hand the worker the next document that is due, if it is idle.
+    fn start_due(&mut self) -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
+        if self.running.is_some() {
+            return Ok(());
+        }
         let now = Instant::now();
-        let ready: Vec<Url> =
-            self.due.iter().filter(|(_, when)| **when <= now).map(|(u, _)| u.clone()).collect();
-        for uri in ready {
-            self.due.remove(&uri);
-            let Some(doc) = self.docs.get(&uri) else { continue };
-            // Every open buffer, not just this one: a component being edited is
-            // read by the page being checked.
-            let found = diagnostics::check(&doc.text, &path_of(&uri), self.overlay());
-            publish(connection, uri.clone(), found, doc.version)?;
+        let next = self
+            .due
+            .iter()
+            .filter(|(_, when)| **when <= now)
+            .min_by_key(|(_, when)| **when)
+            .map(|(u, _)| u.clone());
+        let Some(uri) = next else { return Ok(()) };
+        self.due.remove(&uri);
+        let Some(doc) = self.docs.get(&uri) else { return self.start_due() };
+        // Every open buffer, not just this one: a component being edited is
+        // read by the page being checked.
+        let job = Job {
+            uri: uri.clone(),
+            version: doc.version,
+            text: doc.text.clone(),
+            path: path_of(&uri),
+            overlay: self.overlay(),
+        };
+        self.running = Some(uri);
+        self.jobs.send(job)?;
+        Ok(())
+    }
+
+    /// Publish a finished check, unless its document has moved on or closed
+    /// since: a newer check is then already owed, and a stale answer would
+    /// draw squiggles at lines that are no longer there.
+    fn finish(
+        &mut self,
+        connection: &Connection,
+        done: Done,
+    ) -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
+        self.running = None;
+        if let Some(doc) = self.docs.get(&done.uri) {
+            if doc.version == done.version {
+                publish(connection, done.uri, done.found, done.version)?;
+            }
         }
         Ok(())
     }
