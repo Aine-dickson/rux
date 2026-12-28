@@ -4666,10 +4666,116 @@ fn scroll_extent(layout: &taffy::Layout, rtl: bool) -> (f32, f32) {
     (border.left + rect.right - left + border.right, border.top + rect.bottom + border.bottom)
 }
 
+/// [`scroll_extent`] for a scroller with a `transform` somewhere inside it.
+///
+/// Taffy measures every box where layout put it. CSS measures them where they
+/// are drawn, and keeps one thing from layout: an in-flow child's own box and
+/// the end padding past it. So a page scaled down inside a frame of the scaled
+/// size scrolls nowhere, while the same page as the scroller's own child still
+/// scrolls its full size, as in browsers (Mava MS-056).
+fn drawn_scroll_extent(
+    tree: &TaffyTree<TextContent>,
+    id: NodeId,
+    at: &At,
+    b: &Built,
+    layout: &taffy::Layout,
+    vp: (f32, f32),
+) -> (f32, f32) {
+    // Asked from the transforms up rather than from the scroller down, so a
+    // long list beside a turned icon is not walked on every frame.
+    let within = |mut n: NodeId| {
+        while let Some(parent) = tree.parent(n) {
+            if parent == id {
+                return true;
+            }
+            n = parent;
+        }
+        false
+    };
+    if !b.transforms.iter().any(|t| within(t.0)) {
+        return scroll_extent(layout, at.scroll_rtl);
+    }
+    let (padding, border) = (layout.padding, layout.border);
+    // Never less than the box's own padding box.
+    let mut reach = [0.0, 0.0, layout.size.width - border.right, layout.size.height - border.bottom];
+    for child in (0..tree.child_count(id)).map(|i| tree.child_at_index(id, i).expect("child")) {
+        let ca = b.at(child);
+        // A `fixed` box does not ride the root's scroll, so adds none to it.
+        if ca.hidden || at.stack.seq == 0 && ca.stack.position == Position::Fixed {
+            continue;
+        }
+        reach = union(reach, drawn_in_parent(tree, child, b, vp));
+        if tree.style(child).expect("style").position != taffy::Position::Absolute {
+            let l = tree.layout(child).expect("layout");
+            let (x, y) = (l.location.x, l.location.y);
+            reach = union(reach, [
+                x - l.margin.left - padding.left,
+                y,
+                x + l.size.width + l.margin.right + padding.right,
+                y + l.size.height + l.margin.bottom + padding.bottom,
+            ]);
+        }
+    }
+    let left = if at.scroll_rtl { reach[0] } else { 0.0 };
+    (reach[2] - left + border.right, reach[3] + border.bottom)
+}
+
+/// What a box and its subtree cover, `[left, top, right, bottom]` from its
+/// parent's border-box corner, with its own `transform` applied.
+fn drawn_in_parent(tree: &TaffyTree<TextContent>, id: NodeId, b: &Built, vp: (f32, f32)) -> [f32; 4] {
+    let layout = tree.layout(id).expect("layout");
+    let (w, h) = (layout.size.width, layout.size.height);
+    let mut reach = [0.0, 0.0, w, h];
+    let overflow = tree.style(id).expect("style").overflow;
+    // What a box clips or scrolls goes no further than the box.
+    if overflow.x == taffy::Overflow::Visible && overflow.y == taffy::Overflow::Visible {
+        if tree.child_count(id) == 0 {
+            let (r, bd) = (layout.scrollable_overflow_rect, layout.border);
+            reach = union(reach, [bd.left + r.left, bd.top + r.top, bd.left + r.right, bd.top + r.bottom]);
+        }
+        for child in (0..tree.child_count(id)).map(|i| tree.child_at_index(id, i).expect("child")) {
+            if !b.at(child).hidden {
+                reach = union(reach, drawn_in_parent(tree, child, b, vp));
+            }
+        }
+    }
+    if let Some((m, [origin_x, origin_y])) = transform_of(&b.at(id), b, layout, vp) {
+        let [a, b2, c, d, e, f] = centre_transform(m, origin_x.px(w, vp), origin_y.px(h, vp));
+        let [l, t, r, bt] = reach;
+        let at = |x: f32, y: f32| (a * x + c * y + e, b2 * x + d * y + f);
+        let corners = [at(l, t), at(r, t), at(l, bt), at(r, bt)];
+        reach = corners.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |m, &(x, y)| union(m, [x, y, x, y]));
+    }
+    let (x, y) = (layout.location.x, layout.location.y);
+    [reach[0] + x, reach[1] + y, reach[2] + x, reach[3] + y]
+}
+
+/// The smallest rectangle holding both, each `[left, top, right, bottom]`.
+fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+/// A box's own `transform` and its origin, now that the box has a size to take
+/// a percentage of.
+fn transform_of(at: &At, b: &Built, layout: &taffy::Layout, vp: (f32, f32)) -> Option<(Transform, [Len; 2])> {
+    at.transform.map(|i| {
+        let (_, m, origin, pct) = b.transforms[i as usize];
+        // A translation in a percentage of the box goes in front of the rest,
+        // where CSS applies it.
+        let m = match pct {
+            Some([tx, ty]) => {
+                let [a, b2, c, d, e, f] = m;
+                [a, b2, c, d, e + tx.px(layout.size.width, vp), f + ty.px(layout.size.height, vp)]
+            }
+            None => m,
+        };
+        (m, origin)
+    })
+}
+
 /// How far a scroller can travel on each axis. An axis that only clips has
 /// nowhere to travel, so nothing (wheel, finger, scrollbar) moves it.
-fn scroll_max(layout: &taffy::Layout, at: &At) -> Offset {
-    let (content_width, content_height) = scroll_extent(layout, at.scroll_rtl);
+fn scroll_max(layout: &taffy::Layout, at: &At, (content_width, content_height): (f32, f32)) -> Offset {
     let (sx, sy) = at.scroll_axes;
     Offset {
         x: if sx { (content_width - layout.size.width).max(0.0) } else { 0.0 },
@@ -4680,10 +4786,9 @@ fn scroll_max(layout: &taffy::Layout, at: &At) -> Offset {
 /// Where a `background-attachment: local` layer is placed: the padding box,
 /// and for a scroller, the padding box of all it scrolls, moved by the
 /// scroll, so the layer goes with the content.
-fn local_area(layout: &taffy::Layout, at: &At, x: f32, y: f32, shift: Offset) -> (f32, f32, f32, f32) {
+fn local_area(layout: &taffy::Layout, at: &At, (cw, ch): (f32, f32), x: f32, y: f32, shift: Offset) -> (f32, f32, f32, f32) {
     let bd = layout.border;
     let (w, h) = if at.scroll {
-        let (cw, ch) = scroll_extent(layout, at.scroll_rtl);
         (cw.max(layout.size.width), ch.max(layout.size.height))
     } else {
         (layout.size.width, layout.size.height)
@@ -7438,19 +7543,12 @@ fn collect(
     // `transform` wraps the box and its subtree. The parsed matrix is in local
     // coords; bake in the origin (CSS default: the box centre) so it applies to
     // absolute coordinates directly.
-    let transform = at.transform.map(|i| {
-        let (_, m, origin, pct) = b.transforms[i as usize];
-        // A translation in a percentage of the box goes in front of the rest,
-        // where CSS applies it, now that the box has a size.
-        let m = match pct {
-            Some([tx, ty]) => {
-                let [a, b2, c, d, e, f] = m;
-                [a, b2, c, d, e + tx.px(layout.size.width, vp), f + ty.px(layout.size.height, vp)]
-            }
-            None => m,
-        };
-        (m, origin)
-    });
+    let transform = transform_of(&at, b, layout, vp);
+    // How far this box's content reaches, for its scroll and what goes with it.
+    let extent = match at.scroll {
+        true => drawn_scroll_extent(tree, id, &at, b, layout, vp),
+        false => scroll_extent(layout, at.scroll_rtl),
+    };
     // What the subtree, and anything drawn on its behalf outside the paint
     // list, is seen through.
     let mut child_xform = xform;
@@ -7580,7 +7678,7 @@ fn collect(
                                     .get(b.scroll_ids[&id])
                                     .copied()
                                     .unwrap_or_default()
-                                    .clamp_to(scroll_max(layout, &at)),
+                                    .clamp_to(scroll_max(layout, &at, extent)),
                                 false => Offset::default(),
                             };
                             let side = |r: taffy::Rect<f32>| Sides { top: r.top, right: r.right, bottom: r.bottom, left: r.left };
@@ -7594,7 +7692,7 @@ fn collect(
                                 border: side(layout.border),
                                 padding: side(layout.padding),
                                 view: (0.0, 0.0, vp.0, vp.1),
-                                local: local_area(layout, &at, x, y, shift),
+                                local: local_area(layout, &at, extent, x, y, shift),
                                 layers: layers.clone(),
                             }));
                             &None
@@ -7902,8 +8000,8 @@ fn collect(
         // block layout stopped at the last child and this added the padding
         // for block alone). Its rectangle starts at the padding box, so the
         // border goes on both ends here: see `scroll_extent`.
-        let (content_width, content_height) = scroll_extent(layout, at.scroll_rtl);
-        let max = scroll_max(layout, &at);
+        let (content_width, content_height) = extent;
+        let max = scroll_max(layout, &at, extent);
         shift = offsets.get(sid).copied().unwrap_or_default().clamp_to(max);
         walk.scrolls[sid] = Some(ScrollRegion {
             path: at.path.map(|i| b.paths[i as usize].1.clone()).unwrap_or_else(|| std::sync::Arc::from(Vec::new())),
@@ -7979,8 +8077,8 @@ fn collect(
     let holder = (
         origin.0,
         origin.1,
-        scroll_extent(layout, at.scroll_rtl).0.max(layout.size.width),
-        scroll_extent(layout, at.scroll_rtl).1.max(layout.size.height),
+        extent.0.max(layout.size.width),
+        extent.1.max(layout.size.height),
     );
     // By index: `children` hands back a copy of the list, one allocation per
     // box per frame.

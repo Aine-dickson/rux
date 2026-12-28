@@ -596,3 +596,25 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Reproduction:** `<view style="padding: 12px; box-shadow: 0 0 0 2px #1f6f4a"><text>no background</text></view>` on a white screen: a solid green block.
 - **Expected:** a 2 px green ring around a white box.
 - **Status:** fixed on `perf/ui-speed` (2026-12-28). An outer shadow is now drawn only outside the border box, as in CSS. A shadow with no blur also follows each corner's own radius, so a ring lies evenly round an ellipse or a box rounded on two corners. Driven in a window on Windows (before and after); `rux-layout`, `rux-paint` and `rux-shell` tests pass.
+
+## MS-056 A scroller measures a transformed child at its untransformed size
+
+- **Found:** 2026-12-28, Mava Studio's stage, `perf/ui-speed` at `380f175`.
+- **Mava record:** L-066.
+- **Status:** fixed 2026-12-28, not committed. A scroller with a `transform` inside it now measures boxes where they are drawn (`drawn_scroll_extent` in `rux-layout`), matching `scrollWidth` and `scrollHeight` in Chromium: an in-flow direct child still counts its layout box and the end padding, anything deeper counts only its transformed bounds. Four tests in `rux-layout/tests/scroll.rs`; reproduction and Mava's stage checked in a window.
+
+The scrollable area of an `overflow: auto` box is taken from the layout boxes, so `transform` on a child does not change it (`scroll_extent` in `rux-layout`, from Taffy's content size). In CSS the scrollable overflow rectangle uses each box's transformed bounds (css-overflow-3). Mava draws a page at its real size under `transform: scale(...)`: scaled down to fit, the stage still scrolls into empty space, and a sideways offset kept from the unscaled view leaves the left of the page cut off.
+
+Reproduction, confirmed in a window on Windows (Shift and the wheel scroll 300 px; nothing should move):
+
+```rux
+<template>
+  <view class="stage"><view class="frame"><view class="page"><text>left edge</text></view></view></view>
+</template>
+
+<style>
+  .stage { width: 400px; height: 300px; overflow: auto; background: #ddd; margin: 20px; }
+  .frame { width: 350px; height: 200px; }
+  .page { width: 700px; height: 400px; transform-origin: 0 0; transform: scale(0.5); background: #fff; }
+</style>
+```

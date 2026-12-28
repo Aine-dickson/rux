@@ -353,3 +353,65 @@ fn a_hit_in_a_scrolled_element_is_measured_from_the_element() {
     assert_eq!(hit.frame.3, 3000.0, "the frame is the whole element");
     assert_eq!(50.0 - hit.frame.1, 1050.0, "the tap is 1050px down the element");
 }
+
+/// A 400x300 scroller holding `child`, and how far it says its content reaches.
+/// The expected numbers below are `scrollWidth` and `scrollHeight` as Chromium
+/// reports them for the same boxes (Mava MS-056).
+fn content_of(child: Node, padding: f32) -> (f32, f32) {
+    let mut measure = |_: &rux_layout::TextContent, _: Option<f32>| (0.0, 0.0);
+    let scroller = boxed(
+        Style {
+            display: Display::Flex,
+            width: Some(Len::Px(400.0)),
+            height: Some(Len::Px(300.0)),
+            padding: Sides { top: padding, right: padding, bottom: padding, left: padding },
+            overflow: Overflow::Scroll,
+            shrink: 0.0,
+            ..Default::default()
+        },
+        vec![child],
+    );
+    let screen = boxed(Style { display: Display::Flex, axis: Axis::Column, ..Default::default() }, vec![scroller]);
+    let layout = layout_scrolled(&screen, 800.0, 800.0, &[], &mut measure);
+    (layout.scrolls[0].content_width, layout.scrolls[0].content_height)
+}
+
+fn sized(w: f32, h: f32, transform: Option<[f32; 6]>, children: Vec<Node>) -> Node {
+    let origin = transform.map(|_| [Len::Px(0.0); 2]);
+    let mut node = boxed(
+        Style {
+            width: Some(Len::Px(w)),
+            height: Some(Len::Px(h)),
+            shrink: 0.0,
+            transform,
+            ..Default::default()
+        },
+        children,
+    );
+    node.style.rare_mut().transform_origin = origin;
+    node
+}
+
+#[test]
+fn a_page_scaled_down_inside_its_frame_scrolls_nowhere() {
+    let page = sized(700.0, 600.0, Some([0.5, 0.0, 0.0, 0.5, 0.0, 0.0]), vec![]);
+    assert_eq!(content_of(sized(350.0, 300.0, None, vec![page]), 0.0), (400.0, 300.0));
+}
+
+#[test]
+fn a_scaled_up_child_scrolls_to_where_it_is_drawn() {
+    let child = sized(300.0, 200.0, Some([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]), vec![]);
+    assert_eq!(content_of(child, 24.0), (624.0, 424.0));
+}
+
+#[test]
+fn a_translated_child_adds_no_end_padding_past_where_it_is_drawn() {
+    let child = sized(352.0, 100.0, Some([1.0, 0.0, 0.0, 1.0, 200.0, 400.0]), vec![]);
+    assert_eq!(content_of(child, 24.0), (576.0, 524.0));
+}
+
+#[test]
+fn a_scaled_direct_child_still_scrolls_its_layout_box() {
+    let child = sized(700.0, 600.0, Some([0.5, 0.0, 0.0, 0.5, 0.0, 0.0]), vec![]);
+    assert_eq!(content_of(child, 24.0), (748.0, 648.0));
+}
