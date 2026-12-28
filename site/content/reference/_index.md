@@ -410,6 +410,11 @@ beside `r-for` still do nothing and warn.
 <view r-for="(item, i) in navItems" r-if="i != navItems.length - 1"> … </view>
 ```
 
+**`r-if` on a component's root** hides the component: an empty box with
+`display: none` stands in its place, taking no space. The instance stays, with
+its state and hooks, and nothing inside the root is built. A selector that
+counts siblings still counts that box.
+
 **Keyed lists:** `r-key` on the same element as `r-for` says what a row *is*,
 rather than where it sits:
 ```html

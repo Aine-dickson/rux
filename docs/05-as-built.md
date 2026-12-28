@@ -1707,6 +1707,11 @@ beside `r-for` still do nothing and warn.
 <view r-for="(item, i) in navItems" r-if="i != navItems.length - 1"> … </view>
 ```
 
+**`r-if` on a component's root** hides the component: an empty box with
+`display: none` stands in its place, taking no space. The instance stays, with
+its state and hooks, and nothing inside the root is built. A selector that
+counts siblings still counts that box.
+
 **Keyed lists:** `r-key` on the same element as `r-for` says what a row *is*,
 rather than where it sits:
 ```html
@@ -4085,8 +4090,8 @@ focused input.
 ```
 
 Plain layout boxes are **not** exposed, a tree full of anonymous groups is worse
-than a short one. `r-show="false"` elements are absent from the tree, not merely
-invisible. The whole tree is rebuilt per frame but only published while assistive
+than a short one. `r-show="false"` elements are absent from the accessibility
+tree, not merely invisible (in the layout they keep their space). The whole tree is rebuilt per frame but only published while assistive
 technology is actually attached, so it costs nothing otherwise.
 
 **Not built:** accesskit *action requests* (a screen reader asking to click or

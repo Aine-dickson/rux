@@ -40,8 +40,8 @@ focused input.
 ```
 
 Plain layout boxes are **not** exposed, a tree full of anonymous groups is worse
-than a short one. `r-show="false"` elements are absent from the tree, not merely
-invisible. The whole tree is rebuilt per frame but only published while assistive
+than a short one. `r-show="false"` elements are absent from the accessibility
+tree, not merely invisible (in the layout they keep their space). The whole tree is rebuilt per frame but only published while assistive
 technology is actually attached, so it costs nothing otherwise.
 
 **Not built:** accesskit *action requests* (a screen reader asking to click or

@@ -3984,6 +3984,10 @@ Desktop window, debug `rux` built from this tree, a Python server on `127.0.0.1:
 
 Not driven: a real https server, a redirect, closing the opener while a fetch is in flight, a sandboxed opener handing a grant on (unit tests only: `rux-runtime/tests/remote_terms.rs`), a granted `clipboard` in a remote window, Android and the web (the call throws `unsupported`; compile-checked only).
 
+## Component props and roots, 2026-12-28
+
+Probe `rux-harness/ms041-052` (`drive.ps1`, Windows desktop). A component handler adds to its own counter, handed to a child as a prop: the child's `effect` followed (`made` 0, 1, 2). A card with `r-if` on its root showed and left with no space where it was. Mava MS-041 and MS-052.
+
 ## Standing gaps
 
 Cases nothing here can currently exercise. They are the shape of what v0.8 has

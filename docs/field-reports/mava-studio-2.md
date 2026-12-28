@@ -552,7 +552,7 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Expected:** `r-show="false"` removes the box whatever the class says (05-as-built: absent from the tree, not merely hidden).
 - **Reproduction:** a flex row with two children, the first `r-show="false"` with a class of `display: flex; flex-grow: 1`; the second `flex-grow: 1`. Not yet reduced to a bare document.
 - **Mava workaround:** `r-if`.
-- **Status:** open.
+- **Status:** not a defect, by the current design: `r-show="false"` keeps the box's space in the layout with or without a class (`02-spec`, `metrics.rs`); only the accessibility tree leaves it out. Use `r-if` to give the space up. Changing `r-show` to work as `display: none` is the owner's call.
 
 ## MS-041 seen again (2026-12-22): a component effect keyed on a counter prop never ran
 
@@ -567,7 +567,7 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Limit:** a component whose template root is `<view class="x" r-if="<false expression>">` still draws that root. The same expression on the component's tag in the parent hides it.
 - **Expected:** a false `r-if` on the root hides it, or the checker says the root's `r-if` is not applied.
 - **Reproduction:** a component with one root `<view style="width:100px;height:20px;background:red" r-if="false">`, used from a document; a red box shows. Not yet run as a bare document.
-- **Status:** open.
+- **Status:** fixed on `perf/ui-speed` (2026-12-28). A false `r-if` on a component's root leaves an empty `display: none` box in its place; the instance keeps its state. Tests `crates/rux-runtime/tests/component_root.rs` (failed first); driven in a window on Windows.
 
 ## MS-053 `rux check` says an r-key evaluated to nothing on a list that is keyed correctly at run time
 

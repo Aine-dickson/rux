@@ -11278,6 +11278,24 @@ fn expand_component(
     TPL_OWNER.with(|o| o.borrow_mut().push(Some((comp_tag.to_string(), tpl_path.len()))));
     let node = in_file(component.file.clone(), || {
         in_namespace(comp_tag, || {
+        // An `r-if` on the component's own root: there is no list of siblings
+        // above it to leave the element out of, so an empty box with
+        // `display: none` stands where it was (Mava's MS-052). The instance
+        // stays, with its state and hooks. What the condition read forces a
+        // whole build when it moves.
+        if let Some(cond) = component.template.attr("r-if") {
+            let (shown, deps) = located(component.template.attr_line("r-if"), || {
+                engine.eval_bool_tracked(cond, &locals)
+            });
+            reg.structural.extend(deps);
+            if !shown {
+                let mut style = Style::default();
+                style.display = Display::None;
+                let mut node = LayoutNode::new(style);
+                node.instance = Some(key.clone());
+                return node;
+            }
+        }
         build_node(
             &component.template,
             &component.rules,
