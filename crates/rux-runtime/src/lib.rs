@@ -5610,8 +5610,8 @@ impl Document {
         if !changed.is_empty() {
             self.apply_change(&changed);
         }
-        if !moved.is_empty() && !self.patch_instance(&key, &before) {
-            self.rebuild();
+        if !moved.is_empty() {
+            self.show_instance(&key, &before);
         }
         // An `async fn` an effect started on the edit belongs to the field's
         // component, as one its handler started does.
@@ -7090,9 +7090,7 @@ impl Document {
         let mut moved = moved;
         if moved && heard {
             fired = true;
-            if !self.patch_instance(key, &before) {
-                self.rebuild();
-            }
+            self.show_instance(key, &before);
             if let Some(entry) = self.instances.get(key) {
                 before = entry.state.clone();
             }
@@ -7129,19 +7127,29 @@ impl Document {
             // instance's own names are not among them: a handler that wrote
             // both used to show the document's half and leave its own half
             // stale on screen. They are patched on their own terms.
-            if moved && !self.patch_instance(key, &before) {
-                self.rebuild();
+            if moved {
+                self.show_instance(key, &before);
             }
             return true;
         }
         if moved {
             rux_script::end_elements();
-            if !self.patch_instance(key, &before) {
-                self.rebuild();
-            }
+            self.show_instance(key, &before);
             return true;
         }
         fired
+    }
+
+    /// [`Document::patch_instance`], rebuilding where it cannot, and then the
+    /// effects of the components inside that it handed a new prop. A parent
+    /// whose handler moved only its own state reaches no other call that runs
+    /// them (Mava's MS-041: `n += 1` handed on as a prop).
+    fn show_instance(&mut self, key: &str, before: &[(String, rux_reactive::Value)]) {
+        if self.patch_instance(key, before) {
+            self.wake_for_props_nested();
+        } else {
+            self.rebuild();
+        }
     }
 
     /// Put what instance `key`'s state became, from `before`, on the screen in
@@ -8021,8 +8029,12 @@ impl Document {
                         (Some(was), Some(now)) => now.state != *was,
                         _ => false,
                     };
-                    if moved && !self.patch_instance(&fresh.key, drawn.as_deref().unwrap_or_default()) {
-                        stale = true;
+                    if moved {
+                        if self.patch_instance(&fresh.key, drawn.as_deref().unwrap_or_default()) {
+                            self.wake_for_props_nested();
+                        } else {
+                            stale = true;
+                        }
                     }
                 }
                 let bodies = self

@@ -559,7 +559,7 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Found:** Mava Studio's editor dock, `perf/ui-speed` at `1b300e3`. Mava record: L-050.
 - **Case:** `:addSeq="n"` on a component whose `effect { let a = addSeq; if a != seen { ... } }` should create a variable when the parent adds one to `n`. The effect did not run after mount, so the + button did nothing. The same holds for a computed over a prop used in an `r-if` in the same handler that changed the selection (L-049): the editor did not open on the tap that selected the row.
 - **Mava change:** the parent does the work and shared state moved to a store; no Rux workaround.
-- **Status:** open (L-050 itself).
+- **Status:** fixed on `perf/ui-speed` (2026-12-28). A parent component whose handler changed only its own state (`n += 1`, handed on as a prop) patched the child, noted the moved prop and never ran the woken effects. Test `ms041_a_counter_prop_from_the_parents_own_state_wakes_the_effect` (`prop_updates.rs`, failed first). Driven in a window on Windows with a probe. The computed in an `r-if` passes a test of the same shape and did not reproduce on its own. Please re-run the + button.
 
 ## MS-052 A component's root element ignores its own r-if
 

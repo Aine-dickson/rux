@@ -305,3 +305,41 @@ fn an_edited_component_is_built_from_its_new_text() {
     let doc = Document::load(dir.join("app.rux")).expect("loads again");
     assert!(shown(&doc).contains("shown BBBB"), "{}", shown(&doc));
 }
+
+/// MS-041 as seen on 2026-12-22: the parent is a component whose handler
+/// changes only its own state (`n += 1`), which it hands on as a prop.
+fn counter_parent(child: &str) -> Document {
+    let dir = project(&[
+        ("components/child.rux", child),
+        (
+            "components/dock.rux",
+            "<template><view><view @tap=\"n += 1\"><text>add</text></view><child :addSeq=\"n\" /></view></template>\n\
+             <script>\nuse components::child;\nlet n = signal(0);\n</script>",
+        ),
+        ("app.rux", "<template><screen><dock /></screen></template>\n<script>\nuse components::dock;\n</script>"),
+    ]);
+    Document::load(dir.join("app.rux")).expect("loads")
+}
+
+#[test]
+fn ms041_a_counter_prop_from_the_parents_own_state_wakes_the_effect() {
+    let mut doc = counter_parent(
+        "<template><text>{{ addSeq }} made {{ made }}</text></template>\n\
+         <script>\nprop addSeq: int;\nlet seen = signal(0);\nlet made = signal(0);\n\
+         effect { let a = addSeq; if a != seen { seen = a; made += 1; } }\n</script>",
+    );
+    tap(&mut doc, "add");
+    assert!(shown(&doc).contains("1 made 1"), "after one: {}", shown(&doc));
+    tap(&mut doc, "add");
+    assert!(shown(&doc).contains("2 made 2"), "after two: {}", shown(&doc));
+}
+
+#[test]
+fn ms041_a_computed_over_that_prop_opens_an_r_if_on_the_same_tap() {
+    let mut doc = counter_parent(
+        "<template><view><text r-if=\"open\">editor</text></view></template>\n\
+         <script>\nprop addSeq: int;\ncomputed open: bool = addSeq > 0;\n</script>",
+    );
+    tap(&mut doc, "add");
+    assert!(shown(&doc).contains("editor"), "{}", shown(&doc));
+}
