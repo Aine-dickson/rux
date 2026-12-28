@@ -5757,8 +5757,9 @@ impl App {
         let Some(model) = self.focused.clone() else {
             return;
         };
-        // Ctrl chords are select-all / copy / cut / paste, not text.
-        if self.ctrl_held && self.text_shortcut(key, &model) {
+        // Ctrl chords are select-all / copy / cut / paste, not text. With Alt
+        // as well it is AltGr typed the long way, which is text.
+        if self.ctrl_held && !self.alt_held && self.text_shortcut(key, &model) {
             return;
         }
 
@@ -5895,7 +5896,7 @@ impl App {
                 self.set_focus(None);
                 return;
             }
-            Key::Named(NamedKey::Space) => {
+            Key::Named(NamedKey::Space) if !command_chord(self.ctrl_held, self.alt_held, self.meta_held) => {
                 new_caret = replace_selection(&mut value, " ");
                 edited = true;
             }
@@ -5909,7 +5910,9 @@ impl App {
                 self.enter_in_field(false);
                 return;
             }
-            Key::Character(s) => {
+            // A shortcut the field has no use for is not text: Ctrl+K must not
+            // write a `k`, whether or not anything further out took it.
+            Key::Character(s) if !command_chord(self.ctrl_held, self.alt_held, self.meta_held) => {
                 let typed: String = s.chars().filter(|c| !c.is_control()).collect();
                 if !typed.is_empty() {
                     new_caret = replace_selection(&mut value, &typed);
@@ -6373,6 +6376,10 @@ impl App {
         // keys is seen in press order: key, its input, the next key (Mava's
         // MS-028). Not from inside an edit, so the usual reason to queue holds.
         self.flush_field_events();
+        // A field focused before it was first laid out has its kind by now.
+        if let Some(kind) = self.focused_region().map(|r| r.kind) {
+            self.focused_kind = kind;
+        }
         // Escape lets go of what is being dragged, and nothing is dropped.
         if matches!(key, Key::Named(NamedKey::Escape)) && self.dnd_cancel() {
             return;
@@ -7542,7 +7549,14 @@ impl App {
         // A field that takes the caret has keyboard focus too, however it
         // took it (a tap, `autofocus`, a script's `focus()`), so Tab goes on
         // from it and nothing else keeps a `:focus` ring (Tracer's AW-031).
+        // Its kind comes with it: a script's `focus()` otherwise left the kind
+        // of the field before, so a textarea pasted as a one-line input does.
         if let Some(f) = focus.as_ref() {
+            if let Some(region) =
+                self.focuses.iter().find(|r| f.is(&r.model, r.row.as_deref(), r.instance.as_deref()))
+            {
+                self.focused_kind = region.kind;
+            }
             let here = self.focusables.iter().position(|it| {
                 matches!(&it.kind, FocusKind::Text { model, row, instance, .. }
                     if f.is(model, row.as_deref(), instance.as_deref()))
@@ -12580,6 +12594,14 @@ impl FieldHistory {
     }
 }
 
+/// Whether the held modifiers make a key a command rather than a character:
+/// Ctrl without Alt, or the Windows or Command key. Ctrl with Alt is how AltGr
+/// is typed on many keyboards, so it still types. (winit reports the AltGr key
+/// itself with neither held.)
+fn command_chord(ctrl: bool, alt: bool, meta: bool) -> bool {
+    (ctrl && !alt) || meta
+}
+
 fn fit_length(old: &str, new: &str, caret: usize, max: usize) -> (String, usize) {
     let units = |s: &str| s.chars().map(char::len_utf16).sum::<usize>();
     let new_units = units(new);
@@ -12726,6 +12748,17 @@ mod fit_length_tests {
     #[test]
     fn typing_past_the_limit_is_refused() {
         assert_eq!(fit_length("abc", "abcd", 4, 3), ("abc".to_string(), 3));
+    }
+
+    #[test]
+    fn a_command_chord_is_not_text() {
+        // Ctrl+K, Win or Cmd+K.
+        assert!(super::command_chord(true, false, false));
+        assert!(super::command_chord(false, false, true));
+        // Plain, Shift, Alt, and Ctrl+Alt (AltGr the long way) type.
+        assert!(!super::command_chord(false, false, false));
+        assert!(!super::command_chord(false, true, false));
+        assert!(!super::command_chord(true, true, false));
     }
 
     #[test]

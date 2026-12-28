@@ -618,3 +618,43 @@ Reproduction, confirmed in a window on Windows (Shift and the wheel scroll 300 p
   .page { width: 700px; height: 400px; transform-origin: 0 0; transform: scale(0.5); background: #fff; }
 </style>
 ```
+
+## MS-057 A Ctrl chord a field does not use types its letter
+
+- **Found:** 2026-12-28, Mava Studio text input study, `perf/ui-speed` at `de6a590`.
+- **Mava record:** L-067.
+- **Status:** fixed 2026-12-28 on `fix/field-ctrl-chords`: a field types nothing while Ctrl (without Alt) or the Windows or Command key is held. AltGr is unaffected (winit reports it with neither held). Unit test in `rux-shell`.
+
+A focused field, a `Key::Character` with Ctrl held that `field_uses` refuses: after the outer `@key`s, `on_key` hands it to `edit_focused`, which types it. Reproduction: an `<input>`, Ctrl+L writes `l`. Seen in a Mava window on Windows. A browser writes nothing. Check AltGr (Ctrl with Alt on Windows) when fixing, so AltGr characters still type.
+
+## MS-058 Up and Down in a textarea lose the column
+
+- **Found:** 2026-12-28, Mava Studio text input study, `perf/ui-speed` at `de6a590`.
+- **Mava record:** L-068.
+- **Status:** open.
+
+`edit_focused` takes the x of the current caret for each vertical move, so a short line resets the column. A native textarea keeps a goal x until a horizontal move, a click or an edit. Seen in a Mava window.
+
+## MS-059 PageUp, PageDown and the Insert chords are not handled in fields
+
+- **Found:** 2026-12-28, Mava Studio text input study, `perf/ui-speed` at `de6a590`.
+- **Mava record:** L-069.
+- **Status:** open.
+
+A textarea does nothing for PageUp and PageDown (a browser moves the caret by a page), Ctrl+Insert, Shift+Insert or Shift+Delete. PageUp and Shift+Insert seen in a Mava window; the rest read from the code.
+
+## MS-060 A paste into a one-line input drops all but the first line
+
+- **Found:** 2026-12-28, Mava Studio text input study, `perf/ui-speed` at `de6a590`.
+- **Mava record:** L-070.
+- **Status:** open.
+
+`apply_paste` and `commit_text` keep `lines().next()`. A browser strips the line breaks and keeps the rest. Seen in a Mava window.
+
+## MS-062 A script's `focus()` keeps the previous field's kind
+
+- **Found:** 2026-12-28, Mava Studio, fixing multi-line paste, `perf/ui-speed` at `de6a590`.
+- **Mava record:** L-072.
+- **Status:** fixed 2026-12-28 on `fix/field-ctrl-chords`: the kind is taken from the field whenever focus is set, and again when a key arrives (for a field focused before its first layout). Checked in a Mava window; no unit test, as it needs a running shell.
+
+`focused_kind` was set by a tap, Tab or autofocus, not by `set_focus_range`. A textarea focused by `el.focus()` pasted as a one-line input.
