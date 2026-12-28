@@ -596,7 +596,7 @@ impl TextEngine {
         if tabs.is_empty() {
             return layout;
         }
-        let (space, tab_width) = self.tab_widths(style);
+        let (space, tab_width, least) = self.tab_widths(style);
         // Extra width each tab has been given so far, on the line it is on.
         let (mut line_y, mut shift) = (f32::NAN, 0.0f32);
         let mut spacings = Vec::with_capacity(tabs.len());
@@ -608,10 +608,7 @@ impl TextEngine {
             }
             let x = at.x0 as f32 + shift;
             let spacing = if tab_width > 0.0 {
-                // The next stop past `x`; a hair of slack so a tab that starts
-                // on a stop, as float arithmetic sees it, still takes a whole one.
-                let stop = ((x + 0.01) / tab_width).floor() * tab_width + tab_width;
-                stop - x - space
+                next_stop(x, tab_width, least) - x - space
             } else {
                 -space
             };
@@ -728,10 +725,11 @@ impl TextEngine {
         (layout, tabs)
     }
 
-    /// The width of a space in this font, and the width `tab-size` stands for:
-    /// the size as spaces of this font, or a length. Measured between two
-    /// letters, as a space alone at the end of a line hangs and measures nothing.
-    fn tab_widths(&mut self, style: &TextStyle) -> (f32, f32) {
+    /// The width of a space in this font, the width `tab-size` stands for (the
+    /// size as spaces of this font, or a length), and half a `0`, the least a
+    /// tab may be wide. The space is measured between two letters, as a space
+    /// alone at the end of a line hangs and measures nothing.
+    fn tab_widths(&mut self, style: &TextStyle) -> (f32, f32, f32) {
         let stack = self.stack(style.family);
         let mut width = |s: &str| {
             let mut b = self.layout_cx.ranged_builder(&mut self.font_cx, s, 1.0, true);
@@ -748,11 +746,12 @@ impl TextEngine {
             layout.width()
         };
         let space = width("x x") - width("xx");
+        let least = width("0") / 2.0;
         let want = match style.look.and_then(|l| l.tab_size).unwrap_or(TabSize::Spaces(8.0)) {
             TabSize::Spaces(n) => n * space,
             TabSize::Px(px) => px,
         };
-        (space, want)
+        (space, want, least)
     }
 
     /// What a look changes in shaping: font features, variations and width.
@@ -1851,5 +1850,29 @@ mod pre_tests {
                 assert!((h - one).abs() < 0.5, "{text:?} at {w:?}: {h} vs {one}");
             }
         }
+    }
+}
+
+/// Where a tab that starts at `x` ends: the next multiple of `tab` from the
+/// start of the line, or the one after when that is nearer than `least`, as
+/// CSS has it, so a column never closes to nothing.
+fn next_stop(x: f32, tab: f32, least: f32) -> f32 {
+    // A hair of slack, so a tab that starts on a stop, as float arithmetic
+    // sees it, still takes a whole one.
+    let stop = ((x + 0.01) / tab).floor() * tab + tab;
+    if stop - x < least { stop + tab } else { stop }
+}
+
+#[cfg(test)]
+mod tab_stops {
+    use super::next_stop;
+
+    #[test]
+    fn the_next_stop_unless_it_is_nearer_than_half_a_character() {
+        assert_eq!(next_stop(0.0, 20.0, 4.0), 20.0);
+        assert_eq!(next_stop(12.0, 20.0, 4.0), 20.0);
+        assert_eq!(next_stop(19.6, 20.0, 4.0), 40.0);
+        assert_eq!(next_stop(20.0, 20.0, 4.0), 40.0);
+        assert_eq!(next_stop(24.0, 20.0, 4.0), 40.0);
     }
 }

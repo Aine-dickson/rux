@@ -62,7 +62,12 @@ fn a_tab_is_tab_size_wide() {
     let b = w(&mut te, "b", None);
     assert!(near(w(&mut te, "a\tb", Some(&four)), s4 + b), "to the stop at 4");
     assert!(near(w(&mut te, "m\tb", Some(&four)), s4 + b), "a wider letter, the same stop");
-    assert!(near(w(&mut te, "ab\tb", Some(&four)), s8 + b), "past the first stop, the next");
+    // How wide letters are against a space is the font's, so a text past the
+    // first stop is one measured to be so.
+    let past = "b".repeat(3);
+    let pw = w(&mut te, &past, None);
+    assert!(pw > s4 && pw < s8, "{pw} between {s4} and {s8}");
+    assert!(near(w(&mut te, &format!("{past}\tb"), Some(&four)), s8 + b), "past the first stop, the next");
     assert!(near(w(&mut te, "a\tb", None), s8 + b), "8 by default");
     assert!(near(w(&mut te, "x\tb", Some(&px)), 40.0 + b), "a length");
     assert!(near(w(&mut te, "a\tb\tc", Some(&four)), s8 + w(&mut te, "c", None)), "two tabs");

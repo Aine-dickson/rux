@@ -1109,7 +1109,8 @@ tab-size (a number of spaces, 8 by default as in CSS, or a
                        length; the tab stops of a tab kept by pre or
                        pre-wrap. A tab runs to the next multiple of that
                        width from the start of the line, as in CSS, so
-                       columns of tabs line up in any font; inherited)
+                       columns of tabs line up in any font; a stop less than half
+                       a `0` away is passed over for the next; inherited)
 resize (none|both|horizontal|vertical, and block and inline as
                        vertical and horizontal; on a scroller, as CSS has it
                        on a box whose overflow is not visible, which in Rux is
