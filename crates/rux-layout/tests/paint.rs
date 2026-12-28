@@ -367,6 +367,13 @@ fn shadows_go_under_and_inset_ones_over_the_background() {
     assert_eq!((x, width, radius), (2.0 - 3.0, 106.0, 13.0));
     let Paint::Shadow { x, radius, .. } = items[1] else { unreachable!() };
     assert_eq!((x, radius), (1.0, 10.0));
+    // Each is kept out of the box itself, wherever its offset and spread put
+    // it (Mava MS-055: a box with no background showed the shadow's colour).
+    for item in &items[..2] {
+        let Paint::Shadow { cut, .. } = item else { unreachable!() };
+        let cut = cut.expect("an outer shadow is cut by its box");
+        assert_eq!((cut.rect, cut.radius), ((0.0, 0.0, 100.0, 50.0), [10.0; 4]));
+    }
     let Paint::InsetShadow { x, y, width, height, radius, hole, .. } = items[3] else { unreachable!() };
     assert_eq!((x, y, width, height), (2.0, 2.0, 96.0, 46.0));
     assert_eq!(radius, [8.0; 4]);

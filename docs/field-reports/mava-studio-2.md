@@ -587,3 +587,12 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Fix:** `coalesce` in `crates/rux-shell/src/lib.rs` sends one reload after the folder has been quiet for 400 ms. Test `hot_reload_tests::a_burst_of_saves_reloads_once_and_a_later_save_again`; `cargo test -p rux-shell` passes. Driven in Mava: one reload per edit.
 - **Left:** a single reload still takes about 1.5 s for a document of this size.
 - **Status:** fixed in the working tree, not committed.
+
+## MS-055 A spread shadow fills a transparent box
+
+- **Found:** 2026-12-28, Mava Studio, `perf/ui-speed`.
+- **Mava record:** L-065.
+- **Limit:** an outer `box-shadow` is painted under the whole border box, so with no background the box shows the shadow colour. CSS clips an outer shadow to outside the box.
+- **Reproduction:** `<view style="padding: 12px; box-shadow: 0 0 0 2px #1f6f4a"><text>no background</text></view>` on a white screen: a solid green block.
+- **Expected:** a 2 px green ring around a white box.
+- **Status:** fixed on `perf/ui-speed` (2026-12-28). An outer shadow is now drawn only outside the border box, as in CSS. A shadow with no blur also follows each corner's own radius, so a ring lies evenly round an ellipse or a box rounded on two corners. Driven in a window on Windows (before and after); `rux-layout`, `rux-paint` and `rux-shell` tests pass.

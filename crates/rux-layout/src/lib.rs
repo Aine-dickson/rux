@@ -1165,6 +1165,15 @@ pub struct BoxShadow {
 /// A box's `box-shadow` list, first written first, which is the one on top.
 pub type Shadows = Option<std::sync::Arc<[BoxShadow]>>;
 
+/// The border box an outer shadow is kept out of: `(x, y, width, height)` and
+/// its corners.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowCut {
+    pub rect: (f32, f32, f32, f32),
+    pub radius: Corners,
+    pub radius_y: Option<Corners>,
+}
+
 /// The paint for a box's shadows on one side of its background: the outer
 /// ones, which go under it, or the inset ones, which go over it and under
 /// the content. Each list is drawn last first, so the first written is on
@@ -1181,6 +1190,7 @@ pub(crate) fn shadow_paints(
     for sh in shadows.iter().rev().filter(|s| s.inset == inset) {
         if !inset {
             out.push(Paint::Shadow {
+                cut: Some(ShadowCut { rect: (x, y, w, h), radius: *radius, radius_y }),
                 x: x + sh.dx - sh.spread,
                 y: y + sh.dy - sh.spread,
                 width: w + 2.0 * sh.spread,
@@ -3467,8 +3477,11 @@ pub enum Paint {
     Path(PaintPath),
     Tick(PaintTick),
     /// A blurred `box-shadow`, drawn behind its box. Geometry already has the
-    /// offset and spread applied.
+    /// offset and spread applied. `cut` is the box itself: CSS draws an outer
+    /// shadow only outside it, so a box with no background shows a ring and
+    /// not a filled block.
     Shadow {
+        cut: Option<ShadowCut>,
         x: f32,
         y: f32,
         width: f32,

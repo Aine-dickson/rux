@@ -156,7 +156,7 @@ fn a_transform_moves_what_is_visible() {
 /// A shadow's blur and a stroke's corners reach past their boxes.
 #[test]
 fn blur_and_stroke_reach_past_their_boxes() {
-    let shadow = |y: f32| Paint::Shadow { x: 0.0, y, width: 100.0, height: 20.0, radius: 0.0, blur: 30.0, color: Rgba::new(0.0, 0.0, 0.0, 0.5) };
+    let shadow = |y: f32| Paint::Shadow { cut: None, x: 0.0, y, width: 100.0, height: 20.0, radius: 0.0, blur: 30.0, color: Rgba::new(0.0, 0.0, 0.0, 0.5) };
     assert_eq!(shown(&[shadow(-70.0)], (0.0, 0.0)).0, [true], "a 30px blur reaches 50px down");
     assert_eq!(shown(&[shadow(-200.0)], (0.0, 0.0)).0, [false]);
     let path = |stroke: f32| {

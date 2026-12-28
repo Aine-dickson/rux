@@ -3988,6 +3988,10 @@ Not driven: a real https server, a redirect, closing the opener while a fetch is
 
 Probe `rux-harness/ms041-052` (`drive.ps1`, Windows desktop). A component handler adds to its own counter, handed to a child as a prop: the child's `effect` followed (`made` 0, 1, 2). A card with `r-if` on its root showed and left with no space where it was. Mava MS-041 and MS-052.
 
+## Outer shadows, 2026-12-28
+
+Probe `rux-harness/ms055` (`drive.ps1 -shot name`, Windows desktop). Boxes with no background and a spread ring, an offset shadow, a glow, a 50% radius and two rounded corners showed a filled block before and only the shadow outside the box after; a white box with a soft shadow looked the same. Mava MS-055.
+
 ## Standing gaps
 
 Cases nothing here can currently exercise. They are the shape of what v0.8 has

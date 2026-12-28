@@ -1082,7 +1082,8 @@ background-clip, background-origin, background-attachment
                        cover`. Not yet: gradient stop positions in px, which
                        are placed as if they had none)
 box-shadow (a comma list, the first on top; `inset` drawn inside the border, over
-                       the background; no colour is currentColor; one corner
+                       the background; an outer one is drawn only outside the
+                       border box; no colour is currentColor; one corner
                        radius, the largest, for an outer shadow's blur)
 outline, outline-width, outline-style, outline-color, outline-offset
   (none | solid | auto; drawn outside the border box, over the content, following
@@ -1307,9 +1308,10 @@ shorthand in `%` replaces that corner in both units.
 A percentage is of the width across and of the height down, as in CSS, so `50%`
 on a 160x60 box is an ellipse with radii 80 and 30. `border-radius: 10px / 20px`
 and a longhand with two values (`border-top-left-radius: 30px 10px`) give each
-corner its own horizontal and vertical radius. Not yet drawn exactly: an outer
-`box-shadow` on an elliptical corner uses the shorter radius, and `transition` of
-`border-radius` moves the horizontal radii only.
+corner its own horizontal and vertical radius. Not yet drawn exactly: a blurred
+outer `box-shadow` on an elliptical corner uses the shorter radius (one with no
+blur follows the corner), and `transition` of `border-radius` moves the
+horizontal radii only.
 
 `border-radius: 9999px` still works and still means "as round as it goes", since
 a radius larger than the box is clamped to it. That is what the runtime itself

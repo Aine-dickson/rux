@@ -1733,6 +1733,7 @@ fn build(
                 radius,
                 blur,
                 color,
+                cut,
             } => {
                 let rect = Rect::new(
                     *x as f64,
@@ -1740,6 +1741,17 @@ fn build(
                     (*x + *width) as f64,
                     (*y + *height) as f64,
                 );
+                // Everywhere the shadow reaches, with a hole where its box is.
+                if let Some(c) = cut {
+                    let (bx, by, bw, bh) = c.rect;
+                    let reach = 2.0 * blur.max(0.0) as f64 + 2.0;
+                    let mut outside = rect
+                        .inflate(reach, reach)
+                        .union(Rect::new(bx as f64, by as f64, (bx + bw) as f64, (by + bh) as f64).inflate(2.0, 2.0))
+                        .to_path(0.1);
+                    outside.extend(rounded_rect(bx, by, bw, bh, c.radius, c.radius_y, 0.0));
+                    scene.push_layer(Fill::EvenOdd, Mix::Normal, 1.0, cur, &outside);
+                }
                 // No more round than the box can be: `border-radius: 9999px`
                 // is a circle, and the shader takes the radius as written.
                 let radius = radius.min(width.min(*height) / 2.0).max(0.0);
@@ -1748,12 +1760,25 @@ fn build(
                     // deviation of zero drew a round shadow in a colour of
                     // its own over whatever was under it: a white ring on an
                     // avatar came out a darker copy of the avatar beneath.
-                    let shape = rounded_rect(*x, *y, *width, *height, [radius; 4], None, 0.0);
+                    // And it can have the box's own corners, each grown by
+                    // the spread, a square one staying square, so a ring
+                    // lies evenly round an ellipse or a tab.
+                    let shape = match cut {
+                        Some(c) => {
+                            let spread = (*width - c.rect.2) / 2.0;
+                            let grow = |r: Corners| r.map(|v| if v > 0.0 { (v + spread).max(0.0) } else { 0.0 });
+                            rounded_rect(*x, *y, *width, *height, grow(c.radius), c.radius_y.map(grow), 0.0)
+                        }
+                        None => rounded_rect(*x, *y, *width, *height, [radius; 4], None, 0.0),
+                    };
                     scene.fill(Fill::NonZero, cur, to_color(*color), None, &shape);
                 } else {
                     // CSS blur radius is ~2σ of the gaussian; vello wants σ.
                     let std_dev = (*blur as f64 / 2.0).max(0.0);
                     scene.draw_blurred_rounded_rect(cur, rect, to_color(*color), radius as f64, std_dev);
+                }
+                if cut.is_some() {
+                    scene.pop_layer();
                 }
             }
             // The colour fills the padding box, and a blurred hole is cut

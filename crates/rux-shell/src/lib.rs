@@ -1118,6 +1118,7 @@ fn toolbar_paints(
     let ((x, y, w, h), buttons) = toolbar_layout(field, viewport, ceiling, offered);
     let mut out = Vec::with_capacity(buttons.len() * 2 + 2);
     out.push(Paint::Shadow {
+        cut: None,
         x,
         y: y + 3.0,
         width: w,
@@ -1473,6 +1474,7 @@ fn dropdown_paints(sel: &SelectRegion, panel: &DropPanel, value: &str, pick: Opt
     let mut out = Vec::with_capacity(sel.options.len() * 2 + 2);
     // A soft shadow so the panel reads as floating above the page.
     out.push(Paint::Shadow {
+        cut: None,
         x: px,
         y: py + 3.0,
         width: pw,
@@ -1855,6 +1857,7 @@ fn overlay_paints(diag: &rux_runtime::Diagnostics, path: &Path, width: f32) -> O
 
     let mut out = Vec::with_capacity(lines.len() + 3);
     out.push(Paint::Shadow {
+        cut: None,
         x,
         y: y + 3.0,
         width: panel_w,
