@@ -520,3 +520,70 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Fix:** isolated branch `fix/ui-speed-paint-context`, based on `perf/ui-speed` at `f670a73`, only caches runs whose visible paints begin and end outside layer context. Runs that cross clip or opacity boundaries are drawn into the surrounding scene; balanced runs retain the scene-cache optimization.
 - **Verification:** regression `a_layer_spanning_runs_keeps_its_context` failed before the change and covers clip and opacity layers on both the first and retained frames. `balanced_layer_runs_are_still_cached` checks cache reuse remains active for balanced layers. `cargo test -p rux-paint` and `cargo test --release -p rux-paint --test kept` pass. A fresh Mava copy built and launched against the fix branch using the local-only L-043 SVF patch; its landing screen rendered. Mava hand-tested the fix in a populated course on 2026-12-21; icons, File and course-add menus, and workspace panels render correctly.
 - **Status:** fixed and hand-tested on `fix/ui-speed-paint-context`; speed optimizations for balanced runs remain active. The original executable and settings remain untouched.
+
+## MS-049 Whole-View props make unrelated component instances recheck large values
+
+- **Found:** 2026-12-21, tracing slow selection and pane changes in Mava Studio, Rux `perf/ui-speed` at `8165ae0`.
+- **Mava record:** L-059.
+- **Limit:** Mava publishes a fresh exported `View` after native operations. The exported struct converts to a map of all fields, including the project projection, outline, page items, selection, fields, styles, assets and actions. `app.rux` passes that full value to six top-level components, and many nested components also declare `prop view: View`. Rux tracks component dependencies at the signal name, not at nested fields read by each template. When the signal changes, every dependent component instance is reconsidered. Its whole prop is compared structurally before Rux can keep or rebuild it. A large nested map/list value therefore incurs repeated work for components that may use only a small part of the view.
+- **Evidence:** `Studio::answer` calls `VIEW.set(self.project(...))`; the `mava.view` effect in `app.rux` assigns the full value to local `view`, which is passed through the component tree. `Value::Map` equality is structural, `component_props` evaluates each prop, and `rebuild_one` compares the complete prop list. A no-preview capture includes multi-second stage interpreter frames and repeated patch/rebuild frames over 1.3 seconds during pane switching. Scope profiling does not isolate deep comparison from template evaluation or subtree rebuilding.
+- **Reproduction:** open a small project without a preview, add a page element, select and clear selection, and switch between Properties and Styles. Capture with `MAVA_PROFILE=1` and `RUX_PROFILE=scopes`; compare patch/rebuild and stage-scope reports.
+- **Expected:** templates that read only selected fields of an exported record do not require repeatedly comparing or rebuilding against unrelated fields.
+- **Mava workaround:** none implemented. Narrower view models or component props may reduce unrelated updates, but require a design and verification in Mava.
+- **Suggested fix:** consider field-level dependencies for exported record props, or another opt-in mechanism that lets component boundaries compare only the fields they consume. Preserve whole-value behavior where a template reads or passes the complete record.
+- **Status:** open. The whole-value behavior is correct for a whole-value prop, but Rux does not currently expose field-level dependency tracking for exported record props. Mava's broad `View` prop also amplifies the cost.
+- **Status (2026-12-22):** partly addressed on `perf/ui-speed`. `1b300e3` keeps an instance whose props moved only in fields its template and script do not read (fields read by name, tags it hands the prop on to whole); `337eba7` and `6603b6d` cut the rest of the whole-view cost. Headless Mava, instructions for two rounds: to Styles 0.83G to 0.69G, back to Properties 0.43G to 0.17G, select on Properties 0.77G to 0.71G, select on Styles 1.03G to 0.65G. Stays open until Mava times the same actions in a release window build.
+
+## MS-050 RUX_PROFILE adds idle timer wake-ups to the next painted frame
+
+- **Found:** 2026-12-22, driving Mava Studio in a window on `perf/ui-speed` at `1b300e3`.
+- **Mava record:** L-060.
+- **Limit:** a document with a running `setInterval` wakes the shell for each tick. The handler runs and, if it changes nothing, no frame is painted, but the script time and run counts go into the profiler's totals and appear in the next painted frame. After 40 s idle with a 33 ms interval the first frame reports about 1,290 runs and 612 ms in that component's scope.
+- **Evidence:** `fire_own_timers` reschedules from now and runs each due timer once per wake, so there is no catch-up burst; the run count tracks the idle time divided by the period.
+- **Expected:** a frame's report holds only what ran to produce that frame, or idle timer ticks get their own line.
+- **Mava workaround:** none; Mava misread these frames as click latency for a day.
+- **Status:** open.
+
+## MS-051 A class that sets display keeps an r-show="false" box in the layout
+
+- **Found:** 2026-12-22, Mava Studio's editor dock, `perf/ui-speed` at `1b300e3`.
+- **Mava record:** L-061.
+- **Limit:** a `<view>` with `r-show` false and a class that sets `display: flex; flex-grow: 1; flex-basis: 0` still took its share of a flex row, so the visible sibling was half as wide and pushed right. Hiding by `r-if` fixed it.
+- **Expected:** `r-show="false"` removes the box whatever the class says (05-as-built: absent from the tree, not merely hidden).
+- **Reproduction:** a flex row with two children, the first `r-show="false"` with a class of `display: flex; flex-grow: 1`; the second `flex-grow: 1`. Not yet reduced to a bare document.
+- **Mava workaround:** `r-if`.
+- **Status:** open.
+
+## MS-041 seen again (2026-12-22): a component effect keyed on a counter prop never ran
+
+- **Found:** Mava Studio's editor dock, `perf/ui-speed` at `1b300e3`. Mava record: L-050.
+- **Case:** `:addSeq="n"` on a component whose `effect { let a = addSeq; if a != seen { ... } }` should create a variable when the parent adds one to `n`. The effect did not run after mount, so the + button did nothing. The same holds for a computed over a prop used in an `r-if` in the same handler that changed the selection (L-049): the editor did not open on the tap that selected the row.
+- **Mava change:** the parent does the work and shared state moved to a store; no Rux workaround.
+- **Status:** open (L-050 itself).
+
+## MS-052 A component's root element ignores its own r-if
+
+- **Found:** 2026-12-22, Mava Studio's editor dock, `perf/ui-speed` at `1b300e3`. Mava record: L-062.
+- **Limit:** a component whose template root is `<view class="x" r-if="<false expression>">` still draws that root. The same expression on the component's tag in the parent hides it.
+- **Expected:** a false `r-if` on the root hides it, or the checker says the root's `r-if` is not applied.
+- **Reproduction:** a component with one root `<view style="width:100px;height:20px;background:red" r-if="false">`, used from a document; a red box shows. Not yet run as a bare document.
+- **Status:** open.
+
+## MS-053 `rux check` says an r-key evaluated to nothing on a list that is keyed correctly at run time
+
+- **Found:** 2026-12-22, Mava Studio's help window (`windows/help.rux`), `perf/ui-speed` at `1b300e3`.
+- **Mava record:** L-063.
+- **Limit:** `let shown: HelpPage[] = signal([help.page(id)])` with `<view r-for="doc in shown" r-key="doc.title">` gives the check warning "`r-key` evaluated to nothing on one row", for `doc.id` as well. In the running window the rows are keyed (a change of topic builds a new row, with a fresh scroll area). A sibling list of another exported struct, keyed by `e.id`, does not warn.
+- **Expected:** no warning when the key resolves at run time, or a message that says what sample the check used.
+- **Reproduction:** not yet reduced to a bare document; the case above is in `studio/windows/help.rux`.
+- **Status:** open.
+
+## MS-054 One save reloads the whole window once per file event
+
+- **Found:** 2026-12-28, Mava Studio under `rux run` with a Tailwind watcher, `perf/ui-speed` at `52eb62a`.
+- **Mava record:** L-064.
+- **Limit:** the watcher sent `RuxEvent::Reload` for every modify or create event on a `.rux` or `.css` file. One `class` edit gives four events (the save twice, the `tw.css` rewrite twice), and each reload loads the whole document, about 1.9 s for the Studio with a project open. The window was frozen about 7.5 s.
+- **Reproduction:** run an app whose `[dev] watch` rewrites an included stylesheet, then edit a `class` in a component.
+- **Fix:** `coalesce` in `crates/rux-shell/src/lib.rs` sends one reload after the folder has been quiet for 400 ms. Test `hot_reload_tests::a_burst_of_saves_reloads_once_and_a_later_save_again`; `cargo test -p rux-shell` passes. Driven in Mava: one reload per edit.
+- **Left:** a single reload still takes about 1.5 s for a document of this size.
+- **Status:** fixed in the working tree, not committed.

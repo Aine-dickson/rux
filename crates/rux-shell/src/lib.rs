@@ -13680,6 +13680,34 @@ pub fn run_previewing(path: PathBuf, route: Option<String>, preview: Option<Devi
     run_windowed(path, route, preview, WindowSettings::default())
 }
 
+/// How long the watched directory must stay quiet before a hot reload.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+const HOT_RELOAD_QUIET: Duration = Duration::from_millis(400);
+
+/// Fire once for each burst of signals: after the first, wait until `quiet`
+/// passes with no other. Returns when the sender is gone or `fire` says stop.
+///
+/// One save arrives as several filesystem events: an editor can truncate and
+/// write in place, and a watcher such as Tailwind's rewrites the CSS the
+/// document includes a moment after the `.rux` file. Reloading the whole
+/// document on each event turns one save into a run of freezes.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn coalesce(signals: std::sync::mpsc::Receiver<()>, quiet: Duration, mut fire: impl FnMut() -> bool) {
+    use std::sync::mpsc::RecvTimeoutError;
+    while signals.recv().is_ok() {
+        loop {
+            match signals.recv_timeout(quiet) {
+                Ok(()) => {}
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+        if !fire() {
+            return;
+        }
+    }
+}
+
 /// The same, with the window the app asked for in its `rux.toml`.
 ///
 /// `--preview` outranks the size in `window`, since it was asked for on this
@@ -13714,12 +13742,17 @@ pub fn run_windowed(
     // live in a file that is not a `.rux` at all. Hot reload that covers most of
     // a document is worse than none: it teaches you to trust the window, and
     // then quietly stops telling the truth for one kind of edit.
-    let proxy = event_loop.create_proxy();
     let watch_dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
+
+    let (reload_tx, reload_rx) = std::sync::mpsc::channel::<()>();
+    let reload_proxy = event_loop.create_proxy();
+    let reload_debounce = std::thread::spawn(move || {
+        coalesce(reload_rx, HOT_RELOAD_QUIET, || reload_proxy.send_event(RuxEvent::Reload).is_ok())
+    });
 
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(event) = res else { return };
@@ -13731,7 +13764,7 @@ pub fn run_windowed(
             .iter()
             .any(|p| p.extension().is_some_and(|e| e == "rux" || e == "css"));
         if touches_source {
-            let _ = proxy.send_event(RuxEvent::Reload);
+            let _ = reload_tx.send(());
         }
     })
     .expect("create watcher");
@@ -13753,6 +13786,7 @@ pub fn run_windowed(
     event_loop.run_app(&mut Shell::new(app)).expect("run app");
 
     drop(watcher); // keep the watcher alive for the loop's lifetime
+    let _ = reload_debounce.join();
 }
 
 /// Fetch the document at `url` and open it under `sandbox` in a window, running
@@ -16962,5 +16996,27 @@ mod focus_tests {
         let changed = [tap_item("open(1, true)", &[0]), tap_item("open(2)", &[1])];
         assert_eq!(refind_focus(&rows[0], 0, &changed), Some(0));
         assert_eq!(refind_focus(&field_item("q"), 0, &rows), None, "gone, so unfocused");
+    }
+}
+
+#[cfg(all(test, not(any(target_arch = "wasm32", target_os = "android"))))]
+mod hot_reload_tests {
+    use super::*;
+
+    #[test]
+    fn a_burst_of_saves_reloads_once_and_a_later_save_again() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (fired_tx, fired_rx) = std::sync::mpsc::channel();
+        let quiet = Duration::from_millis(200);
+        let worker = std::thread::spawn(move || coalesce(rx, quiet, || fired_tx.send(()).is_ok()));
+        for _ in 0..4 {
+            tx.send(()).unwrap();
+        }
+        assert!(fired_rx.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert!(fired_rx.recv_timeout(quiet * 3).is_err(), "one burst, one reload");
+        tx.send(()).unwrap();
+        assert!(fired_rx.recv_timeout(Duration::from_secs(5)).is_ok());
+        drop(tx);
+        worker.join().unwrap();
     }
 }
