@@ -658,3 +658,19 @@ A textarea does nothing for PageUp and PageDown (a browser moves the caret by a 
 - **Status:** fixed 2026-12-28 on `fix/field-ctrl-chords`: the kind is taken from the field whenever focus is set, and again when a key arrives (for a field focused before its first layout). Checked in a Mava window; no unit test, as it needs a running shell.
 
 `focused_kind` was set by a tap, Tab or autofocus, not by `set_focus_range`. A textarea focused by `el.focus()` pasted as a one-line input.
+
+## MS-063 A component root's `r-if` rebuilds the document whenever what it reads changes
+
+- **Found:** 2026-12-28, profiling typing in Mava Studio, `perf/ui-speed` at `5ffbda9`.
+- **Mava record:** L-073.
+- **Status:** open.
+
+The MS-052 fix puts the condition's dependencies in `registry.structural` (`rux-style`, component expansion), so `patch` gives up whenever one of them moves, even if the condition's value does not. Mava's `page_settings.rux` has `r-if="view.pageOpen"` on its root, so every change to `view` rebuilds (about 55 ms a keystroke). Note that the stored locals hold the old props, so re-evaluating the condition in place is not enough by itself.
+
+## MS-064 Every queued key updates the tree before the next is handled
+
+- **Found:** 2026-12-28, profiling typing in Mava Studio, `perf/ui-speed` at `5ffbda9`.
+- **Mava record:** L-074.
+- **Status:** open, needs a design.
+
+150 characters sent at once: after the first, 149 are handled in one frame of 10.9 s, each followed by a rebuild of about 53 ms (about 42 ms of patching where nothing forces a rebuild). Handlers alone are about 22 ms a key. Bringing the tree up to date once per frame, after the queued keys' handlers, would remove the backlog. Open questions: effects, and what a handler reads of the tree straight after a write (MS-028).
