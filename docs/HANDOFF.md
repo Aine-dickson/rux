@@ -5,13 +5,13 @@ Last updated 2026-12-29 (typing latency and MS-065, first section below). The `r
 
 ## 2026-12-29: typing latency (MS-063, MS-064) and a late selection (MS-065)
 
-`build/v0.10` is at `12a75be` (pushed) and Mava pins it. `perf/ui-speed` (local, this checkout) holds that, the work that sat uncommitted here (`RUX_PROFILE=scopes`, MS-061, extension 0.4.7, formatted examples) and the MS-065 fix: **not pushed**. `b10d46c` holds the tree while keys are typed; `7b6c4da` follows a component root's `r-if` by its answer.
+`perf/ui-speed` and `build/v0.10` are pushed at the same commit, and Mava pins it. It holds the latency fixes, the work that sat uncommitted here (`RUX_PROFILE=scopes`, MS-061, extension 0.4.7, formatted examples) and the MS-065 fix. `b10d46c` holds the tree while keys are typed; `7b6c4da` follows a component root's `r-if` by its answer.
 
 Rules not to break: queued `@input`s run before a held update is shown, never after; what an `@input` may read out of date is updated before the edit (`hold_typing_in`); a handler's element requests are picked up before the next key.
 
 Verified: `cargo test --workspace` with `RUX_SELF_CHECK=1`: 2260 pass, 1 fails. The failure, `ruxlang` `lsp.rs` `a_session_from_initialize_to_exit` (no answer in 20 s), is the same on `10edb68` and is not looked into. Use `CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0` and `-j 6` for the whole suite: with debug info it filled the disk (50 GB) and the linker failed. Driven in Mava's debug build. Not driven: a release build, Android and the web, a second window open.
 
-**Next:** the owner decides on pushing MS-065 and moving Mava's pin. Then MS-049: reuse unchanged rows and nested components when a component is built alone.
+**Next:** MS-049: reuse unchanged rows and nested components when a component is built alone.
 
 ## 2026-12-28: MS-041, 052, 055 fixed; pushed at `380f175`
 
