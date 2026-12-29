@@ -528,3 +528,79 @@ mod tests {
         assert_eq!(fields(&u[0]), ["title"]);
     }
 }
+
+/// What the rows of one `r-for` element read of each of `props`, the
+/// instance's: what its subtree names, through the tags it hands a prop on to.
+/// The element's own `r-for` is read by the list, not by a row. A prop a `fn`
+/// named in the row reads is read whole.
+pub(crate) fn row_reads(
+    comps: &Rc<Components>,
+    namespaces: &HashMap<String, Namespace>,
+    tag: &str,
+    component: &super::Component,
+    el: &Element,
+    props: &[String],
+) -> Vec<Rc<Reads>> {
+    ROW_READS.with(|r| {
+        let mut r = r.borrow_mut();
+        if !r.as_ref().is_some_and(|(c, _)| Rc::ptr_eq(c, comps)) {
+            *r = Some((Rc::clone(comps), HashMap::new()));
+        }
+        let (_, memo) = r.as_mut().expect("just set");
+        let key = el as *const Element as usize;
+        if let Some(found) = memo.get(&key) {
+            return found.clone();
+        }
+        let mut row = el.clone();
+        row.attrs.retain(|a| a.name != "r-for");
+        let found: Vec<Rc<Reads>> = props
+            .iter()
+            .map(|prop| {
+                let one = std::slice::from_ref(prop);
+                let used = &prop_uses(&row, "", one)[0];
+                let calls = component
+                    .props
+                    .iter()
+                    .position(|p| p.name == *prop)
+                    .and_then(|k| component.prop_fns.get(k))
+                    .map_or(&[][..], Vec::as_slice);
+                let calls_one = !calls.is_empty() && {
+                    let mut uses = vec![PropUse::default(); calls.len()];
+                    walk(&row, calls, &mut uses);
+                    uses.iter().any(|u| u.whole || !u.fields.is_empty() || !u.passes.is_empty())
+                };
+                let mut names = HashSet::from([prop.clone()]);
+                let mut fields = (!used.whole && !calls_one).then(|| used.fields.clone());
+                for (child_tag, child_prop) in &used.passes {
+                    let theirs = namespaces
+                        .get(tag)
+                        .and_then(|n| n.get(child_tag).or_else(|| n.get(&child_tag.replace('_', "-"))))
+                        .map(|child| reads_of(comps, namespaces, child, child_prop));
+                    match theirs {
+                        Some(theirs) => {
+                            names.extend(theirs.names.iter().cloned());
+                            match (&mut fields, &theirs.fields) {
+                                (Some(mine), Some(more)) => mine.extend(more.iter().cloned()),
+                                _ => fields = None,
+                            }
+                        }
+                        None => fields = None,
+                    }
+                }
+                Rc::new(Reads { fields, names })
+            })
+            .collect();
+        memo.insert(key, found.clone());
+        found
+    })
+}
+
+/// What was found of each row's element, by where it is.
+type ByRow = HashMap<usize, Vec<Rc<Reads>>>;
+
+thread_local! {
+    /// What [`row_reads`] found, by the row's element, for the components it
+    /// was last asked about.
+    static ROW_READS: std::cell::RefCell<Option<(Rc<Components>, ByRow)>> =
+        const { std::cell::RefCell::new(None) };
+}

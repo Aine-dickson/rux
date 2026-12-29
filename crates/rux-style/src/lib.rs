@@ -1064,6 +1064,8 @@ struct Component {
     /// What its own template and script read of each of `props`, in order.
     /// See [`prop_reads`].
     prop_uses: Vec<prop_reads::PropUse>,
+    /// The `fn`s of its script that read each prop, in order.
+    prop_fns: Vec<Vec<String>>,
     /// `types`, as a number two components with the same types share, for
     /// [`FITTED`].
     types_print: u64,
@@ -3805,6 +3807,14 @@ fn make_components_now(sfc: &Sfc, components: &HashMap<String, Sfc>, env: Enviro
                             .filter_map(|(n, t)| Some((n.clone(), rux_script::types::parse_decl(t).ok()?)))
                             .collect(),
                     ),
+                    prop_fns: c
+                        .props
+                        .iter()
+                        .map(|p| {
+                            let one = std::slice::from_ref(&p.name);
+                            prop_reads::names_of_props(&c.script, one, &[]).into_iter().filter(|n| *n != p.name).collect()
+                        })
+                        .collect(),
                     prop_uses: prop_reads::prop_uses(
                         &c.template,
                         &c.script_written,
@@ -11275,11 +11285,19 @@ fn expand_component(
         let kept = ROWS.with(|r| r.borrow_mut().as_mut().and_then(|b| b.comps_old.remove(&key)));
         if let Some(mut kept) = kept {
             let moved = kept.row.path != path;
-            if kept.boundary == boundary
+            let lax = EXPANDING.with(|e| e.borrow().clone()).map(|made| {
+                let reads = NAMESPACES.with(|n| {
+                    component.props.iter().map(|p| prop_reads::reads_of(&made, &n.borrow(), comp_tag, &p.name)).collect()
+                });
+                Lax { start: locals.len() - prop_count, reads }
+            });
+            let same = (kept.boundary == boundary
                 && !(moved && kept.row.baked)
-                && row_unchanged(&kept.row, &locals, None, caller_ancestors, inherited, engine)
-                && instances_alive(instances, &kept.row.instances)
-            {
+                && instances_alive(instances, &kept.row.instances))
+            .then(|| row_unchanged(&kept.row, &locals, None, caller_ancestors, inherited, engine, lax.as_ref()))
+            .flatten();
+            if let Some(stale) = same {
+                bring_up_to_date(&mut kept.row, &locals, stale, instances);
                 // Its node and entries stay at the path they were built at,
                 // and every replay rebases them from there, as a row's do.
                 let node = replay_row(&kept.row, path, None, None, reg);
@@ -11310,6 +11328,11 @@ fn expand_component(
     if memo {
         rux_script::begin_reads();
     }
+    ROWS.with(|r| {
+        if let Some(b) = r.borrow_mut().as_mut() {
+            b.expanded.insert(key.clone());
+        }
+    });
     TPL_OWNER.with(|o| o.borrow_mut().push(Some((comp_tag.to_string(), tpl_path.len()))));
     let node = in_file(component.file.clone(), || {
         in_namespace(comp_tag, || {
@@ -13185,6 +13208,13 @@ thread_local! {
 /// a build with a sibling combinator in its rules, since a row's siblings are
 /// not part of what is compared.
 ///
+/// **A component built on its own takes from it too** ([`rebuild_components`]).
+/// There a prop that moved does not by itself refuse a kept row or instance:
+/// only what it reads of that prop is compared ([`Lax`]), and what it kept
+/// is given the new value, which nothing in it shows. State and loop variables
+/// are compared whole. The whole Studio stage, 80 rows, was built again for
+/// one keystroke (Mava's MS-068).
+///
 /// **Debug builds prove it.** A build that reused anything is built again
 /// reusing nothing, and any difference panics, so every test that reconciles
 /// a keyed list checks it.
@@ -13327,6 +13357,9 @@ struct BuildRows {
     misses: usize,
     comp_hits: usize,
     comp_misses: usize,
+    /// The instances expanded, not taken from the last build: a kept row of
+    /// one that this build did not ask for has left.
+    expanded: HashSet<String>,
 }
 
 /// A row of the live tree, taken out of it to be put back where the build
@@ -13378,6 +13411,7 @@ pub fn build_styled_tree_cached(
             misses: 0,
             comp_hits: 0,
             comp_misses: 0,
+            expanded: HashSet::new(),
         })
     });
     let out = build_styled_tree_stateful(sfc, components, namespaces, engine, instances, swaps, state, env);
@@ -13570,7 +13604,7 @@ pub fn rebuild_components(
     swaps: &mut Swaps,
     state: &InteractionState,
     env: Environment,
-    cache: &RowCache,
+    cache: &mut RowCache,
     bindings: &[ComponentBinding],
     // The instances shown inside each one now, its own included, which its
     // expansion reaches again or unmounts, as a whole build does.
@@ -13598,12 +13632,35 @@ pub fn rebuild_components(
     let mut out = Vec::with_capacity(found.len());
     let none = HashSet::new();
     let mut built: Vec<&[usize]> = Vec::new();
+    // The rows and instances kept from the builds before, for what is under
+    // an instance expanded here to be taken from (Mava's MS-068).
+    let old = std::mem::take(&mut cache.rows);
+    let comps_old = std::mem::take(&mut cache.comps);
+    ROWS.with(|r| {
+        *r.borrow_mut() = Some(BuildRows {
+            kept: HashMap::new(),
+            old,
+            comps_old,
+            comps_kept: HashMap::new(),
+            values: HashMap::new(),
+            off: sibling_step || !state.attempted.is_empty(),
+            hits: 0,
+            misses: 0,
+            comp_hits: 0,
+            comp_misses: 0,
+            expanded: HashSet::new(),
+        })
+    });
+    let mut refused = false;
     for (i, (binding, ctx, el)) in found.into_iter().enumerate() {
         if built.iter().any(|b| binding.path.len() > b.len() && binding.path.starts_with(b)) {
             out.push(Alone::Covered);
             continue;
         }
-        let component = comps.get(&ctx.comp_tag)?;
+        let Some(component) = comps.get(&ctx.comp_tag) else {
+            refused = true;
+            break;
+        };
         let shown = under.get(i).unwrap_or(&none);
         let reads: Vec<(String, Rc<prop_reads::Reads>)> = component
             .props
@@ -13617,7 +13674,22 @@ pub fn rebuild_components(
         }
         out.push(alone);
     }
-    Some(out)
+    if let Some(made) = ROWS.with(|r| r.borrow_mut().take()) {
+        // A row or instance this pass did not ask for stays kept, unless the
+        // instance it is in was expanded, and so asked for all it still has.
+        let stays = |owner: Option<&str>| {
+            owner.is_none_or(|k| !made.expanded.contains(k) && instances.contains_key(k))
+        };
+        let mut rows = made.kept;
+        rows.extend(made.old.into_iter().filter(|(id, _)| stays(id.1.as_deref())));
+        cache.rows = rows;
+        let mut kept = made.comps_kept;
+        kept.extend(made.comps_old.into_iter().filter(|(k, _)| instances.contains_key(k)));
+        cache.comps = kept;
+        (cache.hits, cache.misses) = (made.hits, made.misses);
+        (cache.comp_hits, cache.comp_misses) = (made.comp_hits, made.comp_misses);
+    }
+    (!refused).then_some(out)
 }
 
 /// One instance for [`rebuild_components`], with the registers set.
@@ -14115,6 +14187,7 @@ pub fn rebuild_children(
             misses: 0,
             comp_hits: 0,
             comp_misses: 0,
+            expanded: HashSet::new(),
         })
     });
     swaps.begin_part();
@@ -14659,7 +14732,12 @@ fn build_row(
     if !touched {
         let entry = ROWS.with(|r| r.borrow_mut().as_mut().and_then(|b| b.old.remove(&id)));
         if let Some(mut entry) = entry {
-            if row_unchanged(&entry, rest, place, ancestors, inherited, engine) && instances_alive(instances, &entry.instances) {
+            let lax = row_lax(el, instance, instances, rest);
+            let same = instances_alive(instances, &entry.instances)
+                .then(|| row_unchanged(&entry, rest, place, ancestors, inherited, engine, lax.as_ref()))
+                .flatten();
+            if let Some(stale) = same {
+                bring_up_to_date(&mut entry, rest, stale, instances);
                 let node = match entry.live.take() {
                     Some(live) => adopt_row(live, &entry.at, path, place_name, place),
                     None => replay_row(&entry, path, place_name, place, reg),
@@ -14709,9 +14787,11 @@ fn build_row(
         }
     });
     if keep {
+        // A name that is a local is that local, compared as one, whatever
+        // else the document calls by it.
         let reads = names
             .into_iter()
-            .filter(|n| engine.declares(n))
+            .filter(|n| engine.declares(n) && !locals.iter().any(|(l, _)| l == n))
             .map(|n| {
                 let value = signal_now(engine, &n);
                 (n, value)
@@ -14860,7 +14940,94 @@ fn signal_still(engine: &Engine, name: &str, then: &Option<Value>) -> bool {
     }
 }
 
-/// Whether a kept row would be built the same way now.
+/// Which of a scope's locals are an instance's props, and what of each is
+/// read, so one that moved only where nothing reads it keeps what was built.
+struct Lax {
+    /// Where the props start in the scope: after the instance's state.
+    start: usize,
+    reads: Vec<Rc<prop_reads::Reads>>,
+}
+
+/// [`Lax`] for a row of `el`, in `instance`. `None` for a row of the
+/// document's own, or a scope that does not start as the instance's does.
+fn row_lax(el: &Element, instance: Option<&str>, instances: &Instances, locals: &[(String, Value)]) -> Option<Lax> {
+    let entry = instances.get(instance?)?;
+    let start = entry.state.len();
+    let props = locals.get(start..start + entry.props.len())?;
+    if !props.iter().zip(&entry.props).all(|((a, _), (b, _))| a == b) {
+        return None;
+    }
+    let made = EXPANDING.with(|e| e.borrow().clone())?;
+    let component = made.get(&entry.tag)?;
+    let names: Vec<String> = entry.props.iter().map(|(n, _)| n.clone()).collect();
+    let reads = NAMESPACES.with(|n| prop_reads::row_reads(&made, &n.borrow(), &entry.tag, component, el, &names));
+    Some(Lax { start, reads })
+}
+
+/// Whether a scope holds what `was` held in everything read of it: the props
+/// that moved where nothing reads them, by their places, or `None`.
+fn locals_unchanged(was: &[(String, Value)], now: &[(String, Value)], lax: Option<&Lax>) -> Option<Vec<usize>> {
+    if was.len() != now.len() {
+        return None;
+    }
+    let mut stale = Vec::new();
+    for (i, ((wn, wv), (nn, nv))) in was.iter().zip(now).enumerate() {
+        if wn != nn {
+            return None;
+        }
+        if wv == nv {
+            continue;
+        }
+        let read = lax.and_then(|l| i.checked_sub(l.start).and_then(|p| l.reads.get(p)))?;
+        let fields = read.fields.as_ref()?;
+        let held = fields.is_empty()
+            || match (wv, nv) {
+                (Value::Map(w), Value::Map(n)) => fields.iter().all(|f| {
+                    w.iter().find(|(k, _)| k == f).map(|(_, v)| v) == n.iter().find(|(k, _)| k == f).map(|(_, v)| v)
+                }),
+                _ => false,
+            };
+        if !held {
+            return None;
+        }
+        stale.push(i);
+    }
+    Some(stale)
+}
+
+/// Give a kept build the values of the props it was kept past, in every scope
+/// it recorded, as [`refresh_held`] does for an instance left as it was.
+fn bring_up_to_date(kept: &mut CachedRow, now: &[(String, Value)], stale: Vec<usize>, instances: &mut Instances) {
+    if stale.is_empty() {
+        return;
+    }
+    let moved: Vec<HeldProp> = stale
+        .iter()
+        .map(|&i| HeldProp {
+            names: HashSet::from([now[i].0.clone()]),
+            was: kept.locals[i].1.clone(),
+            now: now[i].1.clone(),
+        })
+        .collect();
+    let inside: HashSet<String> = kept.instances.iter().map(|(k, _)| k.clone()).collect();
+    refresh_held(&mut kept.frag, instances, &[], &inside, &moved);
+    // And the caller's scope of a tag that is the whole of what was kept.
+    for b in kept.frag.components.iter_mut().filter(|b| b.path.is_empty()) {
+        if let Some(ctx) = b.ctx.as_mut() {
+            for (name, value) in &mut Rc::make_mut(ctx).parent_locals {
+                if let Some(m) = moved.iter().find(|m| m.names.contains(name) && value.same(&m.was)) {
+                    *value = m.now.clone();
+                }
+            }
+        }
+    }
+    for i in stale {
+        kept.locals[i].1 = now[i].1.clone();
+    }
+}
+
+/// Whether a kept row would be built the same way now, and then which of its
+/// locals to bring up to date ([`bring_up_to_date`]).
 fn row_unchanged(
     entry: &CachedRow,
     rest: &[(String, Value)],
@@ -14868,16 +15035,16 @@ fn row_unchanged(
     ancestors: &[AncNode],
     inherited: &Inherited,
     engine: &Engine,
-) -> bool {
+    lax: Option<&Lax>,
+) -> Option<Vec<usize>> {
     let moved = entry.place.as_ref() != place;
-    entry.locals.as_slice() == rest
-        // A handler carries the place in a string.
-        && !(moved && entry.baked)
-        // A list nested in the row has its places built from this one.
-        && !(moved && entry.other_place)
+    // A handler carries the place in a string.
+    // A list nested in the row has its places built from its own.
+    let same = !(moved && (entry.baked || entry.other_place))
         && entry.ancestors.as_slice() == ancestors
         && same_inherited(&entry.inherited, inherited)
-        && entry.reads.iter().all(|(n, v)| signal_still(engine, n, v))
+        && entry.reads.iter().all(|(n, v)| signal_still(engine, n, v));
+    same.then(|| locals_unchanged(&entry.locals, rest, lax)).flatten()
 }
 
 /// Whether any locals the row captured hold a place other than its own.
