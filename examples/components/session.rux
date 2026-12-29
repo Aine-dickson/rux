@@ -2,7 +2,9 @@
   <view class="session">
     <text class="name">{{ label }}</text>
     <text class="marks">{{ draft }}</text>
-    <view class="btn" @tap="draft = draft + &quot;.&quot;"><text class="btn-label">leave a mark</text></view>
+    <view class="btn" @tap="draft = draft + &quot;.&quot;">
+      <text class="btn-label">leave a mark</text>
+    </view>
     <text class="hint">this is instance number {{ opened }}</text>
   </view>
 </template>

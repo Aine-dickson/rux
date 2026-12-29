@@ -1,5 +1,7 @@
 <template>
-  <view class="panel"><text class="t">pick somebody above</text></view>
+  <view class="panel">
+    <text class="t">pick somebody above</text>
+  </view>
 </template>
 <style>
   * { box-sizing: border-box; }

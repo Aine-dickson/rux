@@ -9,7 +9,10 @@
 
     <view class="composer">
       <input class="field" r-model="draft" placeholder="add a task…" />
-      <button class="add" @tap='if draft != "" { items.push({ label: draft, done: false }); draft = ""; }'>
+      <button
+        class="add"
+        @tap='if draft != "" { items.push({ label: draft, done: false }); draft = ""; }'
+      >
         <text class="addlabel">Add</text>
       </button>
     </view>

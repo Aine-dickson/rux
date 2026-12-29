@@ -9,7 +9,10 @@
         <text class="card-body">This card is styled entirely by the shared sheet. Nothing about it is written here.</text>
       </view>
 
-      <view class="card" :class="if loud { &quot;loud&quot; } else { &quot;&quot; }">
+      <view
+        class="card"
+        :class="if loud { &quot;loud&quot; } else { &quot;&quot; }"
+      >
         <text class="card-title">overridden</text>
         <text class="card-body">Same card, one rule below the include. The document wins, no !important needed.</text>
       </view>

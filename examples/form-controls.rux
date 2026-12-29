@@ -5,13 +5,25 @@
 
     <view class="field">
       <text class="label" for="fruit">Fruit</text>
-      <input id="fruit" class="select" type="select" r-model="fruit" :options="fruits" />
+      <input
+        id="fruit"
+        class="select"
+        type="select"
+        r-model="fruit"
+        :options="fruits"
+      />
       <text class="echo">chosen: {{ fruit }}</text>
     </view>
 
     <view class="field">
       <text class="label" for="notes">Notes (Enter for a new line)</text>
-      <input id="notes" class="area" type="textarea" r-model="notes" placeholder="Type a few lines…" />
+      <input
+        id="notes"
+        class="area"
+        type="textarea"
+        r-model="notes"
+        placeholder="Type a few lines…"
+      />
     </view>
 
     <view class="row">
@@ -20,9 +32,21 @@
     </view>
 
     <view class="row">
-      <input id="plan-free" class="radio" type="radio" r-model="plan" value="free" />
+      <input
+        id="plan-free"
+        class="radio"
+        type="radio"
+        r-model="plan"
+        value="free"
+      />
       <text class="label" for="plan-free">Free</text>
-      <input id="plan-pro" class="radio" type="radio" r-model="plan" value="pro" />
+      <input
+        id="plan-pro"
+        class="radio"
+        type="radio"
+        r-model="plan"
+        value="pro"
+      />
       <text class="label" for="plan-pro">Pro: {{ plan }}</text>
     </view>
   </screen>

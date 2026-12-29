@@ -3,7 +3,12 @@
     <text class="title">CSS showcase</text>
 
     <view class="chips">
-      <view class="chip" r-for="c in colors" :class="c" :style="`background: ${c}`">
+      <view
+        class="chip"
+        r-for="c in colors"
+        :class="c"
+        :style="`background: ${c}`"
+      >
         <text class="chiplabel" @tap='stage_color = c'>{{ c }}</text>
       </view>
     </view>

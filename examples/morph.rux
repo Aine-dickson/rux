@@ -4,7 +4,12 @@
     <text class="lead">Tap to walk the shape on. `transition: d` animates the geometry itself, and the rule is the one every other animatable value follows: two paths interpolate when their sequences of commands match, and anything else jumps.</text>
 
     <view class="stage">
-      <path class="shape" :d="shapes[at].d" :class="{ warm: shapes[at].warm }" alt="a shape that morphs between a square, a circle and a blob" />
+      <path
+        class="shape"
+        :d="shapes[at].d"
+        :class="{ warm: shapes[at].warm }"
+        alt="a shape that morphs between a square, a circle and a blob"
+      />
     </view>
 
     <view class="row">

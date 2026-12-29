@@ -7,7 +7,9 @@
       <!-- No `position` on this wrapper, so it is `static`, so it is not a
            containing block and the cover below skips it for `.frame`. -->
       <view class="wrapper">
-        <view class="cover"><text class="tag">absolute, all insets 0, measured against .frame and not against the static wrapper it sits in</text></view>
+        <view class="cover">
+          <text class="tag">absolute, all insets 0, measured against .frame and not against the static wrapper it sits in</text>
+        </view>
       </view>
     </view>
 
@@ -15,16 +17,24 @@
       <!-- Sticky: in flow until the scroller's top edge reaches it, then riding
            that edge, then pushed off by the end of its own section. -->
       <view class="section" r-for="s in sections">
-        <view class="head"><text class="head-text">{{ s.name }}</text></view>
-        <view class="row" r-for="n in s.rows"><text class="row-text">{{ s.name }} row {{ n }}</text></view>
+        <view class="head">
+          <text class="head-text">{{ s.name }}</text>
+        </view>
+        <view class="row" r-for="n in s.rows">
+          <text class="row-text">{{ s.name }} row {{ n }}</text>
+        </view>
       </view>
       <!-- Out of the flow but inside the scroller, so it travels with it. -->
-      <view class="rider"><text class="tag">absolute: rides the content</text></view>
+      <view class="rider">
+        <text class="tag">absolute: rides the content</text>
+      </view>
     </view>
 
     <!-- Fixed to the window: outside every scroller, whatever it is written
          inside. -->
-    <view class="badge"><text class="tag">fixed: stays</text></view>
+    <view class="badge">
+      <text class="tag">fixed: stays</text>
+    </view>
   </screen>
 </template>
 

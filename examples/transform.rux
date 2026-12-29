@@ -3,20 +3,40 @@
     <text class="title">transform &amp; grid-auto-flow</text>
 
     <view class="row">
-      <view class="card t1"><text>rotate 8°</text></view>
-      <view class="card t2"><text>scale 1.15</text></view>
-      <view class="card t3"><text>translate</text></view>
-      <view class="card t4"><text>rotate -6° + scale</text></view>
+      <view class="card t1">
+        <text>rotate 8°</text>
+      </view>
+      <view class="card t2">
+        <text>scale 1.15</text>
+      </view>
+      <view class="card t3">
+        <text>translate</text>
+      </view>
+      <view class="card t4">
+        <text>rotate -6° + scale</text>
+      </view>
     </view>
 
     <!-- grid-auto-flow: column packs items down columns instead of across rows -->
     <view class="autogrid">
-      <view class="cell"><text>1</text></view>
-      <view class="cell"><text>2</text></view>
-      <view class="cell"><text>3</text></view>
-      <view class="cell"><text>4</text></view>
-      <view class="cell"><text>5</text></view>
-      <view class="cell"><text>6</text></view>
+      <view class="cell">
+        <text>1</text>
+      </view>
+      <view class="cell">
+        <text>2</text>
+      </view>
+      <view class="cell">
+        <text>3</text>
+      </view>
+      <view class="cell">
+        <text>4</text>
+      </view>
+      <view class="cell">
+        <text>5</text>
+      </view>
+      <view class="cell">
+        <text>6</text>
+      </view>
     </view>
   </screen>
 </template>

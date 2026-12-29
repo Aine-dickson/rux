@@ -2,8 +2,12 @@
   <screen class="app">
     <text class="title">background-image (cover, clipped)</text>
     <view class="row">
-      <view class="tile logo"><text class="cap">rounded</text></view>
-      <view class="tile counter"><text class="cap">wide box</text></view>
+      <view class="tile logo">
+        <text class="cap">rounded</text>
+      </view>
+      <view class="tile counter">
+        <text class="cap">wide box</text>
+      </view>
       <view class="circle logo"></view>
     </view>
   </screen>

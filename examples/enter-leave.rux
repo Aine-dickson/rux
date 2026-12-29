@@ -33,7 +33,11 @@
        it goes false the instant the drag starts and anything reading it would
        appear while the card is still on screen being dragged. What this button
        is about is the swap having *committed*. -->
-    <view class="restore" r-if="gone" @tap="card = true; gone = false; dismiss = none">
+    <view
+      class="restore"
+      r-if="gone"
+      @tap="card = true; gone = false; dismiss = none"
+    >
       <text class="btn-text">bring the card back</text>
     </view>
 
@@ -61,7 +65,13 @@
        middle and watch where it leaves from. -->
     <text class="hint">Tap a task to drop it. Take one from the middle, not the end.</text>
     <view class="list">
-      <view class="task" r-for="t in tasks" r-key="t.id" r-transition @tap="drop(t.id)">
+      <view
+        class="task"
+        r-for="t in tasks"
+        r-key="t.id"
+        r-transition
+        @tap="drop(t.id)"
+      >
         <text class="task-text">{{ t.text }}</text>
       </view>
     </view>

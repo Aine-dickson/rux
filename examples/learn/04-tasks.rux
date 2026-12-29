@@ -12,7 +12,10 @@
       <input class="field" r-model="draft" placeholder="add a task…" />
       <!-- Single-quoted attribute, so the script sees a real "" string literal.
            In a double-quoted one it would be &quot;&quot;. -->
-      <button class="add" @tap='if draft != "" { items.push({ label: draft, done: false }); draft = ""; }'>
+      <button
+        class="add"
+        @tap='if draft != "" { items.push({ label: draft, done: false }); draft = ""; }'
+      >
         <text class="addlabel">Add</text>
       </button>
     </view>
@@ -23,7 +26,12 @@
       <!-- `t` is a SNAPSHOT of the item, baked into the handler as a literal.
            Writing `t.done = !t.done` would mutate that copy and change nothing;
            the write has to go through `items` itself, by index. -->
-      <view class="row" r-for="(t, i) in items" :class="{ done: t.done }" @tap="toggle(i)">
+      <view
+        class="row"
+        r-for="(t, i) in items"
+        :class="{ done: t.done }"
+        @tap="toggle(i)"
+      >
         <view class="box" />
         <text class="label">{{ t.label }}</text>
       </view>

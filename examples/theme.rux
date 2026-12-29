@@ -1,5 +1,8 @@
 <template>
-  <screen class="app" :class="if dark { &quot;dark&quot; } else { &quot;light&quot; }">
+  <screen
+    class="app"
+    :class="if dark { &quot;dark&quot; } else { &quot;light&quot; }"
+  >
     <view class="bar">
       <text class="title">custom properties</text>
       <view class="btn" @tap="dark = !dark">

@@ -4,12 +4,20 @@
     <text class="hint">Drag the window narrower than 600px and the layout re-flows.</text>
 
     <view class="row">
-      <view class="card"><text class="card-title">one</text></view>
-      <view class="card"><text class="card-title">two</text></view>
-      <view class="card"><text class="card-title">three</text></view>
+      <view class="card">
+        <text class="card-title">one</text>
+      </view>
+      <view class="card">
+        <text class="card-title">two</text>
+      </view>
+      <view class="card">
+        <text class="card-title">three</text>
+      </view>
     </view>
 
-    <view class="badge"><text class="badge-label">breakpoint: 600px</text></view>
+    <view class="badge">
+      <text class="badge-label">breakpoint: 600px</text>
+    </view>
   </screen>
 </template>
 

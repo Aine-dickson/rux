@@ -12,9 +12,15 @@
          are on. So there is no `active` signal to keep in step, and nothing
          that can drift out of step with where the router actually is. -->
     <view class="bar">
-      <view class="tab" to="/"><text class="tab-label">inbox</text></view>
-      <view class="tab" to="/drafts"><text class="tab-label">drafts</text></view>
-      <view class="tab" to="/sent"><text class="tab-label">sent</text></view>
+      <view class="tab" to="/">
+        <text class="tab-label">inbox</text>
+      </view>
+      <view class="tab" to="/drafts">
+        <text class="tab-label">drafts</text>
+      </view>
+      <view class="tab" to="/sent">
+        <text class="tab-label">sent</text>
+      </view>
     </view>
 
     <view class="lock" @tap="unlocked = !unlocked">

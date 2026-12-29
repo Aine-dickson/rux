@@ -10,7 +10,9 @@
       </view>
     </view>
     <text class="total">{{ count }} items, {{ total }}</text>
-    <view class="btn" @tap="pay()"><text class="btn-label">settle</text></view>
+    <view class="btn" @tap="pay()">
+      <text class="btn-label">settle</text>
+    </view>
     <text class="status">{{ status }}</text>
   </screen>
 </template>

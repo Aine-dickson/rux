@@ -13,8 +13,12 @@
     </view>
 
     <view class="row">
-      <view class="card" id="one"><text>One</text></view>
-      <view class="card wide" id="two"><text>Two, wider</text></view>
+      <view class="card" id="one">
+        <text>One</text>
+      </view>
+      <view class="card wide" id="two">
+        <text>Two, wider</text>
+      </view>
     </view>
 
     <view class="row">
@@ -36,12 +40,23 @@
       <text class="hint">taps: {{ taps }}</text>
     </view>
 
-    <input id="note" class="field" r-model="note" placeholder="Focus me from script" />
+    <input
+      id="note"
+      class="field"
+      r-model="note"
+      placeholder="Focus me from script"
+    />
 
     <view class="scroller">
-      <view class="filler"><text>Scroll down, or use the button above.</text></view>
-      <view class="filler"><text>Still going.</text></view>
-      <view class="filler" id="last"><text class="found">The end.</text></view>
+      <view class="filler">
+        <text>Scroll down, or use the button above.</text>
+      </view>
+      <view class="filler">
+        <text>Still going.</text>
+      </view>
+      <view class="filler" id="last">
+        <text class="found">The end.</text>
+      </view>
     </view>
   </screen>
 </template>

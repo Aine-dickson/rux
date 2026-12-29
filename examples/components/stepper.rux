@@ -4,7 +4,10 @@
     <view class="controls">
       <!-- The count belongs to this component. The caller never sees it, and
            does not need to: what it hears about is the change. -->
-      <view class="step" @tap="if count > 0 { count = count - 1; emit(&quot;change&quot;, -1) }">
+      <view
+        class="step"
+        @tap="if count > 0 { count = count - 1; emit(&quot;change&quot;, -1) }"
+      >
         <text class="sign">-</text>
       </view>
       <text class="count">{{ count }}</text>

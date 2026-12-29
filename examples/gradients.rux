@@ -2,10 +2,18 @@
   <screen class="app">
     <text class="title">gradients</text>
     <view class="row">
-      <view class="tile g1"><text>to right</text></view>
-      <view class="tile g2"><text>135deg</text></view>
-      <view class="tile g3"><text>3 stops</text></view>
-      <view class="tile g4"><text>radial</text></view>
+      <view class="tile g1">
+        <text>to right</text>
+      </view>
+      <view class="tile g2">
+        <text>135deg</text>
+      </view>
+      <view class="tile g3">
+        <text>3 stops</text>
+      </view>
+      <view class="tile g4">
+        <text>radial</text>
+      </view>
     </view>
     <view class="bar">
       <text>positioned stops (10% → 80%)</text>

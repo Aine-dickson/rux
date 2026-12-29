@@ -2,9 +2,13 @@
   <view class="counter">
     <text class="name">{{ label }}</text>
     <view class="controls">
-      <view class="btn" @tap="count = count - step"><text class="btn-label">-</text></view>
+      <view class="btn" @tap="count = count - step">
+        <text class="btn-label">-</text>
+      </view>
       <text class="count">{{ count }}</text>
-      <view class="btn" @tap="count = count + step"><text class="btn-label">+</text></view>
+      <view class="btn" @tap="count = count + step">
+        <text class="btn-label">+</text>
+      </view>
     </view>
     <text class="hint">steps of {{ step }}</text>
   </view>

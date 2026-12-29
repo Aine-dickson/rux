@@ -9,7 +9,11 @@
            and stroked. Two elements rather than one, because a fill and a
            stroke of the same path cannot want different geometry otherwise. -->
       <path class="band" :d="area(readings)" />
-      <path class="line" :d="line(readings)" alt="the readings so far, as a line" />
+      <path
+        class="line"
+        :d="line(readings)"
+        alt="the readings so far, as a line"
+      />
     </view>
 
     <view class="row">

@@ -2,9 +2,15 @@
   <screen class="app">
     <text class="title">box-shadow</text>
     <view class="row">
-      <view class="card s1"><text>soft</text></view>
-      <view class="card s2"><text>tight</text></view>
-      <view class="card s3"><text>spread</text></view>
+      <view class="card s1">
+        <text>soft</text>
+      </view>
+      <view class="card s2">
+        <text>tight</text>
+      </view>
+      <view class="card s3">
+        <text>spread</text>
+      </view>
     </view>
   </screen>
 </template>

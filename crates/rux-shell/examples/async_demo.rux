@@ -10,33 +10,46 @@
 </template>
 
 <script>
-use native::demo;
-use type native::demo::User;
+  use native::demo;
+  use type native::demo::User;
 
-let n = signal(1);
-let status = signal("idle");
+  let n = signal(1);
+  let status = signal("idle");
 
-async fn load(id: int) {
-  status = `loading user ${id}...`;
-  let user: User = await demo.lookup(id);
-  status = `user ${id}: ${user.name}, ${user.age}`;
-}
-
-async fn save() {
-  status = "saving...";
-  try {
-    await demo.store(n);
-    status = "saved";
-  } catch e {
-    status = `could not save: ${e.message} (${e.kind})`;
+  async fn load(id: int) {
+    status = `loading user ${id}...`;
+    let user: User = await demo.lookup(id);
+    status = `user ${id}: ${user.name}, ${user.age}`;
   }
-}
+
+  async fn save() {
+    status = "saving...";
+    try {
+      await demo.store(n);
+      status = "saved";
+    } catch e {
+      status = `could not save: ${e.message} (${e.kind})`;
+    }
+  }
 </script>
 
 <style>
-.page { padding: 24px; gap: 12px; background: #1e1e2e; color: #cdd6f4; }
-.title { font-size: 22px; font-weight: 700; }
-.status { font-size: 18px; color: #a6e3a1; }
-.btn { padding: 12px; background: #89b4fa; color: #11111b; border-radius: 8px; }
-.small { color: #9399b2; font-size: 13px; }
+  .page {
+    padding: 24px;
+    gap: 12px;
+    background: #1e1e2e;
+    color: #cdd6f4;
+  }
+
+  .title { font-size: 22px; font-weight: 700; }
+  .status { font-size: 18px; color: #a6e3a1; }
+
+  .btn {
+    padding: 12px;
+    background: #89b4fa;
+    color: #11111b;
+    border-radius: 8px;
+  }
+
+  .small { color: #9399b2; font-size: 13px; }
 </style>
