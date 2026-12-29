@@ -533,6 +533,7 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Suggested fix:** consider field-level dependencies for exported record props, or another opt-in mechanism that lets component boundaries compare only the fields they consume. Preserve whole-value behavior where a template reads or passes the complete record.
 - **Status:** open. The whole-value behavior is correct for a whole-value prop, but Rux does not currently expose field-level dependency tracking for exported record props. Mava's broad `View` prop also amplifies the cost.
 - **Status (2026-12-22):** partly addressed on `perf/ui-speed`. `1b300e3` keeps an instance whose props moved only in fields its template and script do not read (fields read by name, tags it hands the prop on to whole); `337eba7` and `6603b6d` cut the rest of the whole-view cost. Headless Mava, instructions for two rounds: to Styles 0.83G to 0.69G, back to Properties 0.43G to 0.17G, select on Properties 0.77G to 0.71G, select on Styles 1.03G to 0.65G. Stays open until Mava times the same actions in a release window build.
+- **Status (2026-12-29):** measured on typing, still open. With MS-063 and MS-064 fixed, an update costs about 60 ms in a debug build (13 ms a key over a burst). Copying scopes is about 4% of the update, so sharing maps would gain little. Most of the time is one pane expanded whole because it does read the field that moved (`fields`, for one row). A component built alone builds every row and nested component again, where a whole build reuses the unchanged ones (`RowCache`): reusing them there too is the next gain.
 
 ## MS-050 RUX_PROFILE adds idle timer wake-ups to the next painted frame
 
@@ -666,3 +667,19 @@ A textarea does nothing for PageUp and PageDown (a browser moves the caret by a 
 - **Status:** open.
 
 Two items with `flex: 1 1 150px` in a wrapping row stay at their content width; `flex: 1` and the `flex-grow` / `flex-basis` pair work. Seen in a window. Cause not verified: lightningcss probably prints the value as `150px`, which `interpret_flex_shorthand` drops because the first part is not a number.
+
+## MS-063 A component root's `r-if` rebuilds the document whenever what it reads changes
+
+- **Found:** 2026-12-28, profiling typing in Mava Studio, `perf/ui-speed` at `5ffbda9`.
+- **Mava record:** L-073.
+- **Status:** fixed 2026-12-29 on `perf/typing-latency` (`7b6c4da`, local). The condition is kept with the component binding (`RootIf`) and asked again when something it read moves; only a changed answer expands that component. Tests in `component_root.rs`. In Mava, 150 keys in the rich text field: no whole build.
+
+The MS-052 fix puts the condition's dependencies in `registry.structural` (`rux-style`, component expansion), so `patch` gives up whenever one of them moves, even if the condition's value does not. Mava's `page_settings.rux` has `r-if="view.pageOpen"` on its root, so every change to `view` rebuilds (about 55 ms a keystroke). Note that the stored locals hold the old props, so re-evaluating the condition in place is not enough by itself.
+
+## MS-064 Every queued key updates the tree before the next is handled
+
+- **Found:** 2026-12-28, profiling typing in Mava Studio, `perf/ui-speed` at `5ffbda9`.
+- **Mava record:** L-074.
+- **Status:** fixed 2026-12-29 on `perf/typing-latency` (`b10d46c`, local). A typing key moves the values at once and the tree is updated once a paint (`Document::hold_typing_in`, `flush_held`; `App::type_key`, `catch_up`, `paint_if_due`). Mava, debug, 150 keys: the rich text field settles 0.1 s after the last key (was 8.2 s), the code editor 0.3 s (was 0.75 s). Not held: a field written directly in an `r-for`, and a field in a remote view.
+
+150 characters sent at once: after the first, 149 are handled in one frame of 10.9 s, each followed by a rebuild of about 53 ms (about 42 ms of patching where nothing forces a rebuild). Handlers alone are about 22 ms a key. Bringing the tree up to date once per frame, after the queued keys' handlers, would remove the backlog. Open questions: effects, and what a handler reads of the tree straight after a write (MS-028).

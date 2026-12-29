@@ -2373,6 +2373,16 @@ struct App {
     /// `@input`, `@change`, `@focus` and `@blur` waiting to run: handler,
     /// instance, and the `event` it is handed. See [`App::flush_field_events`].
     field_events: std::collections::VecDeque<(String, Option<String>, rux_reactive::Value)>,
+    /// Whether the typing key before this one was held, so its `@input` is
+    /// too. See [`App::catch_up`].
+    typing_held: bool,
+    /// When the first of the keys now held was typed.
+    held_since: Option<Instant>,
+    /// What the last catch-up and the frame after it took.
+    update_cost: Duration,
+    /// An `await` was answered while keys were held: the task goes on after
+    /// them, with the tree up to date.
+    tasks_waiting: bool,
     /// The `autofocus` fields that were in the last frame, so one takes focus
     /// when it *appears* and not on every frame it stays. See
     /// [`App::adopt_autofocus`].
@@ -2681,6 +2691,10 @@ impl App {
             typed_draft: None,
             decimal: '.',
             field_events: std::collections::VecDeque::new(),
+            typing_held: false,
+            held_since: None,
+            update_cost: Duration::ZERO,
+            tasks_waiting: false,
             autofocus_seen: Vec::new(),
             #[cfg(any(target_os = "android", target_arch = "wasm32"))]
             restored_focus: None,
@@ -5604,6 +5618,7 @@ impl App {
     /// that submitted has finished with the focus.
     fn submit_form(&mut self, path: &[usize]) {
         use rux_reactive::Value;
+        self.catch_up();
         let Some(report) = self.document.check_form(path) else { return };
         let values = Value::Map(report.values);
         if report.failures.is_empty() {
@@ -5724,6 +5739,7 @@ impl App {
     /// as a finger would, and an element with no box in the last frame (hidden,
     /// or never laid out) cannot be tapped at all.
     fn synthesize_tap(&mut self, path: &[usize]) {
+        self.catch_up();
         let Some(m) = self.metrics.iter().find(|e| *e.path == *path).cloned() else {
             rux_runtime::warn_script(
                 "tap() was called on an element with no box on screen, so nothing was tapped"
@@ -7154,6 +7170,11 @@ impl App {
             }
             self.adopt_element_requests();
         }
+        self.reseat_caret(before);
+    }
+
+    /// Put the caret back in a focused field whose value is no longer `before`.
+    fn reseat_caret(&mut self, before: Option<String>) {
         // **A handler that rewrote the focused field** (an `@input` that
         // upper-cases, one that strips spaces) changed it behind the input
         // method's back, which is exactly the stale copy that doubled a paste
@@ -7182,6 +7203,109 @@ impl App {
             anchor,
             preedit: None,
         }));
+    }
+
+    /// Whether `event` is a key that types in the focused field: a character,
+    /// Space, Backspace or Delete, without a shortcut's modifiers.
+    fn is_typing(&self, event: &WindowEvent) -> bool {
+        let WindowEvent::KeyboardInput { event, .. } = event else { return false };
+        let shortcut = self.meta_held || (self.ctrl_held && !self.alt_held);
+        event.state == ElementState::Pressed
+            && self.focused.is_some()
+            && self.preedit.is_none()
+            && !shortcut
+            && matches!(
+                event.logical_key,
+                Key::Character(_) | Key::Named(NamedKey::Space | NamedKey::Backspace | NamedKey::Delete)
+            )
+    }
+
+    /// A key that types. The values move at once and the tree waits for the
+    /// last key of the burst, or for [`paint_if_due`](Self::paint_if_due).
+    ///
+    /// Windows hands over every queued key before it lets a window paint, so
+    /// with an update after each, typing faster than one update showed nothing
+    /// until the typing stopped, and then ran on behind it (Mava's MS-064).
+    fn type_key(&mut self, key: &Key, repeat: bool) {
+        // The key before this one goes first, held as it was: its `@input`
+        // still has the text to hand over.
+        self.document.hold_updates(self.typing_held);
+        self.flush_field_events();
+        if let Some(model) = self.focused.clone() {
+            let on_input = self.live_field().on_input;
+            let before = self.document.has_held_update().then(|| self.focused_value());
+            self.typing_held = self.document.hold_typing_in(
+                &model,
+                self.focused_row.as_deref(),
+                self.focused_instance.as_deref(),
+                on_input.as_deref(),
+            );
+            if before.is_some() && !self.document.has_held_update() {
+                self.reseat_caret(before);
+            }
+        }
+        self.dispatch_key(key, repeat);
+        if self.document.has_held_update() {
+            self.held_since.get_or_insert_with(Instant::now);
+            self.request_redraw();
+        }
+    }
+
+    /// Bring the tree up to date with the keys that were held, in one update.
+    ///
+    /// The queued `@input`s run first, and never after: the document has not
+    /// got the text until they have, and the update hands it back down.
+    fn catch_up(&mut self) {
+        self.typing_held = false;
+        self.document.hold_updates(false);
+        if self.document.has_held_update() {
+            self.show_held();
+        }
+        self.held_since = None;
+        if std::mem::take(&mut self.tasks_waiting) && self.document.settle_tasks() {
+            self.request_redraw();
+        }
+    }
+
+    /// The update [`catch_up`](Self::catch_up) is for.
+    fn show_held(&mut self) {
+        let started = Instant::now();
+        self.document.hold_updates(true);
+        self.flush_field_events();
+        // What an `@input` called in Rust moved goes in the same update.
+        self.document.refresh_native_signals();
+        self.document.hold_updates(false);
+        let before = self.focused.is_some().then(|| self.focused_value());
+        if self.document.flush_held() {
+            self.request_redraw();
+        }
+        self.reseat_caret(before);
+        self.update_cost = started.elapsed();
+    }
+
+    /// Show what has been typed when keys have kept coming for long enough
+    /// that no paint would be let through. Spaced by what an update costs, so
+    /// that the keys get most of the time however slow the updates are.
+    fn paint_if_due(&mut self) {
+        const SHOWN_EVERY: Duration = Duration::from_millis(100);
+        let Some(since) = self.held_since else { return };
+        if since.elapsed() < SHOWN_EVERY.max(self.update_cost * 3) {
+            return;
+        }
+        let started = Instant::now();
+        self.catch_up();
+        self.render();
+        self.let_go_of_gone_field();
+        self.update_cost = started.elapsed();
+    }
+
+    /// The focused field went with the frame's tree: everything else lets go
+    /// of it as a blur would, with no `@change` or `@blur`, since there is no
+    /// field left to run them on.
+    fn let_go_of_gone_field(&mut self) {
+        if std::mem::take(&mut self.field_gone) {
+            self.set_focus_range(None);
+        }
     }
 
     /// Write a select's chosen option, and `@change` if that changed it. A
@@ -8349,6 +8473,7 @@ impl App {
     }
 
     fn render(&mut self) {
+        self.catch_up();
         // What Rust set since the last frame, all of it at once: see
         // `RuxEvent::Answered`.
         self.document.refresh_native_signals();
@@ -9516,7 +9641,11 @@ impl ApplicationHandler<RuxEvent> for App {
             // something from another thread.
             RuxEvent::PickedFiles { files } => self.picked_files(files),
             RuxEvent::Answered => {
-                let settled = self.document.settle_tasks();
+                // Between two keys that are held, a task would find the
+                // tree behind and an `@input` still to run.
+                let held = self.document.has_held_update();
+                self.tasks_waiting |= held;
+                let settled = !held && self.document.settle_tasks();
                 // What Rust set is read once a frame, when the frame is drawn
                 // (`render`), not once a set: at 30 sets a second, a rebuild
                 // per set that took longer than the gap kept these events
@@ -9876,6 +10005,17 @@ impl ApplicationHandler<RuxEvent> for App {
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         if let Some(state) = self.state.as_mut() {
             state.access.process_event(&state.window, &event);
+        }
+        // Whatever is not typing finds the tree as the typing left it.
+        let typing = self.is_typing(&event);
+        let waits = match &event {
+            // A paint catches up itself, and these touch no tree.
+            WindowEvent::RedrawRequested | WindowEvent::ModifiersChanged(_) | WindowEvent::Moved(_) => true,
+            WindowEvent::KeyboardInput { event, .. } => typing || event.state == ElementState::Released,
+            _ => false,
+        };
+        if !waits {
+            self.catch_up();
         }
         // What a browser counts as the person having used the page, which
         // `<audio autoplay>` waits for on every platform: a press, a touch
@@ -10321,7 +10461,11 @@ impl ApplicationHandler<RuxEvent> for App {
                         }
                         return;
                     }
-                    self.dispatch_key(&event.logical_key, event.repeat);
+                    if typing {
+                        self.type_key(&event.logical_key, event.repeat);
+                    } else {
+                        self.dispatch_key(&event.logical_key, event.repeat);
+                    }
                 }
             }
             WindowEvent::MouseInput {
@@ -10420,12 +10564,7 @@ impl ApplicationHandler<RuxEvent> for App {
             // is issued on resume, resize, reload, and tap, not every frame.
             WindowEvent::RedrawRequested => {
                 self.render();
-                // The focused field went with the frame's tree: everything
-                // else lets go of it as a blur would, with no `@change` or
-                // `@blur`, since there is no field left to run them on.
-                if std::mem::take(&mut self.field_gone) {
-                    self.set_focus_range(None);
-                }
+                self.let_go_of_gone_field();
                 // A browser's video gives no word of a new picture: while one
                 // in sight plays, every frame is drawn.
                 #[cfg(target_arch = "wasm32")]
@@ -10480,6 +10619,7 @@ impl App {
         // the last wake-up queued, now that the shell is done with them.
         // Twice round with the `<audio>` elements: what their sounds did is
         // queued the same way, and a handler may add or play one.
+        self.catch_up();
         for _ in 0..2 {
             self.sync_media();
             self.flush_field_events();
@@ -10929,6 +11069,7 @@ impl Shell {
                     window_module::as_window(opener, || {
                         rux_runtime::warn_script(message);
                         if let Some(on_error) = &remote.on_error {
+                            app.catch_up();
                             app.document.run_callback(on_error);
                         }
                     });
@@ -10978,7 +11119,10 @@ impl Shell {
         child.handle.mark_closed();
         if let (Some(on_close), Some(opener)) = (child.on_close, child.opener) {
             if let Some(app) = self.windows.get_mut(&opener) {
-                if window_module::as_window(Some(opener), || app.document.run_callback(&on_close)) {
+                if window_module::as_window(Some(opener), || {
+                    app.catch_up();
+                    app.document.run_callback(&on_close)
+                }) {
                     app.request_redraw();
                 }
             }
@@ -11060,10 +11204,21 @@ impl Shell {
     /// What every handler ends with: each window reads the native signals and
     /// the shared stores again, and redraws if either moved. A store written
     /// in one window is how another one finds out.
-    fn after_event(&mut self) {
+    ///
+    /// After a key that types (`typing`) what moved is held with it, in every
+    /// window: each catches up on its own tick. So it is wherever something is
+    /// held already (a key let go between two others), whose `@input` has not
+    /// run yet.
+    fn after_event(&mut self, typing: bool) {
         self.each(|app| {
+            let hold = typing || app.document.has_held_update();
+            app.document.hold_updates(hold);
             if app.document.refresh_native_signals() {
                 app.request_redraw();
+            }
+            app.document.hold_updates(false);
+            if typing {
+                app.paint_if_due();
             }
         });
         self.start_remote_fetches();
@@ -11128,7 +11283,7 @@ impl ApplicationHandler<RuxEvent> for Shell {
             app.resumed(event_loop);
         }
         self.seat();
-        self.after_event();
+        self.after_event(false);
     }
 
     #[cfg(target_os = "android")]
@@ -11140,6 +11295,14 @@ impl ApplicationHandler<RuxEvent> for Shell {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: RuxEvent) {
+        // The first is seen to with the keys that are held, and a picture
+        // touches no tree. The rest find it up to date.
+        let waits = matches!(event, RuxEvent::Answered);
+        #[cfg(not(target_arch = "wasm32"))]
+        let waits = waits || matches!(event, RuxEvent::VideoFrame);
+        if !waits {
+            self.each(App::catch_up);
+        }
         match event {
             // Wake-ups that are not about any one window: all of them look.
             RuxEvent::Answered => self.each(|app| app.user_event(event_loop, RuxEvent::Answered)),
@@ -11213,7 +11376,7 @@ impl ApplicationHandler<RuxEvent> for Shell {
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         self.serve(event_loop);
         self.finish_quit(event_loop);
-        self.after_event();
+        self.after_event(false);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -11236,7 +11399,7 @@ impl ApplicationHandler<RuxEvent> for Shell {
                 self.close_child(id);
             }
             self.serve(event_loop);
-            self.after_event();
+            self.after_event(false);
             return;
         }
         // A window with no surface yet (the web's, while its setup runs) is
@@ -11245,6 +11408,7 @@ impl ApplicationHandler<RuxEvent> for Shell {
             true => self.windows.get_mut(&id),
             false => self.parked.as_mut(),
         };
+        let typing = app.as_ref().is_some_and(|app| app.is_typing(&event));
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         let may_hide = matches!(event, WindowEvent::Occluded(_) | WindowEvent::Resized(_));
         if let Some(app) = app {
@@ -11257,7 +11421,7 @@ impl ApplicationHandler<RuxEvent> for Shell {
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         self.serve(event_loop);
         self.finish_quit(event_loop);
-        self.after_event();
+        self.after_event(typing);
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -11281,7 +11445,7 @@ impl ApplicationHandler<RuxEvent> for Shell {
         self.serve(event_loop);
         self.finish_quit(event_loop);
         // What a window's clocks did may have written a store.
-        self.after_event();
+        self.after_event(false);
         match next {
             Some(next) => event_loop.set_control_flow(ControlFlow::WaitUntil(next)),
             None => event_loop.set_control_flow(ControlFlow::Wait),

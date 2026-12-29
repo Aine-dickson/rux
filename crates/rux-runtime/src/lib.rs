@@ -114,6 +114,9 @@ enum Wake<'a> {
     Own(&'a str, &'a HashSet<String>),
 }
 
+/// How many rounds a chain of effects gets before it is stopped.
+const MAX_EFFECT_ROUNDS: u32 = 8;
+
 /// What a document opened from somewhere that is not the app's own is run
 /// under: see [`Sandbox`].
 pub use rux_script::sandbox::BUILTIN_GRANTS;
@@ -280,6 +283,15 @@ pub struct Document {
     effect_writers: HashMap<String, Vec<usize>>,
     /// The same for components' effects, by instance key and index.
     instance_effect_writers: HashMap<String, Vec<(String, usize)>>,
+    /// Whether what changes now waits to be put in the tree. See
+    /// [`Document::hold_updates`].
+    holding: bool,
+    /// What has changed since the tree was last brought up to date, when
+    /// something was held.
+    held: Option<Held>,
+    /// By component, the names in its script that stand for its props. See
+    /// [`rux_style::names_of_props`].
+    prop_names: HashMap<String, Vec<String>>,
     /// Props a rebuild found changed on a kept instance, and the computeds
     /// they moved, by instance: what wakes that instance's effects.
     prop_wake: HashMap<String, HashSet<String>>,
@@ -432,6 +444,20 @@ pub struct Document {
     /// The tree as it stands. Read it as a `Node`; write it through
     /// [`Root::get_mut`], which is what tells the layout it changed.
     pub root: Root,
+}
+
+/// What moved while updates were held, for the one update that shows it. See
+/// [`Document::hold_updates`].
+#[derive(Default)]
+struct Held {
+    /// The document signals that moved, computeds among them.
+    changed: HashSet<String>,
+    /// Each instance whose state moved, with its state as the tree shows it.
+    before: Vec<(String, Vec<(String, Value)>)>,
+    /// The instance computeds a document signal moved, by instance.
+    computeds: HashMap<String, HashSet<String>>,
+    /// How many changes went into this.
+    changes: usize,
 }
 
 /// The document's tree, with a number that moves whenever it is written.
@@ -3728,6 +3754,9 @@ impl Document {
             effects,
             effect_writers: HashMap::new(),
             instance_effect_writers: HashMap::new(),
+            holding: false,
+            held: None,
+            prop_names: HashMap::new(),
             prop_wake: HashMap::new(),
             boundary_dirty: false,
             fault_attributed: 0,
@@ -3969,6 +3998,9 @@ impl Document {
             effects,
             effect_writers: HashMap::new(),
             instance_effect_writers: HashMap::new(),
+            holding: false,
+            held: None,
+            prop_names: HashMap::new(),
             prop_wake: HashMap::new(),
             boundary_dirty: false,
             fault_attributed: 0,
@@ -4210,6 +4242,7 @@ impl Document {
         if next == self.state {
             return false;
         }
+        self.flush_held();
         // A focus move can restyle anything (a field's `:focus` is matched by
         // model, not by path, and `.field:focus .hint` reaches elsewhere), so it
         // re-cascades from the root. It is rare, one click or Tab, and the caret
@@ -4754,6 +4787,10 @@ impl Document {
     /// Re-evaluate the value bindings (text `{{ }}`, input values, `r-show`) whose
     /// deps changed and write them into their nodes, no shape change.
     fn patch_values(&mut self, changed: &HashSet<String>) {
+        rux_script::profile::time(rux_script::profile::Phase::Values, || self.patch_values_untimed(changed));
+    }
+
+    fn patch_values_untimed(&mut self, changed: &HashSet<String>) {
         // What failed, by the boundary it sits in: given to them at the end.
         let mut caught: Vec<(String, rux_reactive::Value)> = Vec::new();
         // A box that shows a remote document holds its tree, not the page's own
@@ -4956,6 +4993,8 @@ impl Document {
                 .filter(|s| !s.deps.is_disjoint(changed))
                 .map(|s| s.path.clone()),
         );
+        let flipped = self.flipped_roots(changed);
+        node_splices.extend(flipped.iter().map(|c| c.path.clone()));
         if affected.is_empty() && toggles.is_empty() && node_splices.is_empty() {
             return;
         }
@@ -4969,7 +5008,7 @@ impl Document {
         if toggles.is_empty() && node_splices.is_empty() && self.reconcile_lists(&roots) {
             return;
         }
-        if toggles.is_empty() && self.reconcile_components(changed) {
+        if toggles.is_empty() && self.reconcile_components(changed, flipped) {
             return;
         }
 
@@ -5074,6 +5113,30 @@ impl Document {
         self.settle_lifecycle(0);
     }
 
+    /// The components whose own root has an `r-if` that reads what `changed`
+    /// and now answers differently. Asked in the instance's live state and the
+    /// props it has: one whose props are about to move is expanded for that.
+    fn flipped_roots(&mut self, changed: &HashSet<String>) -> Vec<rux_style::ComponentBinding> {
+        let mut flipped = Vec::new();
+        let mut caught = Vec::new();
+        for b in &mut self.registry.components {
+            let Some(root) = b.root_if.as_mut().filter(|r| !r.deps.is_disjoint(changed)) else { continue };
+            let Some(instance) = self.instances.get(&root.key) else { continue };
+            let mut locals = instance.state.clone();
+            locals.extend(instance.props.iter().cloned());
+            let frame = self.engine.boundary_open(instance.boundary.as_deref());
+            let (shown, deps) = self.engine.eval_bool_tracked(&root.cond, &locals);
+            caught.extend(frame_end(frame, instance.boundary.as_deref()));
+            // It may have stopped at another name this time (`a && b`).
+            root.deps = deps;
+            if std::mem::replace(&mut root.shown, shown) != shown {
+                flipped.push(b.clone());
+            }
+        }
+        self.fail_caught(caught);
+        flipped
+    }
+
     /// [`reconcile`](Self::reconcile) for structural parents alone, building
     /// only their children rather than the whole document
     /// ([`rux_style::rebuild_children`]). Returns `false`, having done
@@ -5176,7 +5239,10 @@ impl Document {
     ///
     /// Picking a row on the editor screen of `tests/frame_cost.rs` reaches
     /// 320 instances through their props and changes two.
-    fn reconcile_components(&mut self, changed: &HashSet<String>) -> bool {
+    ///
+    /// `flipped` are those to expand whatever their props did: see
+    /// [`flipped_roots`](Self::flipped_roots).
+    fn reconcile_components(&mut self, changed: &HashSet<String>, flipped: Vec<rux_style::ComponentBinding>) -> bool {
         if self.diagnostics.warnings.len() != self.load_checks.len() || has_label(&self.root) {
             return false;
         }
@@ -5237,7 +5303,7 @@ impl Document {
         // in a component, one that reads what is not that instance's own, a
         // store's signal say, comes with its instance expanded again.
         let inside = |path: &[usize]| restyled.iter().any(|s| path.starts_with(&s.path));
-        let mut forced: Vec<rux_style::ComponentBinding> = Vec::new();
+        let mut forced = flipped;
         for p in self.registry.structural_parents.iter().filter(|p| !p.deps.is_disjoint(changed)) {
             if answered(&p.tree_path, &p.deps) || inside(&p.tree_path) {
                 continue;
@@ -5381,7 +5447,9 @@ impl Document {
                         b.deps = deps;
                     }
                     let inside = instances_under(&self.root, &c.path);
-                    rux_style::refresh_held(&mut self.registry, &mut self.instances, &c.path, &inside, &moved);
+                    rux_script::profile::time(rux_script::profile::Phase::Held, || {
+                        rux_style::refresh_held(&mut self.registry, &mut self.instances, &c.path, &inside, &moved);
+                    });
                 }
                 rux_style::Alone::Covered => {}
                 rux_style::Alone::Built { mut node, reg } => {
@@ -5566,6 +5634,9 @@ impl Document {
             self.in_remote_with(&key, |child| child.apply_value_in(model, row, inner_instance, value));
             return;
         }
+        if !self.holding {
+            self.flush_held();
+        }
         if self.instance_gone(instance) {
             return;
         }
@@ -5605,6 +5676,9 @@ impl Document {
             let mut wake = moved.clone();
             wake.extend(self.refresh_own_computeds(&key));
             changed.extend(self.run_own_effects(&key, wake));
+            if self.holding {
+                self.hold_instance(&key, &before);
+            }
         }
 
         if !changed.is_empty() {
@@ -5815,6 +5889,9 @@ impl Document {
             }
             return self.in_remote(&key, |child| child.apply_handler_event_in(&inner, inner_instance, owned.as_ref()));
         }
+        if !self.holding {
+            self.flush_held();
+        }
         // Anything emitted before this handler was not emitted *by* it: a build
         // evaluates every binding, and a stray `emit` in one of those would
         // otherwise be delivered to the first tap that happened afterwards. The
@@ -5921,7 +5998,14 @@ impl Document {
             self.close_asked = true;
             moved = true;
         }
-        for nav in rux_script::take_navigations() {
+        let asked = rux_script::take_navigations();
+        if asked.is_empty() {
+            return moved;
+        }
+        // A page is opened or left at once, held or not.
+        self.flush_held();
+        let holding = std::mem::replace(&mut self.holding, false);
+        for nav in asked {
             moved |= match nav {
                 rux_script::Nav::To(path) => self.navigate(&path),
                 rux_script::Nav::Replace(path) => self.replace(&path),
@@ -5929,6 +6013,7 @@ impl Document {
                 rux_script::Nav::Forward => self.forward(),
             };
         }
+        self.holding = holding;
         moved
     }
 
@@ -6766,7 +6851,16 @@ impl Document {
     /// causes. Later calls win, as with navigation.
     fn apply_element_actions(&mut self) -> bool {
         let mut acted = false;
-        for action in rux_script::take_element_actions() {
+        let actions = rux_script::take_element_actions();
+        // What acts on an element needs the tree as it is now. A scroll does
+        // not: it is found by its box in the last frame.
+        let scrolls = |a: &rux_script::ElementAction| {
+            matches!(a, rux_script::ElementAction::ScrollBy(..) | rux_script::ElementAction::ScrollTo(..))
+        };
+        if !actions.iter().all(scrolls) {
+            self.flush_held();
+        }
+        for action in actions {
             match action {
                 rux_script::ElementAction::Blur => {
                     self.pending_focus = Some(None);
@@ -6982,6 +7076,7 @@ impl Document {
         if !std::mem::take(&mut self.boundary_dirty) {
             return false;
         }
+        self.flush_held();
         self.rebuild();
         true
     }
@@ -7046,6 +7141,20 @@ impl Document {
             return true;
         };
 
+        // Held, a prop is as the tree last had it. A handler that reads one
+        // that has moved since would write back something worked out from the
+        // old one, and the key before it would be lost.
+        if let Run::Handler(src) = &run {
+            if self.held.is_some() && self.reads_stale_prop(key, src) {
+                // The rest of this key is not held either, so that what was
+                // typed gets past an effect the update ran.
+                self.flush_held();
+                self.holding = false;
+                if self.instance_gone(instance) {
+                    return false;
+                }
+            }
+        }
         let entry = &self.instances[key];
         let before = entry.state.clone();
         let mut locals = entry.state.clone();
@@ -7074,6 +7183,9 @@ impl Document {
             own.extend(self.refresh_own_computeds(key));
             let key = key.to_string();
             changed.extend(self.run_own_effects(&key, own));
+            if self.holding {
+                self.hold_instance(&key, &before);
+            }
         }
 
         // Deliver whatever the handler emitted. After the state write-back
@@ -7097,11 +7209,18 @@ impl Document {
             moved = false;
         }
         for (event, payload) in emissions {
-            let listener = self.instances[key]
-                .listeners
-                .iter()
-                .find(|(name, _)| *name == event)
-                .map(|(_, body)| body.clone());
+            let heard_by = |doc: &Self| {
+                let listeners = &doc.instances.get(key)?.listeners;
+                listeners.iter().find(|(name, _)| *name == event).map(|(_, body)| body.clone())
+            };
+            let mut listener = heard_by(self);
+            // One written in an `r-for` has its row written into it, as the
+            // tree last had it.
+            if self.held.is_some() && listener.as_ref().is_some_and(|b| b.starts_with("let ")) {
+                self.flush_held();
+                self.holding = false;
+                listener = heard_by(self);
+            }
             // An event nobody listens to is ordinary, not a mistake: a
             // component offers events and a caller takes the ones it wants.
             let Some(body) = listener else { continue };
@@ -7145,6 +7264,11 @@ impl Document {
     /// whose handler moved only its own state reaches no other call that runs
     /// them (Mava's MS-041: `n += 1` handed on as a prop).
     fn show_instance(&mut self, key: &str, before: &[(String, rux_reactive::Value)]) {
+        if self.holding {
+            self.hold_instance(key, before);
+            return;
+        }
+        self.flush_held();
         if self.patch_instance(key, before) {
             self.wake_for_props_nested();
         } else {
@@ -7166,7 +7290,9 @@ impl Document {
     /// counter in the `<screen>` (Tracer's AW-012).
     /// Every instance's state as it is, for [`Document::patch_instances`].
     fn instance_states(&self) -> Vec<(String, Vec<(String, rux_reactive::Value)>)> {
-        self.instances.iter().map(|(k, e)| (k.clone(), e.state.clone())).collect()
+        rux_script::profile::time(rux_script::profile::Phase::Scope, || {
+            self.instances.iter().map(|(k, e)| (k.clone(), e.state.clone())).collect()
+        })
     }
 
     /// [`Document::patch_instance`] for each instance whose state moved since
@@ -7179,6 +7305,19 @@ impl Document {
             }
         }
         true
+    }
+
+    /// Bring the stored scope of every input in instance `key` up to date with
+    /// its state. An input's locals are also the scope its typing is read and
+    /// written in (`scope_for`), after the live state, so every one of them,
+    /// whatever it reads.
+    fn refresh_field_scopes(&mut self, key: &str) {
+        let Some(entry) = self.instances.get(key) else { return };
+        for b in &mut self.registry.value {
+            if b.instance.as_deref() == Some(key) {
+                refresh_state(&mut b.locals, &entry.state);
+            }
+        }
     }
 
     fn patch_instance(&mut self, key: &str, before: &[(String, rux_reactive::Value)]) -> bool {
@@ -7197,6 +7336,7 @@ impl Document {
             return false;
         }
         rux_script::profile::time(rux_script::profile::Phase::Patch, || {
+            self.refresh_field_scopes(key);
             // Whose a binding is: the instance of the innermost node on its way
             // there. Its locals cannot say: every instance of a component has
             // the same scope.
@@ -7213,30 +7353,13 @@ impl Document {
                 }
                 on == Some(key)
             };
-            let refresh = |locals: &mut [(String, rux_reactive::Value)]| {
-                // The state comes first, in its own order; a row's names after
-                // it may be spelled the same and are not the state's.
-                for (slot, (name, value)) in locals.iter_mut().zip(&now) {
-                    if slot.0 != *name {
-                        break;
-                    }
-                    slot.1 = value.clone();
-                }
-            };
+            let refresh = |locals: &mut [(String, rux_reactive::Value)]| refresh_state(locals, &now);
             // Every one of this instance's, whatever it reads: an element in it
             // may be built again on its own later (`rebuild_styled`), and what
             // it records is then held against a whole build, which records
             // the live state in each.
             for b in &mut self.registry.text {
                 if mine(&b.path) {
-                    refresh(&mut b.locals);
-                }
-            }
-            // An input's locals are also the scope its typing is written in
-            // (`scope_for`), after the live state, so every one of this
-            // instance's is brought up to date, whatever it reads.
-            for b in &mut self.registry.value {
-                if b.instance.as_deref() == Some(key) {
                     refresh(&mut b.locals);
                 }
             }
@@ -8169,8 +8292,16 @@ impl Document {
         }
         let _ = rux_script::take_answered_false();
         let wrapped = format!("{}({{ {body} }})", rux_script::ANSWER_FN);
+        let changes = |doc: &Self| doc.held.as_ref().map_or(0, |h| h.changes);
+        let before = changes(self);
         let _ = self.apply_handler_event_in(&wrapped, instance, Some(event));
-        rux_script::take_answered_false()
+        let answered_false = rux_script::take_answered_false();
+        // What a `@key` changes does not wait, though the key it came with may
+        // go on to type: it can close the field, or move what is in it.
+        if changes(self) > before {
+            self.flush_held();
+        }
+        answered_false
     }
 
     /// Whether Rust has set a signal since [`Document::refresh_native_signals`]
@@ -8331,6 +8462,197 @@ impl Document {
         self.apply_change_depth(changed, 0);
     }
 
+    /// Hold what changes from here on, or stop holding: the values move at
+    /// once, and the tree waits for [`flush_held`](Self::flush_held).
+    ///
+    /// For the shell, around a typing key and its `@input` while more keys are
+    /// waiting. Bringing the tree up to date after each made typing faster
+    /// than one update lag by every update in the queue (Mava's MS-064).
+    ///
+    /// Held: the tree, the props it hands down, the component effects a prop
+    /// or a document signal wakes, and what a build mounts and unmounts. Not
+    /// held: signals, the document's computeds and effects, a component's own
+    /// state with the computeds and effects that read it. A handler that reads
+    /// a prop that has moved, `focus()` and its like, a navigation and a
+    /// failed `<boundary>` bring the tree up to date first, and so does
+    /// anything that changes the document while nothing is being held.
+    ///
+    /// **Not to be flushed between an edit and its `@input`**: the document
+    /// does not have the text yet, and a component that copies a prop into its
+    /// field's state (`effect { draft = value }`) would put the old one back.
+    /// [`hold_typing_in`](Self::hold_typing_in) sees to what would need it.
+    pub fn hold_updates(&mut self, on: bool) {
+        self.holding = on;
+    }
+
+    /// Start holding for a key about to be typed in this field, whose `@input`
+    /// is `on_input`, and say whether it is held.
+    ///
+    /// What that `@input` could read out of date is brought up to date here,
+    /// before the edit, since between the two is too late.
+    pub fn hold_typing_in(
+        &mut self,
+        model: &str,
+        row: Option<&str>,
+        instance: Option<&str>,
+        on_input: Option<&str>,
+    ) -> bool {
+        self.holding = self.holds_typing_in(model, row, instance);
+        if !self.holding {
+            self.flush_held();
+            return false;
+        }
+        if let (Some(key), Some(body)) = (instance, on_input) {
+            if self.held.is_some() && self.input_reads_stale(key, body, 0) {
+                self.flush_held();
+            }
+        }
+        true
+    }
+
+    /// Whether `src` in instance `key`, or a listener it can reach by an
+    /// `emit`, may read what is held out of date. Which events it emits is not
+    /// worked out: any listener counts.
+    fn input_reads_stale(&mut self, key: &str, src: &str, depth: usize) -> bool {
+        if depth > 8 || self.reads_stale_prop(key, src) {
+            return true;
+        }
+        let Some(entry) = self.instances.get(key) else { return false };
+        let bodies: Vec<String> = entry.listeners.iter().map(|(_, body)| body.clone()).collect();
+        if bodies.iter().any(|b| b.starts_with("let ")) {
+            return true;
+        }
+        // The document has no props, and its signals are never behind.
+        let Some(caller) = entry.caller.clone() else { return false };
+        bodies.iter().any(|b| self.input_reads_stale(&caller, b, depth + 1))
+    }
+
+    /// Whether typing in this field may be held. Not in a field written in an
+    /// `r-for`: its value is read through a copy of its row, and the row is
+    /// written into its handlers, both as the tree last had them. A component
+    /// in a row is its own scope, and a field in it may be.
+    fn holds_typing_in(&self, model: &str, row: Option<&str>, instance: Option<&str>) -> bool {
+        let own = match instance {
+            None => 0,
+            Some(key) => match self.instances.get(key) {
+                Some(entry) => entry.state.len() + entry.props.len(),
+                None => return false,
+            },
+        };
+        self.registry
+            .value
+            .iter()
+            .find(|b| b.model == model && b.row.as_deref() == row && b.instance.as_deref() == instance)
+            .is_some_and(|b| b.locals.len() <= own)
+    }
+
+    /// Whether the tree is behind the values. See
+    /// [`hold_updates`](Self::hold_updates).
+    pub fn has_held_update(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Bring the tree up to date with everything held, in one update, and run
+    /// the component effects and hooks that waited for it. Says whether there
+    /// was anything.
+    pub fn flush_held(&mut self) -> bool {
+        let Some(held) = self.held.take() else { return false };
+        let holding = std::mem::replace(&mut self.holding, false);
+        self.effect_writers.clear();
+        self.instance_effect_writers.clear();
+        self.show_change(&held.changed, &held.computeds, &held.before, false, 0);
+        self.holding = holding;
+        true
+    }
+
+    /// The values' half of [`apply_change_depth`](Self::apply_change_depth),
+    /// while updates are held.
+    fn hold_change(&mut self, changed: &HashSet<String>, depth: u32) {
+        let mut changed = changed.clone();
+        self.refresh_computed(&mut changed);
+        let mut held = self.held.take().unwrap_or_default();
+        // The state each was drawn with, before its computeds move.
+        for key in self.instance_computeds.keys() {
+            if !held.before.iter().any(|(k, _)| k == key) {
+                if let Some(entry) = self.instances.get(key) {
+                    held.before.push((key.clone(), entry.state.clone()));
+                }
+            }
+        }
+        for (key, names) in self.refresh_instance_computeds(Some(&changed)) {
+            self.refresh_field_scopes(&key);
+            held.computeds.entry(key).or_default().extend(names);
+        }
+        held.changed.extend(changed.iter().cloned());
+        held.changes += 1;
+        self.held = Some(held);
+        let writes = self.run_effects(&changed);
+        if writes.is_empty() {
+            return;
+        }
+        if depth + 1 >= MAX_EFFECT_ROUNDS {
+            self.warn_effect_loop(&writes);
+            return;
+        }
+        self.hold_change(&writes, depth + 1);
+    }
+
+    /// Hold what moved in instance `key`'s state, from `before`.
+    fn hold_instance(&mut self, key: &str, before: &[(String, rux_reactive::Value)]) {
+        self.refresh_field_scopes(key);
+        let held = self.held.get_or_insert_with(Held::default);
+        held.changes += 1;
+        if !held.before.iter().any(|(k, _)| k == key) {
+            held.before.push((key.to_string(), before.to_vec()));
+        }
+    }
+
+    /// Whether `src`, about to run in instance `key` while updates are held,
+    /// may read a prop that has moved since the tree handed it down. Errs on
+    /// the side of yes.
+    fn reads_stale_prop(&mut self, key: &str, src: &str) -> bool {
+        let Some(tag) = self.instances.get(key).map(|i| i.tag.clone()) else { return false };
+        if !self.prop_names.contains_key(&tag) {
+            // From the declarations, not from what this instance was given: one
+            // left out now may be given by the change being held.
+            let names = self.components.get(&tag).map_or_else(Vec::new, |sfc| {
+                let (_, declared, _) = extract_props(&sfc.script_written, false);
+                let props: Vec<String> = declared.iter().map(|p| p.name.clone()).collect();
+                let computeds: Vec<(String, String)> = self
+                    .component_computeds
+                    .get(&tag)
+                    .map(|list| list.iter().map(|c| (c.name.clone(), c.expr.clone())).collect())
+                    .unwrap_or_default();
+                rux_style::names_of_props(&sfc.script_written, &props, &computeds).into_iter().collect()
+            });
+            self.prop_names.insert(tag.clone(), names);
+        }
+        rux_style::names_any(src, &self.prop_names[&tag]) && self.props_moved(key, 0)
+    }
+
+    /// Whether what is held may move a prop of instance `key`.
+    fn props_moved(&self, key: &str, depth: usize) -> bool {
+        let Some(held) = self.held.as_ref() else { return false };
+        let binding = self.registry.components.iter().find(|c| c.ctx.as_ref().is_some_and(|x| x.key() == key));
+        let Some((binding, ctx)) = binding.and_then(|b| Some((b, b.ctx.as_ref()?))) else { return true };
+        if depth > 64 || !binding.deps.is_disjoint(&held.changed) {
+            return true;
+        }
+        let Some(caller) = ctx.caller() else { return ctx.scope_len() > 0 };
+        let Some(entry) = self.instances.get(caller) else { return true };
+        // A row's variable: what list it is from is not known here.
+        if ctx.scope_len() > entry.state.len() + entry.props.len() {
+            return true;
+        }
+        if let Some((_, was)) = held.before.iter().find(|(k, _)| k == caller) {
+            let moved = |n: &String| entry.state.iter().find(|(m, _)| m == n) != was.iter().find(|(m, _)| m == n);
+            if binding.deps.iter().any(moved) {
+                return true;
+            }
+        }
+        entry.props.iter().any(|(n, _)| binding.deps.contains(n)) && self.props_moved(caller, depth + 1)
+    }
+
     /// [`apply_change`](Self::apply_change), counting how many times an effect
     /// has caused another round.
     ///
@@ -8338,11 +8660,19 @@ impl Document {
     /// reported rather than followed: a window that hangs tells you nothing,
     /// while a warning naming the effect is the whole diagnosis.
     fn apply_change_depth(&mut self, changed: &HashSet<String>, depth: u32) {
-        const MAX_EFFECT_ROUNDS: u32 = 8;
+        // What was held goes first, or this change would be shown and what
+        // came before it would not.
+        if !self.holding {
+            self.flush_held();
+        }
         // A change from outside, which wakes every effect that reads it.
         if depth == 0 {
             self.effect_writers.clear();
             self.instance_effect_writers.clear();
+        }
+        if self.holding {
+            self.hold_change(changed, depth);
+            return;
         }
         let mut changed = changed.clone();
         self.refresh_computed(&mut changed);
@@ -8351,10 +8681,25 @@ impl Document {
         // read what this change made it, not what it was.
         let before = self.instance_states();
         let computeds_moved = self.refresh_instance_computeds(Some(&changed));
+        let before = if computeds_moved.is_empty() { Vec::new() } else { before };
+        self.show_change(&changed, &computeds_moved, &before, true, depth);
+    }
+
+    /// Put a change in the tree and run the effects it wakes: the document
+    /// signals in `changed`, and the state of the instances in `before`, which
+    /// holds each as the tree shows it. `document_effects` is false when the
+    /// document's own have run already.
+    fn show_change(
+        &mut self,
+        changed: &HashSet<String>,
+        computeds_moved: &HashMap<String, HashSet<String>>,
+        before: &[(String, Vec<(String, rux_reactive::Value)>)],
+        document_effects: bool,
+        depth: u32,
+    ) {
         // A patch is chosen by which document signals moved, and instance state
         // is not among them, so what a computed moved is patched on its own.
-        let mut patched =
-            self.patch(&changed) && (computeds_moved.is_empty() || self.patch_instances(&before));
+        let mut patched = self.patch(changed) && self.patch_instances(before);
         // A binding that failed while it was patched in place failed the
         // `<boundary>` it sits in (each remembers its own): that one shows its
         // fallback, which takes a build.
@@ -8367,8 +8712,8 @@ impl Document {
         // A component given a new prop by the patch: its effects run now.
         self.wake_for_props();
         let before = self.instance_states();
-        let mut writes = self.run_effects(&changed);
-        let (instance_writes, own) = self.run_instance_effects(Wake::Signals(&changed, &computeds_moved));
+        let mut writes = if document_effects { self.run_effects(changed) } else { HashSet::new() };
+        let (instance_writes, own) = self.run_instance_effects(Wake::Signals(changed, computeds_moved));
         writes.extend(instance_writes);
         let instance_state_moved = !own.is_empty();
         // What those effects wrote of their own instance's state wakes that
@@ -8399,14 +8744,7 @@ impl Document {
         self.settle_boundaries();
         if !writes.is_empty() {
             if depth + 1 >= MAX_EFFECT_ROUNDS {
-                let mut names: Vec<&str> = writes.iter().map(String::as_str).collect();
-                names.sort_unstable();
-                rux_style::warn_stylesheet(format!(
-                    "an `effect` keeps re-triggering itself (still writing {names:?} after \
-                     {MAX_EFFECT_ROUNDS} rounds); it was stopped. An effect must not write a \
-                     signal it also reads."
-                ));
-                self.diagnostics.warnings.extend(collect_warnings());
+                self.warn_effect_loop(&writes);
                 return;
             }
             self.apply_change_depth(&writes, depth + 1);
@@ -8421,10 +8759,34 @@ impl Document {
             );
         }
     }
+
+    /// An effect was stopped with `writes` still being written.
+    fn warn_effect_loop(&mut self, writes: &HashSet<String>) {
+        let mut names: Vec<&str> = writes.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        rux_style::warn_stylesheet(format!(
+            "an `effect` keeps re-triggering itself (still writing {names:?} after \
+             {MAX_EFFECT_ROUNDS} rounds); it was stopped. An effect must not write a \
+             signal it also reads."
+        ));
+        self.diagnostics.warnings.extend(collect_warnings());
+    }
 }
 
 /// What a binding caught while it was evaluated inside a boundary's frame:
 /// the boundary and the first failure, when there was one.
+/// A stored scope given an instance's state as it is `now`. The state comes
+/// first, in its own order; a row's names after it may be spelled the same and
+/// are not the state's.
+fn refresh_state(locals: &mut [(String, rux_reactive::Value)], now: &[(String, rux_reactive::Value)]) {
+    for (slot, (name, value)) in locals.iter_mut().zip(now) {
+        if slot.0 != *name {
+            break;
+        }
+        slot.1 = value.clone();
+    }
+}
+
 fn frame_end(open: bool, boundary: Option<&str>) -> Option<(String, rux_reactive::Value)> {
     if !open {
         return None;

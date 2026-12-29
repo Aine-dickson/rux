@@ -52,6 +52,7 @@ mod color;
 mod layer;
 mod logical;
 mod prop_reads;
+pub use prop_reads::{names_any, names_of_props};
 
 /// Whether a declaration is one a browser would keep, asked before the cascade.
 mod validity;
@@ -68,6 +69,12 @@ pub use icons::{reset_icons, set_icons, IconPath, IconSet, MemoryIcons};
 /// Loop-variable bindings introduced by `r-for`, layered as a scope stack and
 /// injected into the script engine for each evaluation.
 type Locals = Vec<(String, Value)>;
+
+/// A scope copied, to be recorded or added to, charged to the profile's
+/// `scope`.
+fn copy_scope(locals: &Locals) -> Locals {
+    rux_script::profile::time(rux_script::profile::Phase::Scope, || locals.clone())
+}
 
 // ── Warning collection ──────────────────────────────────────────────────────
 
@@ -447,6 +454,23 @@ pub struct ComponentBinding {
     /// What the instance was expanded from, when it may be expanded again on
     /// its own. See [`rebuild_components`].
     pub ctx: Option<Rc<CompCtx>>,
+    /// The `r-if` on the component's own root, when it has one.
+    pub root_if: Option<RootIf>,
+}
+
+/// An `r-if` on a component's own root. It has no siblings to be left out of,
+/// so no [`StructuralParent`] answers for it: the runtime asks it again when
+/// something it read moves, and expands the instance again when the answer
+/// did (Mava's MS-063).
+#[derive(Clone, Debug)]
+pub struct RootIf {
+    /// The instance, whose state and props the condition is read in.
+    pub key: String,
+    pub cond: String,
+    /// Names the condition read, the instance's own among them.
+    pub deps: HashSet<String>,
+    /// What it came to.
+    pub shown: bool,
 }
 
 /// Everything a component tag is expanded from besides the template and the
@@ -482,6 +506,17 @@ impl CompCtx {
     /// The instance's key.
     pub fn key(&self) -> &str {
         &self.key
+    }
+
+    /// The instance the tag is written in, `None` for the document's own.
+    pub fn caller(&self) -> Option<&str> {
+        self.caller.as_deref()
+    }
+
+    /// How many names were in scope where the tag is written: more than the
+    /// caller's own state and props when it is in an `r-for`.
+    pub fn scope_len(&self) -> usize {
+        self.parent_locals.len()
     }
 }
 
@@ -4096,7 +4131,7 @@ fn build_run(
         reg.text.push(TextBinding {
             path: path.to_vec(),
             template,
-            locals: locals.clone(),
+            locals: copy_scope(locals),
             deps,
             white_space: None,
             boundary: open_boundary(),
@@ -8471,7 +8506,7 @@ fn build_node(
                     ancestors: ancestors.clone(),
                     prev: prev.to_vec(),
                     inherited: inherited.clone(),
-                    locals: locals.clone(),
+                    locals: copy_scope(locals),
                     row: row.map(str::to_string),
                     boundary: OPEN_BOUNDARIES.with(|b| b.borrow().last().cloned()),
                     owner: owner.take().flatten(),
@@ -8927,7 +8962,7 @@ fn build_text(
         reg.text.push(TextBinding {
             path: path.to_vec(),
             template,
-            locals: locals.clone(),
+            locals: copy_scope(locals),
             deps,
             white_space: collapse,
             boundary: open_boundary(),
@@ -9020,7 +9055,7 @@ fn build_text(
                 el: el as *const Element as usize,
                 ancestors: ancestors.clone(),
                 inherited: child_inherited.clone(),
-                locals: locals.clone(),
+                locals: copy_scope(locals),
                 row: row.map(str::to_string),
                 shape: children_shape(&element_children(el), engine, locals),
             })
@@ -9812,7 +9847,7 @@ fn build_node_inner(
         reg.show.push(ShowBinding {
             path: path.to_vec(),
             cond: e.to_string(),
-            locals: locals.clone(),
+            locals: copy_scope(locals),
             deps,
             boundary: open_boundary(),
         });
@@ -10017,7 +10052,7 @@ fn build_node_inner(
                 reg.src.push(AttrBinding {
                     path: path.to_vec(),
                     expr: e.to_string(),
-                    locals: locals.clone(),
+                    locals: copy_scope(locals),
                     deps,
                     boundary: open_boundary(),
                 });
@@ -10116,7 +10151,7 @@ fn build_node_inner(
                     reg.src.push(AttrBinding {
                         path: path.to_vec(),
                         expr: e.to_string(),
-                        locals: locals.clone(),
+                        locals: copy_scope(locals),
                         deps,
                         boundary: open_boundary(),
                     });
@@ -10535,7 +10570,7 @@ fn build_node_inner(
                     reg.options.push(AttrBinding {
                         path: path.to_vec(),
                         expr: e.to_string(),
-                        locals: locals.clone(),
+                        locals: copy_scope(locals),
                         deps,
                         boundary: open_boundary(),
                     });
@@ -10566,7 +10601,7 @@ fn build_node_inner(
                     placeholder: placeholder.clone(),
                     color,
                     placeholder_color,
-                    locals: locals.clone(),
+                    locals: copy_scope(locals),
                     deps,
                     secret,
                     boundary: open_boundary(),
@@ -10763,7 +10798,7 @@ fn build_node_inner(
             el: el as *const Element as usize,
             ancestors: ancestors.clone(),
             inherited: child_inherited.clone(),
-            locals: locals.clone(),
+            locals: copy_scope(locals),
             row: row.map(str::to_string),
             shape: children_shape(&element_children, engine, locals),
         })
@@ -11098,7 +11133,7 @@ fn expand_component(
     // Recorded whatever its props read, signals or not: a hover inside it
     // expands it again alone from what it was expanded from.
     let binding_at = {
-        reg.components.push(ComponentBinding { path: path.to_vec(), deps: prop_deps, ctx: None });
+        reg.components.push(ComponentBinding { path: path.to_vec(), deps: prop_deps, ctx: None, root_if: None });
         Some(reg.components.len() - 1)
     };
 
@@ -11162,7 +11197,7 @@ fn expand_component(
     entry.route = route.map(str::to_string);
     // State first, so a prop of the same name wins: the caller's input is more
     // specific than the component's own default.
-    let mut locals: Locals = entry.state.clone();
+    let mut locals: Locals = copy_scope(&entry.state);
     let prop_count = props.len();
     locals.extend(props);
 
@@ -11223,7 +11258,7 @@ fn expand_component(
                 tag: el.tag.clone(),
                 comp_tag: comp_tag.to_string(),
                 tpl_path: tpl_path.to_vec(),
-                parent_locals: parent_locals.clone(),
+                parent_locals: copy_scope(parent_locals),
                 ancestors: caller_ancestors.to_vec(),
                 inherited: inherited.clone(),
                 caller: caller.map(str::to_string),
@@ -11281,13 +11316,17 @@ fn expand_component(
         // An `r-if` on the component's own root: there is no list of siblings
         // above it to leave the element out of, so an empty box with
         // `display: none` stands where it was (Mava's MS-052). The instance
-        // stays, with its state and hooks. What the condition read forces a
-        // whole build when it moves.
+        // stays, with its state and hooks. See [`RootIf`].
         if let Some(cond) = component.template.attr("r-if") {
             let (shown, deps) = located(component.template.attr_line("r-if"), || {
                 engine.eval_bool_tracked(cond, &locals)
             });
-            reg.structural.extend(deps);
+            if let Some(at) = binding_at {
+                reg.components[at].root_if =
+                    Some(RootIf { key: key.clone(), cond: cond.to_string(), deps, shown });
+            }
+            // Its binding is not among what a replay puts back.
+            UNREPLAYABLE.with(|u| u.set(u.get() + 1));
             if !shown {
                 let mut style = Style::default();
                 style.display = Display::None;
@@ -12749,7 +12788,7 @@ fn build_children_from(
                     let mut plan: Vec<(Option<String>, Locals)> = Vec::new();
                     let place = row_place(coll, locals);
                     for (index, item) in items.into_iter().enumerate() {
-                        let mut child_locals = locals.clone();
+                        let mut child_locals = copy_scope(locals);
                         child_locals.push((var.to_string(), item.clone()));
                         // Before the row's place, which `build_row` expects
                         // last; the index is compared by value like the item,
@@ -13607,7 +13646,7 @@ fn rebuild_one(
     // anything around it being built.
     // Its scope starts with that state, in order (see `expand_component`), so
     // that is what is refreshed; a prop of the same name after it still wins.
-    let mut parent_locals = ctx.parent_locals.clone();
+    let mut parent_locals = copy_scope(&ctx.parent_locals);
     if let Some(caller) = ctx.caller.as_deref().and_then(|c| instances.get(c)) {
         for ((name, value), (now_name, now)) in parent_locals.iter_mut().zip(&caller.state) {
             if name == now_name && value != now {
@@ -13664,11 +13703,13 @@ fn rebuild_one(
             TPL_OWNER.with(|o| o.borrow_mut().push(Some((owner.clone(), base))));
         }
         let mut reg = BindingRegistry::default();
-        let mut node = expand_component(
-            el, component, comps, &ctx.ancestors, &ctx.inherited, engine, &parent_locals, &binding.path,
-            &ctx.tpl_path, &mut reg, state, &[], instances, swaps, ctx.caller.as_deref(), ctx.row.as_deref(),
-            &Locals::new(), None, None, &ctx.comp_tag, None,
-        );
+        let mut node = rux_script::profile::time(rux_script::profile::Phase::Expand, || {
+            expand_component(
+                el, component, comps, &ctx.ancestors, &ctx.inherited, engine, &parent_locals, &binding.path,
+                &ctx.tpl_path, &mut reg, state, &[], instances, swaps, ctx.caller.as_deref(), ctx.row.as_deref(),
+                &Locals::new(), None, None, &ctx.comp_tag, None,
+            )
+        });
         if ctx.owner.is_some() {
             TPL_OWNER.with(|o| o.borrow_mut().pop());
         }
@@ -14563,6 +14604,9 @@ pub fn registry_digest(reg: &BindingRegistry) -> String {
     }
     for b in &reg.components {
         out += &format!("component {:?} {}\n", b.path, deps(&b.deps));
+        if let Some(r) = &b.root_if {
+            out += &format!("root if {:?} {:?} {} {}\n", r.key, r.cond, deps(&r.deps), r.shown);
+        }
     }
     for b in &reg.styled {
         out += &format!("styled {:?} {}\n", b.path, deps(&b.deps));
