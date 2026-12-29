@@ -1,7 +1,18 @@
 # Handoff
 
 Read this first. Keep it short; history goes to an archive, not here.
-Last updated 2026-12-21 (Mava MS-048 scene-cache fix merged into `perf/ui-speed` at `d642286`; see below). The `r-remote` line below it (2026-11-29) is unchanged.
+Last updated 2026-12-22 (`perf/ui-speed` at `1b300e3`; Mava MS-049 partly addressed, window timing pending; see below). The `r-remote` line below it (2026-11-29) is unchanged.
+
+## 2026-12-28: MS-041, 052, 055 fixed; pushed at `380f175`
+
+`perf/ui-speed` pushed, `build/v0.10` fast-forwarded to it, CLI installed from it, Mava's pin moved (`e67f2ed`, not pushed). CI green again at `de6a590` (tab stop under half a `0` skipped, tab test no longer assumes one font, `zbus` 5.19.1).
+
+A parent's own handler patched the child but never ran its woken effects (`Document::show_instance`). A false `r-if` on a component root now hides it. MS-051 is current design (`r-show` keeps the slot): owner's call. `rux-runtime` 805 and `rux-style` 273 tests pass; driven in a window (`rux-harness/ms041-052`). MS-055 (outer shadow filled a transparent box) fixed too, committed. Open Mava limits: MS-042, 049 (timing), 050, 053. **Next:** owner picks; MS-053 is small. Mava re-runs the dock's + button.
+
+## 2026-12-22: `perf/ui-speed` at `1b300e3`, Mava MS-049 partly addressed
+Since `d642286`: `6603b6d` (a binding is handed only the locals its text names; a map of 32 entries or more is converted once), `c103127` (fields that mount together rebuild once; components are made once per document), `f0e4df3` (a `:class` or `:style` inside a component is rebuilt alone), `ba6b654` (a tap runs after the blur of the field it leaves), `337eba7` (instances holding other components are expanded alone), `1b300e3` (an instance is expanded only when a prop field it reads moves: `rux-style/src/prop_reads.rs`). `1b300e3` is the field-level answer to MS-049. Headless Mava numbers are in the commit messages. Not yet measured in a Mava window: a release Mava executable built against this checkout on 2026-12-22 launches; the owner times it next.
+
+Observed while checking the build profile: a window turns the layout and component self-checks off unless `RUX_SELF_CHECK` is set, but `rux-paint` draws every kept run as well in any debug build (`cfg!(debug_assertions)` in the kept-run path, not `self_checking()`), so a debug `rux build` pays for drawing twice. Small (drawing was 0.1-0.8 ms a frame), but it makes debug builds slightly misleading to time.
 
 ## 2026-12-21: Mava MS-048 scene-cache layer boundary
 
@@ -10,6 +21,8 @@ Mava reproduced missing icons and popup content on `perf/ui-speed` at `f670a73`;
 Regression `a_layer_spanning_runs_keeps_its_context` failed before the fix and checks clips and opacity on first and retained frames. `balanced_layer_runs_are_still_cached` checks that balanced layers still use cached scenes. `cargo test -p rux-paint` passes; `cargo test --release -p rux-paint --test kept` passes. A fresh Mava copy built against this branch with the local-only L-043 SVF patch and launched under a fresh app identity.
 
 **Next:** use `perf/ui-speed` at `d642286` for Mava builds, preserving the existing speed optimizations. The original installed Studio executable remains untouched.
+
+**Local diagnostic probe (uncommitted):** `RUX_PROFILE=scopes` reports one frame at a time and groups interpreter time and call counts by component scope. This is to locate the multi-second Rux script-run frames seen in the Mava profile. It does not change normal runs when profiling is unset. `cargo test -p rux-script -p rux-shell` passes. Next, rebuild Mava from this checkout and capture one slow action with the preview closed.
 
 ## 2026-12-18: Mava MS-041 follow-up, MS-044, MS-045, MS-046 fixed; MS-043 fixed-box regression (local, unpushed, `build/v0.10`)
 Commits `61ca7c4` (MS-045: slider node now carries `node.instance`), `951eb78` (MS-046: section tags matched by whole name, `names_whole_tag` in rux-parser), `bee63a5` (MS-044: `STYLE_MAY_DEFINE_VARS` in rux-style hides undefined-var warnings while a bound `:style` has set no custom property; MS-043 `4d321d0` had broken `anchor.rs::a_fixed_menu_is_not_cut_by_the_button_s_panel`, a fixed box is now left out of the hoisted clips). Verified: parser, layout, style, runtime tests all green (91 binaries, `-j2`; a full `--workspace` build exhausts memory here, os error 1450). None driven in a window.

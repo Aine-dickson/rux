@@ -658,3 +658,11 @@ A textarea does nothing for PageUp and PageDown (a browser moves the caret by a 
 - **Status:** fixed 2026-12-28 on `fix/field-ctrl-chords`: the kind is taken from the field whenever focus is set, and again when a key arrives (for a field focused before its first layout). Checked in a Mava window; no unit test, as it needs a running shell.
 
 `focused_kind` was set by a tap, Tab or autofocus, not by `set_focus_range`. A textarea focused by `el.focus()` pasted as a one-line input.
+
+## MS-061 `flex: 1 1 150px` is ignored
+
+- **Found:** 2026-12-28, Mava Studio variable view, `perf/ui-speed` at `de6a590`.
+- **Mava record:** L-071.
+- **Status:** open.
+
+Two items with `flex: 1 1 150px` in a wrapping row stay at their content width; `flex: 1` and the `flex-grow` / `flex-basis` pair work. Seen in a window. Cause not verified: lightningcss probably prints the value as `150px`, which `interpret_flex_shorthand` drops because the first part is not a number.
