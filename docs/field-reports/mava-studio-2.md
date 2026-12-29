@@ -721,7 +721,18 @@ A page with 80 text elements, 150 characters 31 ms apart: 6.4 s behind (debug), 
 
 - **Re-measured (same day):** the release build at `3886589` is 2.40 s behind, and 2.33 and 2.38 s with `fix/mava-limits`. The machine was slower at the first measurement (the same binary's handler took 39 ms a key then, 22 ms now).
 - **Cause:** each update of this page spends about 40 ms patching and 32 ms expanding (29 updates for 150 keys), beside 22 ms a key in the app's own `@input` work. The app's part alone would keep up with a key every 31 ms; the two together do not. Which constructs are expanded has not been profiled (`RUX_PROFILE=scopes`).
-- **Status:** open. Needs unchanged rows and nested components reused (MS-049).
+- **Profiled (2026-12-29):** each key moves the app's `view`, so the stage, properties, editor dock and explorer are each rebuilt alone, and a lone rebuild ran with the row cache off: 80 stage rows (28 ms, 15 of it 80 `rich-text` instances), up to 32 property field rows and, when the outline moves, 147 explorer rows.
+- **Status:** partly fixed on `perf/reuse-alone` (`d721ea3`, `a09a011`), not merged. A lone rebuild takes unchanged rows and instances from the cache; a moved prop refuses one only where its subtree reads what moved. Release builds, same day, two runs each:
+
+| | before | after |
+|---|---|---|
+| large page, behind | 2.39 and 2.34 s | 2.20 and 2.25 s |
+| large page, longest freeze | 0.78 and 0.75 s | 0.68 and 0.65 s |
+| large page, patch and expand per run | 1.19 and 0.95 s | 1.01 and 0.71 s |
+| name field, longest freeze | 0.74 and 0.76 s | 0.61 and 0.68 s |
+| small page textarea, screen changes | 68 and 67 | 79 and 78 |
+
+- **Still open:** the large page stays seconds behind. The app's own handler takes 3.2 s of the 4.65 s of typing (21 ms a key), and Rux still spends about 1 s patching. What the remaining expansion time goes on has not been profiled.
 
 ## MS-069 No paint during a typing burst while a second window is open
 
@@ -732,3 +743,25 @@ With the Preview window open, a textarea showed no change for 4.7 s of typing, t
 
 - **Cause:** the second window's timer wakes the loop about every 33 ms, and each wake runs `tick`, which calls `catch_up` on every window. `catch_up` cleared `held_since` without painting, so `paint_if_due` (100 ms) never fired; Windows delivered no paint while keys kept arriving.
 - **Status:** fixed on `fix/mava-limits` (`c8c6e6d`): only a rendered frame clears `held_since`. Longest stretch with no screen change, debug, Preview open: 4.68 to 4.71 s before (1 change), 0.39 to 0.40 s after (18 changes). Without the Preview: 0.16 s. No unit test: the shell has no windowless `App` to drive.
+
+## MS-070 A kept row loses the focus of a field in a component's own list
+
+- **Found:** 2026-12-29, by the debug self-check, typing on a page with 80 text elements.
+- **Mava record:** L-080.
+
+A row of an `r-for` holds a component which has a keyed list of its own with a field in it. The focused row is the inner key, so the outer row does not count as holding focus, and a copy kept from before the focus was replayed without `:focus` styles. Present at `dfa48c5` in the whole-build cache.
+
+- **Status:** fixed on `perf/reuse-alone` (`a09a011`): a kept row or instance is refused when an instance inside it holds the focused or a left field. Test: `a_row_holding_focus_in_a_child_component_is_built`.
+
+## MS-071 The debug self-check fails while typing in two Studio screens
+
+- **Found:** 2026-12-29, debug builds with `RUX_SELF_CHECK=1`.
+- **Mava record:** L-081.
+
+Two checks of lone rebuilds against whole builds stop the app:
+
+- Typing in the name field of the properties pane: the drawn tree matches, but a few bindings recorded an older `fieldDraft`. Present at `dfa48c5`.
+- Typing in the code editor: the live tree lacks the last letter typed and its diagnostic, which the whole build shows. Fails the same way with reuse switched off in lone rebuilds. At `dfa48c5` this screen stops earlier, at MS-070.
+
+- **Cause:** not established. Both may be the check comparing against updates a patch or a held update has not yet made.
+- **Status:** open. With the older check silenced and each lone rebuild compared with and without reuse instead, 47 updates on these screens and the large page matched (1,067 rows and 528 instances kept).
