@@ -10,7 +10,8 @@
 //! Off by default and a no-op on the web, where `Instant` does not exist. With
 //! the variable unset, a probe is one relaxed load of a cached flag.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 
 /// A slice of work the profile charges time to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +59,7 @@ thread_local! {
     /// How many rebuilds or patches are running, so script inside one is not
     /// counted again as loose.
     static TREE: Cell<u32> = const { Cell::new(0) };
+    static RUN_SCOPES: RefCell<BTreeMap<String, (u64, u64)>> = RefCell::new(BTreeMap::new());
 }
 
 /// Whether profiling is on: `RUX_PROFILE` set in the environment, or set when
@@ -79,7 +81,7 @@ fn on() -> bool {
 }
 
 /// Whether the report should print every frame rather than a summary:
-/// `RUX_PROFILE=each`.
+/// `RUX_PROFILE=each` or `RUX_PROFILE=scopes`.
 pub fn each_frame() -> bool {
     #[cfg(target_arch = "wasm32")]
     {
@@ -87,8 +89,23 @@ pub fn each_frame() -> bool {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        option_env!("RUX_PROFILE") == Some("each")
-            || std::env::var("RUX_PROFILE").is_ok_and(|v| v == "each")
+        option_env!("RUX_PROFILE").is_some_and(|v| matches!(v, "each" | "scopes"))
+            || std::env::var("RUX_PROFILE").is_ok_and(|v| matches!(v.as_str(), "each" | "scopes"))
+    }
+}
+
+fn scopes_enabled() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| {
+            option_env!("RUX_PROFILE") == Some("scopes")
+                || std::env::var("RUX_PROFILE").is_ok_and(|v| v == "scopes")
+        })
     }
 }
 
@@ -98,9 +115,15 @@ pub fn each_frame() -> bool {
 /// it ran. The report subtracts where that matters.
 #[inline]
 pub fn time<T>(phase: Phase, f: impl FnOnce() -> T) -> T {
+    time_scoped(phase, None, f)
+}
+
+/// Run a script piece and optionally attribute its time to its component.
+#[inline]
+pub fn time_scoped<T>(phase: Phase, scope: Option<&str>, f: impl FnOnce() -> T) -> T {
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = phase;
+        let _ = (phase, scope);
         f()
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -122,6 +145,14 @@ pub fn time<T>(phase: Phase, f: impl FnOnce() -> T) -> T {
         if (phase as usize) < SCRIPT && TREE.with(Cell::get) == 0 {
             LOOSE.with(|l| l.set(l.get() + nanos));
         }
+        if phase == Phase::Run && scopes_enabled() {
+            RUN_SCOPES.with(|scopes| {
+                let mut scopes = scopes.borrow_mut();
+                let entry = scopes.entry(scope.unwrap_or("<root>").to_string()).or_default();
+                entry.0 += nanos;
+                entry.1 += 1;
+            });
+        }
         out
     }
 }
@@ -139,6 +170,7 @@ pub struct Taken {
     pub spent: [u64; PHASES],
     pub calls: [u32; PHASES],
     pub loose: u64,
+    pub run_scopes: Vec<(String, u64, u64)>,
 }
 
 /// What was charged since the last take, and zero the counters.
@@ -155,7 +187,13 @@ pub fn take() -> Taken {
             calls[i] = c.replace(0);
         }
     });
-    Taken { spent, calls, loose: LOOSE.with(|l| l.replace(0)) }
+    let run_scopes = RUN_SCOPES.with(|scopes| {
+        std::mem::take(&mut *scopes.borrow_mut())
+            .into_iter()
+            .map(|(scope, (nanos, calls))| (scope, nanos, calls))
+            .collect()
+    });
+    Taken { spent, calls, loose: LOOSE.with(|l| l.replace(0)), run_scopes }
 }
 
 /// Whether profiling is on, for callers that need to skip their own setup.
@@ -173,12 +211,13 @@ pub struct Report {
     worst_frame: u64,
     total: u64,
     loose: u64,
+    run_scopes: BTreeMap<String, (u64, u64)>,
 }
 
 impl Report {
     /// Fold one frame's counters in.
     pub fn frame(&mut self, taken: Taken) {
-        let Taken { spent, calls, loose } = taken;
+        let Taken { spent, calls, loose, run_scopes } = taken;
         self.frames += 1;
         let mut total = loose;
         for i in 0..PHASES {
@@ -194,6 +233,11 @@ impl Report {
         self.total += total;
         self.loose += loose;
         self.worst_frame = self.worst_frame.max(total);
+        for (scope, nanos, calls) in run_scopes {
+            let entry = self.run_scopes.entry(scope).or_default();
+            entry.0 += nanos;
+            entry.1 += calls;
+        }
     }
 
     pub fn frames(&self) -> u32 {
@@ -226,7 +270,35 @@ impl Report {
             100.0 * script as f64 / self.total.max(1) as f64,
             ms(self.loose) / n
         );
+        if !self.run_scopes.is_empty() {
+            out.push_str("  script scopes (time, calls):\n");
+            let mut scopes: Vec<_> = self.run_scopes.iter().collect();
+            scopes.sort_by_key(|(_, (nanos, _))| std::cmp::Reverse(*nanos));
+            for (scope, (nanos, calls)) in scopes.into_iter().take(12) {
+                out += &format!("    {scope}: {:.3} ms, {calls} runs\n", ms(*nanos) / n);
+            }
+        }
         *self = Report::default();
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Report, Taken, PHASES};
+
+    #[test]
+    fn reports_run_time_by_component_scope() {
+        let mut report = Report::default();
+        report.frame(Taken {
+            spent: [0; PHASES],
+            calls: [0; PHASES],
+            loose: 1_500_000,
+            run_scopes: vec![("stage".to_string(), 1_200_000, 3)],
+        });
+
+        let output = report.flush();
+        assert!(output.contains("script scopes (time, calls):"));
+        assert!(output.contains("stage: 1.200 ms, 3 runs"));
     }
 }

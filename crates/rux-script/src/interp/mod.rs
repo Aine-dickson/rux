@@ -842,7 +842,9 @@ impl Interp {
         self.enter(&piece, given);
         let out = match unsupported {
             Some(what) => Err(Flow::from(Fault::new(format!("{what} is not part of Rux")))),
-            None => crate::profile::time(crate::profile::Phase::Run, || self.block(&piece.lowered.body.block)),
+            None => crate::profile::time_scoped(crate::profile::Phase::Run, piece.scope.as_deref(), || {
+                self.block(&piece.lowered.body.block)
+            }),
         };
         let (after, top) = self.leave(&piece);
         let out = match out {
