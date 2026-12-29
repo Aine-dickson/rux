@@ -672,7 +672,7 @@ Two items with `flex: 1 1 150px` in a wrapping row stay at their content width; 
 
 - **Found:** 2026-12-28, profiling typing in Mava Studio, `perf/ui-speed` at `5ffbda9`.
 - **Mava record:** L-073.
-- **Status:** fixed 2026-12-29 on `perf/typing-latency` (`7b6c4da`, local). The condition is kept with the component binding (`RootIf`) and asked again when something it read moves; only a changed answer expands that component. Tests in `component_root.rs`. In Mava, 150 keys in the rich text field: no whole build.
+- **Status:** fixed 2026-12-29 on `perf/typing-latency` (`7b6c4da`), in `build/v0.10` at `12a75be`. The condition is kept with the component binding (`RootIf`) and asked again when something it read moves; only a changed answer expands that component. Tests in `component_root.rs`. In Mava, 150 keys in the rich text field: no whole build.
 
 The MS-052 fix puts the condition's dependencies in `registry.structural` (`rux-style`, component expansion), so `patch` gives up whenever one of them moves, even if the condition's value does not. Mava's `page_settings.rux` has `r-if="view.pageOpen"` on its root, so every change to `view` rebuilds (about 55 ms a keystroke). Note that the stored locals hold the old props, so re-evaluating the condition in place is not enough by itself.
 
@@ -680,6 +680,14 @@ The MS-052 fix puts the condition's dependencies in `registry.structural` (`rux-
 
 - **Found:** 2026-12-28, profiling typing in Mava Studio, `perf/ui-speed` at `5ffbda9`.
 - **Mava record:** L-074.
-- **Status:** fixed 2026-12-29 on `perf/typing-latency` (`b10d46c`, local). A typing key moves the values at once and the tree is updated once a paint (`Document::hold_typing_in`, `flush_held`; `App::type_key`, `catch_up`, `paint_if_due`). Mava, debug, 150 keys: the rich text field settles 0.1 s after the last key (was 8.2 s), the code editor 0.3 s (was 0.75 s). Not held: a field written directly in an `r-for`, and a field in a remote view.
+- **Status:** fixed 2026-12-29 on `perf/typing-latency` (`b10d46c`), in `build/v0.10` at `12a75be`. A typing key moves the values at once and the tree is updated once a paint (`Document::hold_typing_in`, `flush_held`; `App::type_key`, `catch_up`, `paint_if_due`). Mava, debug, 150 keys: the rich text field settles 0.1 s after the last key (was 8.2 s), the code editor 0.3 s (was 0.75 s). Not held: a field written directly in an `r-for`, and a field in a remote view.
 
 150 characters sent at once: after the first, 149 are handled in one frame of 10.9 s, each followed by a rebuild of about 53 ms (about 42 ms of patching where nothing forces a rebuild). Handlers alone are about 22 ms a key. Bringing the tree up to date once per frame, after the queued keys' handlers, would remove the backlog. Open questions: effects, and what a handler reads of the tree straight after a write (MS-028).
+
+## MS-065 A selection set from `@key` lands after the keys already queued
+
+- **Found:** 2026-12-29, typing fast in Mava Studio's rich text field with Ctrl+B in the burst, `perf/ui-speed` at `5ffbda9` and `12a75be`.
+- **Mava record:** L-075.
+- **Status:** fixed 2026-12-29 on `perf/ui-speed`: `run_key` picks up what the handler asked of elements (`adopt_element_requests`), as every other handler's caller does. Checked in a Mava window; no unit test, as it needs a running shell.
+
+The request waited for the next paint. With keys queued, the `@input` of the first key after the chord picked it up, so that one key was typed at the new caret and the caret then went back in front of it: `one ^bbold^b after` became `one oldafter b`.

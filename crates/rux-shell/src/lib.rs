@@ -6452,6 +6452,11 @@ impl App {
     /// Run one `@key` body; whether it took the key.
     fn run_key(&mut self, body: &str, instance: Option<&str>, event: &rux_reactive::Value) -> bool {
         let stop = self.document.dispatch_key(body, instance, event);
+        // What it asked of an element happens now, before the next key. Left
+        // for the next paint, a selection it set landed after the keys already
+        // queued, and they were typed where the caret was before it (Mava's
+        // MS-065).
+        self.adopt_element_requests();
         self.request_redraw();
         stop
     }

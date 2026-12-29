@@ -1,7 +1,17 @@
 # Handoff
 
 Read this first. Keep it short; history goes to an archive, not here.
-Last updated 2026-12-22 (`perf/ui-speed` at `1b300e3`; Mava MS-049 partly addressed, window timing pending; see below). The `r-remote` line below it (2026-11-29) is unchanged.
+Last updated 2026-12-29 (typing latency and MS-065, first section below). The `r-remote` line below it (2026-11-29) is unchanged.
+
+## 2026-12-29: typing latency (MS-063, MS-064) and a late selection (MS-065)
+
+`build/v0.10` is at `12a75be` (pushed) and Mava pins it. `perf/ui-speed` (local, this checkout) holds that, the work that sat uncommitted here (`RUX_PROFILE=scopes`, MS-061, extension 0.4.7, formatted examples) and the MS-065 fix: **not pushed**. `b10d46c` holds the tree while keys are typed; `7b6c4da` follows a component root's `r-if` by its answer.
+
+Rules not to break: queued `@input`s run before a held update is shown, never after; what an `@input` may read out of date is updated before the edit (`hold_typing_in`); a handler's element requests are picked up before the next key.
+
+Verified: `cargo test --workspace` with `RUX_SELF_CHECK=1`: 2260 pass, 1 fails. The failure, `ruxlang` `lsp.rs` `a_session_from_initialize_to_exit` (no answer in 20 s), is the same on `10edb68` and is not looked into. Use `CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0` and `-j 6` for the whole suite: with debug info it filled the disk (50 GB) and the linker failed. Driven in Mava's debug build. Not driven: a release build, Android and the web, a second window open.
+
+**Next:** the owner decides on pushing MS-065 and moving Mava's pin. Then MS-049: reuse unchanged rows and nested components when a component is built alone.
 
 ## 2026-12-28: MS-041, 052, 055 fixed; pushed at `380f175`
 
@@ -13,16 +23,6 @@ A parent's own handler patched the child but never ran its woken effects (`Docum
 Since `d642286`: `6603b6d` (a binding is handed only the locals its text names; a map of 32 entries or more is converted once), `c103127` (fields that mount together rebuild once; components are made once per document), `f0e4df3` (a `:class` or `:style` inside a component is rebuilt alone), `ba6b654` (a tap runs after the blur of the field it leaves), `337eba7` (instances holding other components are expanded alone), `1b300e3` (an instance is expanded only when a prop field it reads moves: `rux-style/src/prop_reads.rs`). `1b300e3` is the field-level answer to MS-049. Headless Mava numbers are in the commit messages. Not yet measured in a Mava window: a release Mava executable built against this checkout on 2026-12-22 launches; the owner times it next.
 
 Observed while checking the build profile: a window turns the layout and component self-checks off unless `RUX_SELF_CHECK` is set, but `rux-paint` draws every kept run as well in any debug build (`cfg!(debug_assertions)` in the kept-run path, not `self_checking()`), so a debug `rux build` pays for drawing twice. Small (drawing was 0.1-0.8 ms a frame), but it makes debug builds slightly misleading to time.
-
-## 2026-12-29: typing latency (Mava MS-063, MS-064), local on `perf/typing-latency`
-
-Off `fix/field-ctrl-chords` (`10edb68`), worktree `C:\Users\USER\Mobile\rux-text-input`. `b10d46c` holds the tree while keys are typed; `7b6c4da` follows a component root's `r-if` by its answer. The profiler has four more phases (`scope`, `expand`, `held`, `values`).
-
-Rules not to break: queued `@input`s run before a held update is shown, never after; what an `@input` may read out of date is updated before the edit (`hold_typing_in`).
-
-Verified: `cargo test --workspace` with `RUX_SELF_CHECK=1`: 2259 pass, 1 fails. The failure, `ruxlang` `lsp.rs` `a_session_from_initialize_to_exit` (no answer in 20 s), is the same on `10edb68` and is not looked into. Use `CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0` and `-j 6` for the whole suite: with debug info it filled the disk (50 GB) and the linker failed. Driven in Mava's debug build. Not driven: a release build, Android and the web, a second window open.
-
-**Next:** the owner decides on push and merge. Then MS-049: reuse unchanged rows and nested components when a component is built alone.
 
 ## 2026-12-21: Mava MS-048 scene-cache layer boundary
 
