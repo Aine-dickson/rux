@@ -130,12 +130,27 @@ impl MemorySource {
 
 /// One spelling for a path used as a key.
 ///
-/// Separators are unified, and a leading `./` is dropped because `base.join()`
-/// produces one for a document loaded as a bare filename and nobody writing a
-/// map by hand would type it.
+/// Separators are unified, `.` segments are dropped (`base.join()` produces
+/// `./` for a document loaded as a bare filename and nobody writing a map by
+/// hand would type it) and a `..` takes away the segment before it, as a disk
+/// does: `windows/preview.rux` naming `../tw.css` means `tw.css`, and a key
+/// that kept the step found nothing in a built app. A `..` with nothing to
+/// take away stays, so a path outside the root does not become one inside it.
 fn normalise(path: &str) -> String {
     let slashed = path.replace('\\', "/");
-    slashed.strip_prefix("./").unwrap_or(&slashed).to_string()
+    let mut parts: Vec<&str> = Vec::new();
+    for (i, part) in slashed.split('/').enumerate() {
+        match part {
+            "." => {}
+            // The empty first segment is the root of an absolute path.
+            "" if i > 0 => {}
+            ".." if parts.last().is_some_and(|p| !p.is_empty() && *p != "..") => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
 }
 
 impl Source for MemorySource {
@@ -226,6 +241,16 @@ mod tests {
         );
         assert!(mem.exists(Path::new("app.rux")));
         assert!(!mem.exists(Path::new("other.rux")));
+    }
+
+    #[test]
+    fn a_parent_step_names_the_same_file_as_on_disk() {
+        let mem = MemorySource::new().with("tw.css", "a").with("../outside.css", "b");
+        assert!(mem.exists(Path::new("windows/../tw.css")));
+        assert_eq!(mem.read_text(Path::new(".\\windows\\../tw.css")).unwrap(), "a");
+        assert_eq!(mem.canonical(Path::new("a/b/.././../tw.css")), PathBuf::from("tw.css"));
+        assert!(mem.exists(Path::new("../outside.css")));
+        assert!(!mem.exists(Path::new("outside.css")));
     }
 
     #[test]
