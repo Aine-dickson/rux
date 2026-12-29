@@ -3,6 +3,8 @@
 Read this first. Keep it short; history goes to an archive, not here.
 Last updated 2026-12-29 (typing latency and MS-065, first section below). The `r-remote` line below it (2026-11-29) is unchanged.
 
+**2026-12-29: Mava measured every typing case at `3886589`** and found four limits, none fixed or looked into: MS-066 to MS-069 in `docs/field-reports/mava-studio-2.md`.
+
 ## 2026-12-29: typing latency (MS-063, MS-064) and a late selection (MS-065)
 
 `perf/ui-speed` and `build/v0.10` are pushed at the same commit, and Mava pins it. It holds the latency fixes, the work that sat uncommitted here (`RUX_PROFILE=scopes`, MS-061, extension 0.4.7, formatted examples) and the MS-065 fix. `b10d46c` holds the tree while keys are typed; `7b6c4da` follows a component root's `r-if` by its answer.

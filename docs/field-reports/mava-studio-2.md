@@ -691,3 +691,31 @@ The MS-052 fix puts the condition's dependencies in `registry.structural` (`rux-
 - **Status:** fixed 2026-12-29 on `perf/ui-speed`: `run_key` picks up what the handler asked of elements (`adopt_element_requests`), as every other handler's caller does. Checked in a Mava window; no unit test, as it needs a running shell.
 
 The request waited for the next paint. With keys queued, the `@input` of the first key after the chord picked it up, so that one key was typed at the new caret and the caret then went back in front of it: `one ^bbold^b after` became `one oldafter b`.
+
+## MS-066 An embedded stylesheet path with `..` is not found
+
+- **Found:** 2026-12-29, measuring typing latency at `3886589`.
+- **Mava record:** L-076.
+
+In a release build `window.open` of `windows/preview.rux`, which has `<style src="../tw.css">`, fails: reading stylesheet .\windows\../tw.css: No such file or directory. The same project works under `rux run`. **Status:** open.
+
+## MS-067 Fast typing in a single-line field gained nothing from held updates
+
+- **Found:** 2026-12-29, measuring typing latency at `3886589`.
+- **Mava record:** L-077.
+
+150 characters 31 ms apart into a one-line `<input>`: 7.0 s behind after MS-063 and MS-064, 6.4 s before (debug); 7.5 and 8.0 s in release. **Status:** open, cause not looked into.
+
+## MS-068 A large page is still seconds behind in a textarea
+
+- **Found:** 2026-12-29, measuring typing latency at `3886589`.
+- **Mava record:** L-078.
+
+A page with 80 text elements, 150 characters 31 ms apart: 6.4 s behind (debug), 5.9 s (release); 25 and 23 s before. Related: MS-049. **Status:** open.
+
+## MS-069 No paint during a typing burst while a second window is open
+
+- **Found:** 2026-12-29, measuring typing latency at `3886589`.
+- **Mava record:** L-079.
+
+With the Preview window open, a textarea showed no change for 4.7 s of typing, then all of it (two runs, debug). Without it, 35 changes. The log holds about 5,400 profile reports against 53, so a window draws continually. **Status:** open, cause not confirmed.
