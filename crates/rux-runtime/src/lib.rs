@@ -4993,6 +4993,8 @@ impl Document {
                 .filter(|s| !s.deps.is_disjoint(changed))
                 .map(|s| s.path.clone()),
         );
+        let flipped = self.flipped_roots(changed);
+        node_splices.extend(flipped.iter().map(|c| c.path.clone()));
         if affected.is_empty() && toggles.is_empty() && node_splices.is_empty() {
             return;
         }
@@ -5006,7 +5008,7 @@ impl Document {
         if toggles.is_empty() && node_splices.is_empty() && self.reconcile_lists(&roots) {
             return;
         }
-        if toggles.is_empty() && self.reconcile_components(changed) {
+        if toggles.is_empty() && self.reconcile_components(changed, flipped) {
             return;
         }
 
@@ -5111,6 +5113,30 @@ impl Document {
         self.settle_lifecycle(0);
     }
 
+    /// The components whose own root has an `r-if` that reads what `changed`
+    /// and now answers differently. Asked in the instance's live state and the
+    /// props it has: one whose props are about to move is expanded for that.
+    fn flipped_roots(&mut self, changed: &HashSet<String>) -> Vec<rux_style::ComponentBinding> {
+        let mut flipped = Vec::new();
+        let mut caught = Vec::new();
+        for b in &mut self.registry.components {
+            let Some(root) = b.root_if.as_mut().filter(|r| !r.deps.is_disjoint(changed)) else { continue };
+            let Some(instance) = self.instances.get(&root.key) else { continue };
+            let mut locals = instance.state.clone();
+            locals.extend(instance.props.iter().cloned());
+            let frame = self.engine.boundary_open(instance.boundary.as_deref());
+            let (shown, deps) = self.engine.eval_bool_tracked(&root.cond, &locals);
+            caught.extend(frame_end(frame, instance.boundary.as_deref()));
+            // It may have stopped at another name this time (`a && b`).
+            root.deps = deps;
+            if std::mem::replace(&mut root.shown, shown) != shown {
+                flipped.push(b.clone());
+            }
+        }
+        self.fail_caught(caught);
+        flipped
+    }
+
     /// [`reconcile`](Self::reconcile) for structural parents alone, building
     /// only their children rather than the whole document
     /// ([`rux_style::rebuild_children`]). Returns `false`, having done
@@ -5213,7 +5239,10 @@ impl Document {
     ///
     /// Picking a row on the editor screen of `tests/frame_cost.rs` reaches
     /// 320 instances through their props and changes two.
-    fn reconcile_components(&mut self, changed: &HashSet<String>) -> bool {
+    ///
+    /// `flipped` are those to expand whatever their props did: see
+    /// [`flipped_roots`](Self::flipped_roots).
+    fn reconcile_components(&mut self, changed: &HashSet<String>, flipped: Vec<rux_style::ComponentBinding>) -> bool {
         if self.diagnostics.warnings.len() != self.load_checks.len() || has_label(&self.root) {
             return false;
         }
@@ -5274,7 +5303,7 @@ impl Document {
         // in a component, one that reads what is not that instance's own, a
         // store's signal say, comes with its instance expanded again.
         let inside = |path: &[usize]| restyled.iter().any(|s| path.starts_with(&s.path));
-        let mut forced: Vec<rux_style::ComponentBinding> = Vec::new();
+        let mut forced = flipped;
         for p in self.registry.structural_parents.iter().filter(|p| !p.deps.is_disjoint(changed)) {
             if answered(&p.tree_path, &p.deps) || inside(&p.tree_path) {
                 continue;

@@ -454,6 +454,23 @@ pub struct ComponentBinding {
     /// What the instance was expanded from, when it may be expanded again on
     /// its own. See [`rebuild_components`].
     pub ctx: Option<Rc<CompCtx>>,
+    /// The `r-if` on the component's own root, when it has one.
+    pub root_if: Option<RootIf>,
+}
+
+/// An `r-if` on a component's own root. It has no siblings to be left out of,
+/// so no [`StructuralParent`] answers for it: the runtime asks it again when
+/// something it read moves, and expands the instance again when the answer
+/// did (Mava's MS-063).
+#[derive(Clone, Debug)]
+pub struct RootIf {
+    /// The instance, whose state and props the condition is read in.
+    pub key: String,
+    pub cond: String,
+    /// Names the condition read, the instance's own among them.
+    pub deps: HashSet<String>,
+    /// What it came to.
+    pub shown: bool,
 }
 
 /// Everything a component tag is expanded from besides the template and the
@@ -11116,7 +11133,7 @@ fn expand_component(
     // Recorded whatever its props read, signals or not: a hover inside it
     // expands it again alone from what it was expanded from.
     let binding_at = {
-        reg.components.push(ComponentBinding { path: path.to_vec(), deps: prop_deps, ctx: None });
+        reg.components.push(ComponentBinding { path: path.to_vec(), deps: prop_deps, ctx: None, root_if: None });
         Some(reg.components.len() - 1)
     };
 
@@ -11299,13 +11316,17 @@ fn expand_component(
         // An `r-if` on the component's own root: there is no list of siblings
         // above it to leave the element out of, so an empty box with
         // `display: none` stands where it was (Mava's MS-052). The instance
-        // stays, with its state and hooks. What the condition read forces a
-        // whole build when it moves.
+        // stays, with its state and hooks. See [`RootIf`].
         if let Some(cond) = component.template.attr("r-if") {
             let (shown, deps) = located(component.template.attr_line("r-if"), || {
                 engine.eval_bool_tracked(cond, &locals)
             });
-            reg.structural.extend(deps);
+            if let Some(at) = binding_at {
+                reg.components[at].root_if =
+                    Some(RootIf { key: key.clone(), cond: cond.to_string(), deps, shown });
+            }
+            // Its binding is not among what a replay puts back.
+            UNREPLAYABLE.with(|u| u.set(u.get() + 1));
             if !shown {
                 let mut style = Style::default();
                 style.display = Display::None;
@@ -14583,6 +14604,9 @@ pub fn registry_digest(reg: &BindingRegistry) -> String {
     }
     for b in &reg.components {
         out += &format!("component {:?} {}\n", b.path, deps(&b.deps));
+        if let Some(r) = &b.root_if {
+            out += &format!("root if {:?} {:?} {} {}\n", r.key, r.cond, deps(&r.deps), r.shown);
+        }
     }
     for b in &reg.styled {
         out += &format!("styled {:?} {}\n", b.path, deps(&b.deps));
