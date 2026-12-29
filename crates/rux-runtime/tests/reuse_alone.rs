@@ -152,3 +152,45 @@ fn a_component_that_is_a_row_is_kept_with_it() {
     tap(&mut doc, "title");
     assert!(texts(&doc.root).contains(&"head t0!! true".to_string()), "{:?}", texts(&doc.root));
 }
+
+/// A row whose focused field is inside a component in it is built, not taken
+/// from before the focus.
+#[test]
+fn a_row_holding_focus_in_a_child_component_is_built() {
+    let app = "<template><screen><pane /></screen></template>\n<script>\nuse components::pane;\n</script>";
+    let pane = "<template><view><view r-for=\"n in [1, 2, 3]\" r-key=\"n\"><entry /></view></view></template>\n\
+        <script>\nuse components::entry;\n</script>";
+    let entry = "<template><view><view r-for=\"b in [7]\" r-key=\"b\"><input r-model=\"note\" /></view></view></template>\n\
+        <style>input { opacity: 1; } input:focus { opacity: 0.5; }</style>\n\
+        <script>\nlet note = signal(\"\");\n</script>";
+    let dir = project(&[("app.rux", app), ("components/pane.rux", pane), ("components/entry.rux", entry)]);
+    let mut doc = Document::load(dir.join("app.rux")).expect("loads");
+    fn fields<'a>(n: &'a rux_layout::Node, out: &mut Vec<&'a rux_layout::Node>) {
+        if n.model.as_deref() == Some("note") {
+            out.push(n);
+        }
+        n.children.iter().for_each(|c| fields(c, out));
+    }
+    // A first change of state builds the whole document and keeps its rows.
+    let mut at = doc.interaction().clone();
+    at.hovered = Some(vec![0]);
+    doc.set_interaction(at.clone());
+    let mut found = Vec::new();
+    fields(&doc.root, &mut found);
+    assert_eq!(found.len(), 3);
+    at.focused_model = Some("note".into());
+    at.focused_instance = found[1].instance.as_deref().map(str::to_string);
+    fn row_of(n: &rux_layout::Node, instance: &str, row: Option<String>) -> Option<Option<String>> {
+        let row = n.key.clone().or(row);
+        if n.model.is_some() && n.instance.as_deref() == Some(instance) {
+            return Some(row);
+        }
+        n.children.iter().find_map(|c| row_of(c, instance, row.clone()))
+    }
+    at.focused_row = row_of(&doc.root, at.focused_instance.as_deref().expect("in an instance"), None).flatten();
+    eprintln!("focus: row {:?} instance {:?}", at.focused_row, at.focused_instance);
+    doc.set_interaction(at);
+    let mut found = Vec::new();
+    fields(&doc.root, &mut found);
+    assert_eq!(found[1].style.opacity, 0.5);
+}

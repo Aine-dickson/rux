@@ -11293,7 +11293,8 @@ fn expand_component(
             });
             let same = (kept.boundary == boundary
                 && !(moved && kept.row.baked)
-                && instances_alive(instances, &kept.row.instances))
+                && instances_alive(instances, &kept.row.instances)
+                && !holds_field(state, &kept.row.instances))
             .then(|| row_unchanged(&kept.row, &locals, None, caller_ancestors, inherited, engine, lax.as_ref()))
             .flatten();
             if let Some(stale) = same {
@@ -11455,6 +11456,16 @@ fn state_in_instance(state: &InteractionState, path: &[usize], key: &str) -> boo
         || state.dragging.is_some()
         || state.focused_instance.as_deref() == Some(key)
         || state.touched.iter().any(|(_, _, i)| i.as_deref() == Some(key))
+}
+
+/// Whether a field in one of the instances a kept build expanded has focus or
+/// has been left. A field is known by its instance and its innermost row, so
+/// one in a list of a component's own is not found by what encloses it, and a
+/// copy kept from before the focus would show none.
+fn holds_field(state: &InteractionState, kept: &[(String, Locals)]) -> bool {
+    kept.iter().any(|(k, _)| {
+        state.focused_instance.as_deref() == Some(k) || state.touched.iter().any(|(_, _, i)| i.as_deref() == Some(k))
+    })
 }
 
 /// Match a `<route path="…">` pattern against the current path, capturing the
@@ -14733,7 +14744,7 @@ fn build_row(
         let entry = ROWS.with(|r| r.borrow_mut().as_mut().and_then(|b| b.old.remove(&id)));
         if let Some(mut entry) = entry {
             let lax = row_lax(el, instance, instances, rest);
-            let same = instances_alive(instances, &entry.instances)
+            let same = (instances_alive(instances, &entry.instances) && !holds_field(state, &entry.instances))
                 .then(|| row_unchanged(&entry, rest, place, ancestors, inherited, engine, lax.as_ref()))
                 .flatten();
             if let Some(stale) = same {
