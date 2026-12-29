@@ -697,25 +697,38 @@ The request waited for the next paint. With keys queued, the `@input` of the fir
 - **Found:** 2026-12-29, measuring typing latency at `3886589`.
 - **Mava record:** L-076.
 
-In a release build `window.open` of `windows/preview.rux`, which has `<style src="../tw.css">`, fails: reading stylesheet .\windows\../tw.css: No such file or directory. The same project works under `rux run`. **Status:** open.
+In a release build `window.open` of `windows/preview.rux`, which has `<style src="../tw.css">`, fails: reading stylesheet .\windows\../tw.css: No such file or directory. The same project works under `rux run`.
+
+- **Cause:** a release build reads from `MemorySource`, whose keys kept `..` segments, so `windows/../tw.css` did not match `tw.css`.
+- **Status:** fixed on `fix/mava-limits` (`5fb05c0`). A `..` now takes away the segment before it; one with nothing to take away stays. A release Studio built with it opens the Preview window.
 
 ## MS-067 Fast typing in a single-line field gained nothing from held updates
 
 - **Found:** 2026-12-29, measuring typing latency at `3886589`.
 - **Mava record:** L-077.
 
-150 characters 31 ms apart into a one-line `<input>`: 7.0 s behind after MS-063 and MS-064, 6.4 s before (debug); 7.5 and 8.0 s in release. **Status:** open, cause not looked into.
+150 characters 31 ms apart into a one-line `<input>`: 7.0 s behind after MS-063 and MS-064, 6.4 s before (debug); 7.5 and 8.0 s in release.
+
+- **Correction (same day):** those figures are wrong. The scorer counted 1-level antialiasing differences (5 pixels) between blink frames as text changes. Counting only pixels that move by more than 24 of 255, the field is 0.10 s behind in release, both before and after the changes of `fix/mava-limits`. **Status:** not a typing lag.
+- **What remains:** the first key typed into the field stalls the screen for 0.8 to 1.1 s (one update; 484 ms patch and 368 ms expand in the release log of the first measurement, the MS-049 family). Later keys patch in under 1 ms. Open.
 
 ## MS-068 A large page is still seconds behind in a textarea
 
 - **Found:** 2026-12-29, measuring typing latency at `3886589`.
 - **Mava record:** L-078.
 
-A page with 80 text elements, 150 characters 31 ms apart: 6.4 s behind (debug), 5.9 s (release); 25 and 23 s before. Related: MS-049. **Status:** open.
+A page with 80 text elements, 150 characters 31 ms apart: 6.4 s behind (debug), 5.9 s (release); 25 and 23 s before. Related: MS-049.
+
+- **Re-measured (same day):** the release build at `3886589` is 2.40 s behind, and 2.33 and 2.38 s with `fix/mava-limits`. The machine was slower at the first measurement (the same binary's handler took 39 ms a key then, 22 ms now).
+- **Cause:** each update of this page spends about 40 ms patching and 32 ms expanding (29 updates for 150 keys), beside 22 ms a key in the app's own `@input` work. The app's part alone would keep up with a key every 31 ms; the two together do not. Which constructs are expanded has not been profiled (`RUX_PROFILE=scopes`).
+- **Status:** open. Needs unchanged rows and nested components reused (MS-049).
 
 ## MS-069 No paint during a typing burst while a second window is open
 
 - **Found:** 2026-12-29, measuring typing latency at `3886589`.
 - **Mava record:** L-079.
 
-With the Preview window open, a textarea showed no change for 4.7 s of typing, then all of it (two runs, debug). Without it, 35 changes. The log holds about 5,400 profile reports against 53, so a window draws continually. **Status:** open, cause not confirmed.
+With the Preview window open, a textarea showed no change for 4.7 s of typing, then all of it (two runs, debug). Without it, 35 changes. The log holds about 5,400 profile reports against 53, so a window draws continually.
+
+- **Cause:** the second window's timer wakes the loop about every 33 ms, and each wake runs `tick`, which calls `catch_up` on every window. `catch_up` cleared `held_since` without painting, so `paint_if_due` (100 ms) never fired; Windows delivered no paint while keys kept arriving.
+- **Status:** fixed on `fix/mava-limits` (`c8c6e6d`): only a rendered frame clears `held_since`. Longest stretch with no screen change, debug, Preview open: 4.68 to 4.71 s before (1 change), 0.39 to 0.40 s after (18 changes). Without the Preview: 0.16 s. No unit test: the shell has no windowless `App` to drive.

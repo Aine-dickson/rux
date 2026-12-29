@@ -5,6 +5,12 @@ Last updated 2026-12-29 (typing latency and MS-065, first section below). The `r
 
 **2026-12-29: Mava measured every typing case at `3886589`** and found four limits, none fixed or looked into: MS-066 to MS-069 in `docs/field-reports/mava-studio-2.md`.
 
+## 2026-12-29 (later): Mava MS-066 to MS-069 on `fix/mava-limits` (not pushed)
+
+Worktree `C:\Users\USER\Mobile\rux-mava-limits`, off `60a82f5`. MS-066 and MS-069 fixed; MS-067 was a measurement error (a first-key stall of about 1 s remains); MS-068 is open with its cause recorded in the field report. `cargo test --workspace` with `RUX_SELF_CHECK=1`: 2261 pass, 1 fails (the `lsp.rs` session test, as before).
+
+**Next:** owner approval to merge into `perf/ui-speed` and `build/v0.10` and push, then move Mava's pin. After that, MS-049 (design first): it is what MS-068 and the first-key stall need.
+
 ## 2026-12-29: typing latency (MS-063, MS-064) and a late selection (MS-065)
 
 `perf/ui-speed` and `build/v0.10` are pushed at the same commit, and Mava pins it. It holds the latency fixes, the work that sat uncommitted here (`RUX_PROFILE=scopes`, MS-061, extension 0.4.7, formatted examples) and the MS-065 fix. `b10d46c` holds the tree while keys are typed; `7b6c4da` follows a component root's `r-if` by its answer.
