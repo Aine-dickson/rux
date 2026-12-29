@@ -52,6 +52,7 @@ mod color;
 mod layer;
 mod logical;
 mod prop_reads;
+pub use prop_reads::{names_any, names_of_props};
 
 /// Whether a declaration is one a browser would keep, asked before the cascade.
 mod validity;
@@ -68,6 +69,12 @@ pub use icons::{reset_icons, set_icons, IconPath, IconSet, MemoryIcons};
 /// Loop-variable bindings introduced by `r-for`, layered as a scope stack and
 /// injected into the script engine for each evaluation.
 type Locals = Vec<(String, Value)>;
+
+/// A scope copied, to be recorded or added to, charged to the profile's
+/// `scope`.
+fn copy_scope(locals: &Locals) -> Locals {
+    rux_script::profile::time(rux_script::profile::Phase::Scope, || locals.clone())
+}
 
 // ── Warning collection ──────────────────────────────────────────────────────
 
@@ -482,6 +489,17 @@ impl CompCtx {
     /// The instance's key.
     pub fn key(&self) -> &str {
         &self.key
+    }
+
+    /// The instance the tag is written in, `None` for the document's own.
+    pub fn caller(&self) -> Option<&str> {
+        self.caller.as_deref()
+    }
+
+    /// How many names were in scope where the tag is written: more than the
+    /// caller's own state and props when it is in an `r-for`.
+    pub fn scope_len(&self) -> usize {
+        self.parent_locals.len()
     }
 }
 
@@ -4096,7 +4114,7 @@ fn build_run(
         reg.text.push(TextBinding {
             path: path.to_vec(),
             template,
-            locals: locals.clone(),
+            locals: copy_scope(locals),
             deps,
             white_space: None,
             boundary: open_boundary(),
@@ -8471,7 +8489,7 @@ fn build_node(
                     ancestors: ancestors.clone(),
                     prev: prev.to_vec(),
                     inherited: inherited.clone(),
-                    locals: locals.clone(),
+                    locals: copy_scope(locals),
                     row: row.map(str::to_string),
                     boundary: OPEN_BOUNDARIES.with(|b| b.borrow().last().cloned()),
                     owner: owner.take().flatten(),
@@ -8927,7 +8945,7 @@ fn build_text(
         reg.text.push(TextBinding {
             path: path.to_vec(),
             template,
-            locals: locals.clone(),
+            locals: copy_scope(locals),
             deps,
             white_space: collapse,
             boundary: open_boundary(),
@@ -9020,7 +9038,7 @@ fn build_text(
                 el: el as *const Element as usize,
                 ancestors: ancestors.clone(),
                 inherited: child_inherited.clone(),
-                locals: locals.clone(),
+                locals: copy_scope(locals),
                 row: row.map(str::to_string),
                 shape: children_shape(&element_children(el), engine, locals),
             })
@@ -9812,7 +9830,7 @@ fn build_node_inner(
         reg.show.push(ShowBinding {
             path: path.to_vec(),
             cond: e.to_string(),
-            locals: locals.clone(),
+            locals: copy_scope(locals),
             deps,
             boundary: open_boundary(),
         });
@@ -10017,7 +10035,7 @@ fn build_node_inner(
                 reg.src.push(AttrBinding {
                     path: path.to_vec(),
                     expr: e.to_string(),
-                    locals: locals.clone(),
+                    locals: copy_scope(locals),
                     deps,
                     boundary: open_boundary(),
                 });
@@ -10116,7 +10134,7 @@ fn build_node_inner(
                     reg.src.push(AttrBinding {
                         path: path.to_vec(),
                         expr: e.to_string(),
-                        locals: locals.clone(),
+                        locals: copy_scope(locals),
                         deps,
                         boundary: open_boundary(),
                     });
@@ -10535,7 +10553,7 @@ fn build_node_inner(
                     reg.options.push(AttrBinding {
                         path: path.to_vec(),
                         expr: e.to_string(),
-                        locals: locals.clone(),
+                        locals: copy_scope(locals),
                         deps,
                         boundary: open_boundary(),
                     });
@@ -10566,7 +10584,7 @@ fn build_node_inner(
                     placeholder: placeholder.clone(),
                     color,
                     placeholder_color,
-                    locals: locals.clone(),
+                    locals: copy_scope(locals),
                     deps,
                     secret,
                     boundary: open_boundary(),
@@ -10763,7 +10781,7 @@ fn build_node_inner(
             el: el as *const Element as usize,
             ancestors: ancestors.clone(),
             inherited: child_inherited.clone(),
-            locals: locals.clone(),
+            locals: copy_scope(locals),
             row: row.map(str::to_string),
             shape: children_shape(&element_children, engine, locals),
         })
@@ -11162,7 +11180,7 @@ fn expand_component(
     entry.route = route.map(str::to_string);
     // State first, so a prop of the same name wins: the caller's input is more
     // specific than the component's own default.
-    let mut locals: Locals = entry.state.clone();
+    let mut locals: Locals = copy_scope(&entry.state);
     let prop_count = props.len();
     locals.extend(props);
 
@@ -11223,7 +11241,7 @@ fn expand_component(
                 tag: el.tag.clone(),
                 comp_tag: comp_tag.to_string(),
                 tpl_path: tpl_path.to_vec(),
-                parent_locals: parent_locals.clone(),
+                parent_locals: copy_scope(parent_locals),
                 ancestors: caller_ancestors.to_vec(),
                 inherited: inherited.clone(),
                 caller: caller.map(str::to_string),
@@ -12749,7 +12767,7 @@ fn build_children_from(
                     let mut plan: Vec<(Option<String>, Locals)> = Vec::new();
                     let place = row_place(coll, locals);
                     for (index, item) in items.into_iter().enumerate() {
-                        let mut child_locals = locals.clone();
+                        let mut child_locals = copy_scope(locals);
                         child_locals.push((var.to_string(), item.clone()));
                         // Before the row's place, which `build_row` expects
                         // last; the index is compared by value like the item,
@@ -13607,7 +13625,7 @@ fn rebuild_one(
     // anything around it being built.
     // Its scope starts with that state, in order (see `expand_component`), so
     // that is what is refreshed; a prop of the same name after it still wins.
-    let mut parent_locals = ctx.parent_locals.clone();
+    let mut parent_locals = copy_scope(&ctx.parent_locals);
     if let Some(caller) = ctx.caller.as_deref().and_then(|c| instances.get(c)) {
         for ((name, value), (now_name, now)) in parent_locals.iter_mut().zip(&caller.state) {
             if name == now_name && value != now {
@@ -13664,11 +13682,13 @@ fn rebuild_one(
             TPL_OWNER.with(|o| o.borrow_mut().push(Some((owner.clone(), base))));
         }
         let mut reg = BindingRegistry::default();
-        let mut node = expand_component(
-            el, component, comps, &ctx.ancestors, &ctx.inherited, engine, &parent_locals, &binding.path,
-            &ctx.tpl_path, &mut reg, state, &[], instances, swaps, ctx.caller.as_deref(), ctx.row.as_deref(),
-            &Locals::new(), None, None, &ctx.comp_tag, None,
-        );
+        let mut node = rux_script::profile::time(rux_script::profile::Phase::Expand, || {
+            expand_component(
+                el, component, comps, &ctx.ancestors, &ctx.inherited, engine, &parent_locals, &binding.path,
+                &ctx.tpl_path, &mut reg, state, &[], instances, swaps, ctx.caller.as_deref(), ctx.row.as_deref(),
+                &Locals::new(), None, None, &ctx.comp_tag, None,
+            )
+        });
         if ctx.owner.is_some() {
             TPL_OWNER.with(|o| o.borrow_mut().pop());
         }

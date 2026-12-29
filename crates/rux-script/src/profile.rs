@@ -40,15 +40,29 @@ pub enum Phase {
     Css,
     /// Selectors matched against elements, inside a rebuild or patch.
     Match,
+    /// Scopes copied: what each binding records to be read again, and the
+    /// state of the instances before a change. Mostly inside a rebuild or
+    /// patch.
+    Scope,
+    /// Component instances expanded again on their own, one call each.
+    Expand,
+    /// Instances kept whose props moved only where nothing reads them, brought
+    /// up to date, one call each.
+    Held,
+    /// Text, value, `r-show`, `:src` and `:options` bindings read again.
+    Values,
 }
 
-pub const PHASES: usize = 11;
+pub const PHASES: usize = 15;
 
 /// The phases that are the script tier's own; they lead the list.
 const SCRIPT: usize = 3;
 
 pub const NAMES: [&str; PHASES] =
-    ["parse", "lower", "run", "rebuild", "patch", "animate", "layout", "scene", "gpu", "css", "match"];
+    [
+        "parse", "lower", "run", "rebuild", "patch", "animate", "layout", "scene", "gpu", "css", "match", "scope", "expand",
+        "held", "values",
+    ];
 
 thread_local! {
     static SPENT: [Cell<u64>; PHASES] = Default::default();

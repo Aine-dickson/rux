@@ -291,9 +291,208 @@ fn resolve(
     out
 }
 
+/// The names in a component's script that stand for one of its props: the
+/// props themselves, each computed built on one, and each `fn` that reads one,
+/// itself or through another `fn`. A name spelled the same as one counts, so
+/// this may say too many and never too few.
+pub fn names_of_props(script: &str, props: &[String], computeds: &[(String, String)]) -> HashSet<String> {
+    let mut names: Vec<String> = props.to_vec();
+    if names.is_empty() {
+        return HashSet::new();
+    }
+    let mut parts: Vec<(String, String)> = functions(script);
+    parts.extend(computeds.iter().cloned());
+    loop {
+        let before = names.len();
+        parts.retain(|(name, body)| {
+            let reads = names_any(body, &names);
+            if reads {
+                names.push(name.clone());
+            }
+            !reads
+        });
+        if names.len() == before {
+            return names.into_iter().collect();
+        }
+    }
+}
+
+/// Whether `code` reads any of `names`, by [`scan`]'s account of what a read is.
+pub fn names_any(code: &str, names: &[String]) -> bool {
+    let mut uses = vec![PropUse::default(); names.len()];
+    scan(code, names, &mut uses, false);
+    uses.iter().any(|u| u.whole || !u.fields.is_empty())
+}
+
+/// Each `fn` written in `script`, by name, with its text from the name to the
+/// end of its body.
+fn functions(script: &str) -> Vec<(String, String)> {
+    let b: Vec<char> = script.chars().collect();
+    let code = code_only(&b);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < code.len() {
+        if !ident_start(code[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < code.len() && ident_char(code[i]) {
+            i += 1;
+        }
+        if code[start..i] != ['f', 'n'] {
+            continue;
+        }
+        while i < code.len() && code[i].is_whitespace() {
+            i += 1;
+        }
+        let named = i;
+        while i < code.len() && ident_char(code[i]) {
+            i += 1;
+        }
+        if named == i {
+            continue;
+        }
+        let name: String = code[named..i].iter().collect();
+        // The body ends where the braces close, unless another brace opens
+        // right after: then what closed was a record type in the signature.
+        let mut end = i;
+        let mut depth = 0usize;
+        while end < code.len() {
+            match code[end] {
+                '{' | '(' => depth += 1,
+                '}' | ')' => {
+                    depth = depth.saturating_sub(1);
+                    let next = code[end + 1..].iter().find(|c| !c.is_whitespace());
+                    if depth == 0 && code[end] == '}' && next != Some(&'{') {
+                        end += 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            end += 1;
+        }
+        out.push((name, b[i..end].iter().collect()));
+        i = end;
+    }
+    out
+}
+
+/// `b` with the text of its strings, template literals and comments blanked,
+/// the same length.
+fn code_only(b: &[char]) -> Vec<char> {
+    let mut out = b.to_vec();
+    let mut i = 0;
+    // The brace depth each `${` was opened at.
+    let mut depth = 0usize;
+    let mut open: Vec<usize> = Vec::new();
+    let mut in_literal = false;
+    while i < b.len() {
+        if in_literal {
+            match b[i] {
+                '`' => in_literal = false,
+                '$' if b.get(i + 1) == Some(&'{') => {
+                    out[i] = ' ';
+                    i += 1;
+                    out[i] = ' ';
+                    open.push(depth);
+                    in_literal = false;
+                    i += 1;
+                    continue;
+                }
+                '\\' => {
+                    out[i] = ' ';
+                    i += 1;
+                }
+                _ => {}
+            }
+            if i < b.len() {
+                out[i] = ' ';
+            }
+            i += 1;
+            continue;
+        }
+        match b[i] {
+            '/' if b.get(i + 1) == Some(&'/') => {
+                while i < b.len() && b[i] != '\n' {
+                    out[i] = ' ';
+                    i += 1;
+                }
+                continue;
+            }
+            '/' if b.get(i + 1) == Some(&'*') => {
+                while i < b.len() && !(b[i] == '*' && b.get(i + 1) == Some(&'/')) {
+                    out[i] = ' ';
+                    i += 1;
+                }
+                for _ in 0..2 {
+                    if i < b.len() {
+                        out[i] = ' ';
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            q @ ('"' | '\'') => {
+                i += 1;
+                while i < b.len() && b[i] != q {
+                    out[i] = ' ';
+                    if b[i] == '\\' && i + 1 < b.len() {
+                        i += 1;
+                        out[i] = ' ';
+                    }
+                    i += 1;
+                }
+            }
+            '`' => {
+                out[i] = ' ';
+                in_literal = true;
+            }
+            '{' => depth += 1,
+            '}' if open.last() == Some(&depth) => {
+                open.pop();
+                out[i] = ' ';
+                in_literal = true;
+            }
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn standing(script: &str, computeds: &[(&str, &str)]) -> Vec<String> {
+        let computeds: Vec<(String, String)> = computeds.iter().map(|(n, e)| (n.to_string(), e.to_string())).collect();
+        let mut names: Vec<String> = names_of_props(script, &["value".to_string()], &computeds).into_iter().collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_function_that_reads_a_prop_stands_for_it() {
+        let script = "prop value: string;\nlet t = signal(\"\");\n\
+            fn plain(e) { t = e.value + \"value }\"; }\n\
+            effect { t = value; }\n\
+            fn direct(): {a: int} { return value; }\n\
+            fn through() { if t { direct(); } }\n\
+            fn literal() { return `} ${ value } {`; }\n\
+            fn after() { t = `value`; /* value } */ }\n";
+        assert_eq!(standing(script, &[("twice", "value + value"), ("own", "t + t")]), ["direct", "literal", "through", "twice", "value"]);
+    }
+
+    #[test]
+    fn a_handler_names_what_it_reads() {
+        let names = vec!["value".to_string(), "save".to_string()];
+        assert!(names_any("save()", &names));
+        assert!(names_any("emit('a', value.x)", &names));
+        assert!(!names_any("emit('value', event.value)", &names));
+    }
 
     fn uses_in(script: &str, props: &[&str]) -> Vec<PropUse> {
         let props: Vec<String> = props.iter().map(|p| p.to_string()).collect();
