@@ -2376,7 +2376,8 @@ struct App {
     /// Whether the typing key before this one was held, so its `@input` is
     /// too. See [`App::catch_up`].
     typing_held: bool,
-    /// When the first of the keys now held was typed.
+    /// When the first key typed since the last frame was typed. Only a frame
+    /// clears it: see [`App::paint_if_due`].
     held_since: Option<Instant>,
     /// What the last catch-up and the frame after it took.
     update_cost: Duration,
@@ -7266,7 +7267,6 @@ impl App {
         if self.document.has_held_update() {
             self.show_held();
         }
-        self.held_since = None;
         if std::mem::take(&mut self.tasks_waiting) && self.document.settle_tasks() {
             self.request_redraw();
         }
@@ -8479,6 +8479,11 @@ impl App {
 
     fn render(&mut self) {
         self.catch_up();
+        // Here and not in `catch_up`: another window's timer wakes the loop
+        // while keys keep coming, and every wake catches this window up
+        // without painting it. Clearing it there kept `paint_if_due` from ever
+        // reaching its interval (Mava's MS-069).
+        self.held_since = None;
         // What Rust set since the last frame, all of it at once: see
         // `RuxEvent::Answered`.
         self.document.refresh_native_signals();
