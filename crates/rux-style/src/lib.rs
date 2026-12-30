@@ -10776,7 +10776,14 @@ fn build_node_inner(
         look: look.clone(),
     };
     let plain = instance.is_none() && slot.is_none() && outlet.is_none() && only_by_position(row);
-    let (children, structural_deps) = build_children(
+    let watched = WATCHED.get().filter(|w| w.el == el as *const Element as usize && w.depth == path.len());
+    // Not for an element with a `::before` or `::after`, whose boxes are
+    // built from its style and sit among its children.
+    if watched.is_some() && generated.is_empty() {
+        HANDED.with(|h| *h.borrow_mut() = Some(child_inherited.clone()));
+    }
+    let shell = watched.is_some_and(|w| w.shell);
+    let (children, structural_deps) = if shell { (Vec::new(), HashSet::new()) } else { build_children(
         &element_children,
         rules,
         comps,
@@ -10798,7 +10805,7 @@ fn build_node_inner(
         slot,
         outlet,
         row,
-    );
+    ) };
     // What its children were built from, so they can be built again alone.
     // Only in the document's own markup, and never inside a keyed row: a
     // row can be replayed from the cache at another place, which would leave
@@ -10861,7 +10868,7 @@ fn build_node_inner(
             on_invalid: el.attr("@invalid").map(|h| bind_locals(h, baked)),
         }),
     };
-    if !generated.is_empty() {
+    if !generated.is_empty() && !shell {
         build_generated(&generated, &mut node, comps, ancestors, &child_inherited, engine, locals, path, tpl_path, reg, state, instances, swaps, instance, row);
     }
     // A tappable box is a button, named by the text inside it, that is how
@@ -11295,7 +11302,7 @@ fn expand_component(
                 && !(moved && kept.row.baked)
                 && instances_alive(instances, &kept.row.instances)
                 && !holds_field(state, &kept.row.instances))
-            .then(|| row_unchanged(&kept.row, &locals, None, caller_ancestors, inherited, engine, lax.as_ref()))
+            .then(|| row_unchanged(&kept.row, &locals, None, caller_ancestors, inherited, engine, lax.as_ref(), None))
             .flatten();
             if let Some(stale) = same {
                 bring_up_to_date(&mut kept.row, &locals, stale, instances);
@@ -11433,6 +11440,8 @@ fn expand_component(
             ancestors: caller_ancestors.to_vec(),
             inherited: inherited.clone(),
             reads,
+            handed: None,
+            rest_reads: None,
         };
         ROWS.with(|r| {
             if let Some(b) = r.borrow_mut().as_mut() {
@@ -13200,6 +13209,21 @@ thread_local! {
     static ROWS: std::cell::RefCell<Option<BuildRows>> = const { std::cell::RefCell::new(None) };
     /// Whether the last whole build's rules had a sibling combinator.
     static SIBLING_STEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The element [`build_row`] is watching, by address and depth in the
+    /// tree, and whether to build it without its children. See [`Watched`].
+    static WATCHED: std::cell::Cell<Option<Watched>> = const { std::cell::Cell::new(None) };
+    /// What the watched element handed its children.
+    static HANDED: std::cell::RefCell<Option<Inherited>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The row element [`build_row`] is building. The depth tells it apart from
+/// the same template element further down, in a component that holds itself.
+#[derive(Clone, Copy)]
+struct Watched {
+    el: usize,
+    depth: usize,
+    /// Stop before the children: only the element's own box is wanted.
+    shell: bool,
 }
 
 /// The keyed rows of `r-for` lists, kept from one build for the next.
@@ -13265,6 +13289,8 @@ pub struct RowCache {
     pub comp_misses: usize,
     /// How many keyed rows the last build had to build.
     pub misses: usize,
+    /// How many of the reused rows had their own element styled again.
+    pub restyled: usize,
 }
 
 impl RowCache {
@@ -13353,6 +13379,12 @@ struct CachedRow {
     /// asked of every moved row on every reuse it was a tenth of a 300-row
     /// list's build (track (g).7b).
     other_place: bool,
+    /// What the row's element handed its children, for a row that may be
+    /// restyled alone (see [`restyle_row`]).
+    handed: Option<Box<Inherited>>,
+    /// The fields of the loop variable that everything but the element's own
+    /// `:style` reads, once it has been asked. `Some(None)`: read whole.
+    rest_reads: Option<Option<Rc<HashSet<String>>>>,
 }
 
 struct BuildRows {
@@ -13366,6 +13398,7 @@ struct BuildRows {
     off: bool,
     hits: usize,
     misses: usize,
+    restyled: usize,
     comp_hits: usize,
     comp_misses: usize,
     /// The instances expanded, not taken from the last build: a kept row of
@@ -13420,6 +13453,7 @@ pub fn build_styled_tree_cached(
             off: !state.attempted.is_empty(),
             hits: 0,
             misses: 0,
+            restyled: 0,
             comp_hits: 0,
             comp_misses: 0,
             expanded: HashSet::new(),
@@ -13436,6 +13470,7 @@ pub fn build_styled_tree_cached(
         cache.comps = built.comps_kept;
         cache.hits = built.hits;
         cache.misses = built.misses;
+        cache.restyled = built.restyled;
         cache.comp_hits = built.comp_hits;
         cache.comp_misses = built.comp_misses;
     }
@@ -13657,6 +13692,7 @@ pub fn rebuild_components(
             off: sibling_step || !state.attempted.is_empty(),
             hits: 0,
             misses: 0,
+            restyled: 0,
             comp_hits: 0,
             comp_misses: 0,
             expanded: HashSet::new(),
@@ -13697,7 +13733,7 @@ pub fn rebuild_components(
         let mut kept = made.comps_kept;
         kept.extend(made.comps_old.into_iter().filter(|(k, _)| instances.contains_key(k)));
         cache.comps = kept;
-        (cache.hits, cache.misses) = (made.hits, made.misses);
+        (cache.hits, cache.misses, cache.restyled) = (made.hits, made.misses, made.restyled);
         (cache.comp_hits, cache.comp_misses) = (made.comp_hits, made.comp_misses);
     }
     (!refused).then_some(out)
@@ -14196,6 +14232,7 @@ pub fn rebuild_children(
             off: sibling_step || !state.attempted.is_empty(),
             hits: 0,
             misses: 0,
+            restyled: 0,
             comp_hits: 0,
             comp_misses: 0,
             expanded: HashSet::new(),
@@ -14250,6 +14287,7 @@ pub fn rebuild_children(
         cache.rows = rows;
         cache.hits = built.hits;
         cache.misses = built.misses;
+        cache.restyled = built.restyled;
         if with_components {
             let mut comps = built.comps_kept;
             comps.extend(built.comps_old);
@@ -14744,15 +14782,40 @@ fn build_row(
         let entry = ROWS.with(|r| r.borrow_mut().as_mut().and_then(|b| b.old.remove(&id)));
         if let Some(mut entry) = entry {
             let lax = row_lax(el, instance, instances, rest);
-            let same = (instances_alive(instances, &entry.instances) && !holds_field(state, &entry.instances))
-                .then(|| row_unchanged(&entry, rest, place, ancestors, inherited, engine, lax.as_ref()))
+            let alive = instances_alive(instances, &entry.instances) && !holds_field(state, &entry.instances);
+            let mut same = alive
+                .then(|| row_unchanged(&entry, rest, place, ancestors, inherited, engine, lax.as_ref(), None))
                 .flatten();
+            // Or it moved only where its own element's `:style` reads, and
+            // that element alone is styled again.
+            let mut own_box = None;
+            if same.is_none() && alive {
+                if let Some(own) = restylable(&mut entry, el, rest) {
+                    let own = Some((own.0, &*own.1));
+                    if let Some(stale) = row_unchanged(&entry, rest, place, ancestors, inherited, engine, lax.as_ref(), own) {
+                        own_box = restyle_row(
+                            &mut entry, el, rules, comps, ancestors, prev, inherited, engine, locals, path,
+                            tpl_path, state, instances, swaps, instance, slot, outlet, row, side,
+                        );
+                        same = own_box.is_some().then_some(stale);
+                    }
+                }
+            }
             if let Some(stale) = same {
+                let held = held_values(&entry, rest, &stale);
                 bring_up_to_date(&mut entry, rest, stale, instances);
-                let node = match entry.live.take() {
-                    Some(live) => adopt_row(live, &entry.at, path, place_name, place),
+                hold_current_lists(&mut entry.reads);
+                let mut node = match entry.live.take() {
+                    Some(live) => adopt_row(live, &entry.at, path, place_name, place, held),
                     None => replay_row(&entry, path, place_name, place, reg),
                 };
+                let restyled = own_box.is_some();
+                if let Some((style, hidden)) = own_box {
+                    entry.node.style = style.clone();
+                    entry.node.hidden = hidden;
+                    node.style = style;
+                    node.hidden = hidden;
+                }
                 entry.at = path.to_vec();
                 replay_shown(swaps, &entry.shown);
                 replay_instances(instances, &entry.instances);
@@ -14765,6 +14828,7 @@ fn build_row(
                 ROWS.with(|r| {
                     if let Some(b) = r.borrow_mut().as_mut() {
                         b.hits += 1;
+                        b.restyled += usize::from(restyled);
                         b.kept.insert(id, entry);
                     }
                 });
@@ -14781,10 +14845,19 @@ fn build_row(
     let baked = BAKED.with(std::cell::Cell::get);
     let effects = rux_script::effects();
     rux_script::begin_reads();
-    let node = build_node(
-        el, rules, comps, ancestors, prev, inherited, engine, locals, path, tpl_path, reg, state,
-        instances, swaps, instance, slot, outlet, row, side,
-    );
+    let mut build = || {
+        build_node(
+            el, rules, comps, ancestors, prev, inherited, engine, locals, path, tpl_path, reg, state,
+            instances, swaps, instance, slot, outlet, row, side,
+        )
+    };
+    let (node, handed) = if el.attr(":style").is_some() && side.is_none() {
+        let watched = Watched { el: el as *const Element as usize, depth: path.len(), shell: false };
+        let (node, handed) = watching(watched, build);
+        (node, handed.map(Box::new))
+    } else {
+        (build(), None)
+    };
     let names = rux_script::end_reads();
     let keep = !touched
         && WARN_CALLS.with(std::cell::Cell::get) == warned
@@ -14825,6 +14898,8 @@ fn build_row(
             ancestors: ancestors.clone(),
             inherited: inherited.clone(),
             reads,
+            handed,
+            rest_reads: None,
         };
         ROWS.with(|r| {
             if let Some(b) = r.borrow_mut().as_mut() {
@@ -14941,14 +15016,35 @@ fn signal_now(engine: &Engine, name: &str) -> Option<Value> {
     value
 }
 
+/// Give a kept row the lists its signals hold now, which [`signal_still`] has
+/// found equal to the ones it read. The next build then knows each by its
+/// address; held apart, they are compared item by item every time.
+fn hold_current_lists(reads: &mut [(String, Option<Value>)]) {
+    ROWS.with(|r| {
+        let r = r.borrow();
+        let Some(rows) = r.as_ref() else {
+            return;
+        };
+        for (name, then) in reads {
+            if let (Some(Value::List(then)), Some(Some(Value::List(now)))) = (then, rows.values.get(name.as_str())) {
+                then.clone_from(now);
+            }
+        }
+    });
+}
+
 /// Whether a signal still holds `then`, compared where it is kept rather than
-/// copied out, since a row may read a long list.
+/// copied out, since a row may read a long list. By [`Value::same`], which
+/// takes a list both share as equal without reading it (see
+/// [`hold_current_lists`]).
 fn signal_still(engine: &Engine, name: &str, then: &Option<Value>) -> bool {
-    let known = ROWS.with(|r| r.borrow().as_ref().and_then(|b| b.values.get(name).map(|v| v == then)));
-    match known {
-        Some(same) => same,
-        None => signal_now(engine, name) == *then,
-    }
+    let holds = |now: &Option<Value>| match (now, then) {
+        (Some(now), Some(then)) => now.same(then),
+        (None, None) => true,
+        _ => false,
+    };
+    let known = ROWS.with(|r| r.borrow().as_ref().and_then(|b| b.values.get(name).map(&holds)));
+    known.unwrap_or_else(|| holds(&signal_now(engine, name)))
 }
 
 /// Which of a scope's locals are an instance's props, and what of each is
@@ -14977,7 +15073,14 @@ fn row_lax(el: &Element, instance: Option<&str>, instances: &Instances, locals: 
 
 /// Whether a scope holds what `was` held in everything read of it: the props
 /// that moved where nothing reads them, by their places, or `None`.
-fn locals_unchanged(was: &[(String, Value)], now: &[(String, Value)], lax: Option<&Lax>) -> Option<Vec<usize>> {
+fn locals_unchanged(
+    was: &[(String, Value)],
+    now: &[(String, Value)],
+    lax: Option<&Lax>,
+    // The loop variable's place in the scope and the fields of it that must
+    // hold, for a row whose element is styled again. See [`restyle_row`].
+    own: Option<(usize, &HashSet<String>)>,
+) -> Option<Vec<usize>> {
     if was.len() != now.len() {
         return None;
     }
@@ -14989,21 +15092,127 @@ fn locals_unchanged(was: &[(String, Value)], now: &[(String, Value)], lax: Optio
         if wv == nv {
             continue;
         }
-        let read = lax.and_then(|l| i.checked_sub(l.start).and_then(|p| l.reads.get(p)))?;
-        let fields = read.fields.as_ref()?;
-        let held = fields.is_empty()
-            || match (wv, nv) {
-                (Value::Map(w), Value::Map(n)) => fields.iter().all(|f| {
-                    w.iter().find(|(k, _)| k == f).map(|(_, v)| v) == n.iter().find(|(k, _)| k == f).map(|(_, v)| v)
-                }),
-                _ => false,
-            };
-        if !held {
+        let fields = match own {
+            Some((at, fields)) if at == i => fields,
+            _ => lax.and_then(|l| i.checked_sub(l.start).and_then(|p| l.reads.get(p)))?.fields.as_ref()?,
+        };
+        if !fields_held(wv, nv, fields) {
             return None;
         }
         stale.push(i);
     }
     Some(stale)
+}
+
+/// Whether `now` holds what `was` held in each of `fields`, which is all that
+/// is read of it. No fields: nothing of it is read.
+fn fields_held(was: &Value, now: &Value, fields: &HashSet<String>) -> bool {
+    fields.is_empty()
+        || match (was, now) {
+            (Value::Map(w), Value::Map(n)) => fields.iter().all(|f| {
+                w.iter().find(|(k, _)| k == f).map(|(_, v)| v) == n.iter().find(|(k, _)| k == f).map(|(_, v)| v)
+            }),
+            _ => false,
+        }
+}
+
+/// The values [`bring_up_to_date`] is about to replace, for the entries of an
+/// adopted row, which are not in the kept build: see [`merge_rows`].
+fn held_values(kept: &CachedRow, now: &[(String, Value)], stale: &[usize]) -> Vec<(String, Value, Value)> {
+    if kept.live.is_none() {
+        return Vec::new();
+    }
+    stale.iter().map(|&i| (now[i].0.clone(), kept.locals[i].1.clone(), now[i].1.clone())).collect()
+}
+
+/// Whether `kept` is a row that may be restyled alone, and then where its loop
+/// variable is in `rest` and which of its fields everything but the element's
+/// own `:style` reads.
+fn restylable(kept: &mut CachedRow, el: &Element, rest: &[(String, Value)]) -> Option<(usize, Rc<HashSet<String>>)> {
+    // A handler carries the loop's values in a string, which no style changes.
+    if kept.baked || kept.handed.is_none() || el.attr(":style").is_none() {
+        return None;
+    }
+    let var = parse_for(el.attr("r-for")?)?.item;
+    let at = rest.iter().rposition(|(n, _)| n == var)?;
+    let reads = kept.rest_reads.get_or_insert_with(|| prop_reads::rest_reads(el, var).map(Rc::new));
+    reads.clone().map(|reads| (at, reads))
+}
+
+/// Run `build` watching `watched`, and hand back what that element handed its
+/// children. A row inside the one being built watches its own in turn.
+fn watching<T>(watched: Watched, build: impl FnOnce() -> T) -> (T, Option<Inherited>) {
+    let outer = WATCHED.replace(Some(watched));
+    let kept = HANDED.with(|h| h.borrow_mut().take());
+    let out = build();
+    let handed = HANDED.with(|h| h.replace(kept));
+    WATCHED.set(outer);
+    (out, handed)
+}
+
+/// The box of a row's element styled as a build would style it now, without
+/// its children: its style and whether it is hidden. `None` when what the
+/// element hands its children would not be what they were built with, or
+/// building it did something a kept row may not.
+#[allow(clippy::too_many_arguments)]
+fn restyle_row(
+    kept: &mut CachedRow,
+    el: &Element,
+    rules: &[Rule],
+    comps: &Components,
+    ancestors: &mut Vec<AncNode>,
+    prev: &[ElemDesc],
+    inherited: &Inherited,
+    engine: &mut Engine,
+    locals: &Locals,
+    path: &[usize],
+    tpl_path: &[usize],
+    state: &InteractionState,
+    instances: &mut Instances,
+    swaps: &mut Swaps,
+    instance: Option<&str>,
+    slot: Option<Slot>,
+    outlet: Option<Outlet>,
+    row: Option<&str>,
+    side: Option<SwapSide>,
+) -> Option<(Style, bool)> {
+    let warned = WARN_CALLS.with(std::cell::Cell::get);
+    let unreplayable = UNREPLAYABLE.with(std::cell::Cell::get);
+    let effects = rux_script::effects();
+    // Its entries are the kept ones; what this build records is thrown away.
+    let mut scratch = BindingRegistry::default();
+    let watched = Watched { el: el as *const Element as usize, depth: path.len(), shell: true };
+    rux_script::begin_reads();
+    let (node, handed) = watching(watched, || {
+        build_node(
+            el, rules, comps, ancestors, prev, inherited, engine, locals, path, tpl_path, &mut scratch, state,
+            instances, swaps, instance, slot, outlet, row, side,
+        )
+    });
+    let names = rux_script::end_reads();
+    let handed = handed?;
+    // A `:style` that reads a signal is a binding of the element, which has
+    // to be the one kept.
+    let bound = |reg: &BindingRegistry, at: &[usize]| {
+        reg.styled.iter().filter(|b| b.path == at).flat_map(|b| b.deps.iter().cloned()).collect::<HashSet<String>>()
+    };
+    let same = WARN_CALLS.with(std::cell::Cell::get) == warned
+        && UNREPLAYABLE.with(std::cell::Cell::get) == unreplayable
+        && rux_script::effects() == effects
+        && same_inherited(kept.handed.as_deref()?, &handed)
+        && node.access.role == kept.node.access.role
+        && bound(&scratch, path) == bound(&kept.frag, &kept.path);
+    if !same {
+        return None;
+    }
+    // A signal only the new style read is one the row read.
+    for n in names {
+        if engine.declares(&n) && !locals.iter().any(|(l, _)| l == &n) && !kept.reads.iter().any(|(k, _)| k == &n) {
+            let value = signal_now(engine, &n);
+            kept.reads.push((n, value));
+        }
+    }
+    Some((node.style, node.hidden))
 }
 
 /// Give a kept build the values of the props it was kept past, in every scope
@@ -15047,6 +15256,7 @@ fn row_unchanged(
     inherited: &Inherited,
     engine: &Engine,
     lax: Option<&Lax>,
+    own: Option<(usize, &HashSet<String>)>,
 ) -> Option<Vec<usize>> {
     let moved = entry.place.as_ref() != place;
     // A handler carries the place in a string.
@@ -15055,7 +15265,7 @@ fn row_unchanged(
         && entry.ancestors.as_slice() == ancestors
         && same_inherited(&entry.inherited, inherited)
         && entry.reads.iter().all(|(n, v)| signal_still(engine, n, v));
-    same.then(|| locals_unchanged(&entry.locals, rest, lax)).flatten()
+    same.then(|| locals_unchanged(&entry.locals, rest, lax, own)).flatten()
 }
 
 /// Whether any locals the row captured hold a place other than its own.
@@ -15211,6 +15421,7 @@ fn adopt_row(
     path: &[usize],
     place_name: Option<&str>,
     place: Option<&Value>,
+    held: Vec<(String, Value, Value)>,
 ) -> LayoutNode {
     let LiveRow { mut node, from: old } = live;
     if from != path {
@@ -15218,7 +15429,7 @@ fn adopt_row(
     }
     if let Some(&here) = path.last() {
         let place = place_name.zip(place).map(|(n, v)| (n.to_string(), v.clone()));
-        ORIGINS.with(|o| o.borrow_mut().push(Origin { here, old, place }));
+        ORIGINS.with(|o| o.borrow_mut().push(Origin { here, old, place, held }));
     }
     node
 }
@@ -15229,6 +15440,8 @@ struct Origin {
     here: usize,
     old: usize,
     place: Option<(String, Value)>,
+    /// Locals it was kept past: name, what they held, what they hold now.
+    held: Vec<(String, Value, Value)>,
 }
 
 thread_local! {
@@ -15255,6 +15468,13 @@ fn merge_rows(
         }
     }
     let fix = |locals: &mut Vec<(String, Value)>, o: &Origin| {
+        for (name, was, now) in &o.held {
+            for (n, v) in locals.iter_mut() {
+                if n == name && v.same(was) {
+                    *v = now.clone();
+                }
+            }
+        }
         if let Some((name, value)) = &o.place {
             for (n, v) in locals.iter_mut() {
                 if n == name && v != value {
@@ -15314,6 +15534,8 @@ fn merge_rows(
         components: merge(components, std::mem::take(&mut f.components), depth, olds, &from, |b| &mut b.path, |b| &b.path, |b, o| {
             if o.old != o.here {
                 b.ctx = None;
+            } else if let Some(ctx) = b.ctx.as_mut().filter(|_| !o.held.is_empty()) {
+                fix(&mut Rc::make_mut(ctx).parent_locals, o);
             }
         }),
         // A kept row's node sits among siblings that may have changed, so

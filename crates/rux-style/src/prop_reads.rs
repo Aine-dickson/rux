@@ -291,6 +291,16 @@ fn resolve(
     out
 }
 
+/// The fields of the loop variable `var` that the row of `el` reads anywhere
+/// but in the element's own `:style`. `None` when it is read whole, or handed
+/// on whole to a tag.
+pub(crate) fn rest_reads(el: &Element, var: &str) -> Option<HashSet<String>> {
+    let mut row = el.clone();
+    row.attrs.retain(|a| a.name != "r-for" && a.name != ":style");
+    let used = prop_uses(&row, "", &[var.to_string()]).pop()?;
+    (!used.whole && used.passes.is_empty()).then_some(used.fields)
+}
+
 /// The names in a component's script that stand for one of its props: the
 /// props themselves, each computed built on one, and each `fn` that reads one,
 /// itself or through another `fn`. A name spelled the same as one counts, so

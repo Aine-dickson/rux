@@ -789,7 +789,7 @@ One key that renames an element costs about 36 ms of patching, 27 ms of it expan
 - **Found:** 2026-12-30, Mava's preview window with a timeline moving 80 small elements, release build at `0767e3d`.
 - **Mava record:** L-084.
 
-Each tick changes the position in every row of a keyed `r-for`. `:style` has no in-place patch, so the list is reconciled: the document is built and the list spliced in. A row holding a component or an `r-if` is always built. Measured with `RUX_PROFILE=each` on 84 rows:
+Each tick changes the position in every row of a keyed `r-for`. `:style` has no in-place patch, so the list is reconciled: the document is built and the list spliced in. A row whose values moved was built whole, contents included (a row that did not move is kept, whatever it holds; the first version of this entry said otherwise). Measured with `RUX_PROFILE=each` on 84 rows:
 
 | rows hold | patch ms |
 |---|---|
@@ -800,4 +800,6 @@ Each tick changes the position in every row of a keyed `r-for`. `:style` has no 
 
 The frame is 39 to 43 ms in all, over the 33 ms of 30 frames a second.
 
-- **Status:** open. Re-resolving the style of a row's own element where only values read by its `:style` moved, and keeping everything under it, would leave the cost with what moved.
+- **Status:** done (branch `perf/restyle-rows`). A kept row that differs only in fields of its loop variable that nothing but its own element's `:style` reads has that one element styled again, and keeps everything under it (`restyle_row` in `rux-style`; `Document::rows_restyled` counts them; tests in `rux-runtime/tests/row_restyle.rs`). A kept row also takes the list its signal holds now where it equals the one it read: 84 rows were each comparing a list of 84 item by item against an older copy, 8 ms of a frame.
+- **Measured:** the same page, release, two runs each back to back: 29.7 ms a frame against 38.8 and 39.7; patch 14.5 ms against 23.6 and 24.5.
+- **Builds the row as before when:** the loop variable is read or passed whole, a changed field is read elsewhere in the row, the row has its own handler that reads the loop variable, a value the element hands its children would differ, the style warns, the element's role changes, the row element is not a plain box, or a `::before`/`::after` rule applies to it.

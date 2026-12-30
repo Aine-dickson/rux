@@ -4069,6 +4069,12 @@ impl Document {
         (self.rows.hits, self.rows.misses)
     }
 
+    /// How many of the rows the last reconcile reused had their own element
+    /// styled again: a keyed row in which only what its `:style` reads moved.
+    pub fn rows_restyled(&self) -> usize {
+        self.rows.restyled
+    }
+
     /// How many component instances the last reconcile that built the whole
     /// document took from the build before it, and how many it expanded
     /// again. See [`rux_style::RowCache`].
