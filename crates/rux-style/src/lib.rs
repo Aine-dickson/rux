@@ -1065,7 +1065,7 @@ struct Component {
     /// See [`prop_reads`].
     prop_uses: Vec<prop_reads::PropUse>,
     /// The `fn`s of its script that read each prop, in order.
-    prop_fns: Vec<Vec<String>>,
+    prop_fns: Vec<Vec<prop_reads::FnRead>>,
     /// Its script as written, `fn`s and all, for [`prop_reads::row_names`].
     source: String,
     /// `types`, as a number two components with the same types share, for
@@ -3954,14 +3954,7 @@ fn make_components_now(sfc: &Sfc, components: &HashMap<String, Sfc>, env: Enviro
                             .filter_map(|(n, t)| Some((n.clone(), rux_script::types::parse_decl(t).ok()?)))
                             .collect(),
                     ),
-                    prop_fns: c
-                        .props
-                        .iter()
-                        .map(|p| {
-                            let one = std::slice::from_ref(&p.name);
-                            prop_reads::names_of_props(&c.script, one, &[]).into_iter().filter(|n| *n != p.name).collect()
-                        })
-                        .collect(),
+                    prop_fns: c.props.iter().map(|p| prop_reads::fn_reads(&c.script, &p.name)).collect(),
                     prop_uses: prop_reads::prop_uses(
                         &c.template,
                         &c.script_written,

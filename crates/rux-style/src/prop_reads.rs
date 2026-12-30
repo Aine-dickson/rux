@@ -177,7 +177,13 @@ fn scan(code: &str, props: &[String], uses: &mut [PropUse], script: bool) {
                             while j < b.len() && ident_char(b[j]) {
                                 j += 1;
                             }
-                            uses[k].fields.insert(b[from..j].iter().collect());
+                            // A method (`view.keys()`) is not a field: what
+                            // it answers may come from all of the value.
+                            if b[j..].iter().find(|c| !c.is_whitespace()) == Some(&'(') {
+                                uses[k].whole = true;
+                            } else {
+                                uses[k].fields.insert(b[from..j].iter().collect());
+                            }
                         }
                         None => uses[k].whole = true,
                     }
@@ -325,6 +331,62 @@ pub fn names_of_props(script: &str, props: &[String], computeds: &[(String, Stri
             return names.into_iter().collect();
         }
     }
+}
+
+/// What one `fn` reads of a prop: its name, and the fields, or `None` for all
+/// of it.
+pub(crate) type FnRead = (String, Option<HashSet<String>>);
+
+/// Each `fn` of `script` that reads `prop`, itself or through another `fn`,
+/// with what it reads of it that way. A row that calls one reads those fields,
+/// not the whole prop: Mava's field rows each call a `fn` that names one field
+/// of the view, and every one was built again on every change to it.
+pub(crate) fn fn_reads(script: &str, prop: &str) -> Vec<FnRead> {
+    let readers = names_of_props(script, &[prop.to_string()], &[]);
+    let bodies: Vec<(String, String)> =
+        functions(script).into_iter().filter(|(n, _)| n != prop && readers.contains(n)).collect();
+    // The prop, then every `fn` that reads it, so one scan of a body finds
+    // both what it reads itself and whom it calls.
+    let mut names = vec![prop.to_string()];
+    names.extend(bodies.iter().map(|(n, _)| n.clone()));
+    let scans: Vec<Vec<PropUse>> = bodies
+        .iter()
+        .map(|(_, body)| {
+            let mut uses = vec![PropUse::default(); names.len()];
+            scan(body, &names, &mut uses, false);
+            uses
+        })
+        .collect();
+    let mut reads: Vec<Option<HashSet<String>>> =
+        scans.iter().map(|u| (!u[0].whole).then(|| u[0].fields.clone())).collect();
+    loop {
+        let mut grew = false;
+        for i in 0..bodies.len() {
+            for j in 0..bodies.len() {
+                let called = &scans[i][j + 1];
+                if i == j || !(called.whole || !called.fields.is_empty()) {
+                    continue;
+                }
+                let theirs = reads[j].clone();
+                match (&mut reads[i], theirs) {
+                    (Some(mine), Some(more)) => {
+                        let before = mine.len();
+                        mine.extend(more);
+                        grew |= mine.len() != before;
+                    }
+                    (Some(_), None) => {
+                        reads[i] = None;
+                        grew = true;
+                    }
+                    (None, _) => {}
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    bodies.into_iter().map(|(n, _)| n).zip(reads).collect()
 }
 
 /// Whether `code` reads any of `names`, by [`scan`]'s account of what a read is.
@@ -574,13 +636,23 @@ pub(crate) fn row_reads(
                     .position(|p| p.name == *prop)
                     .and_then(|k| component.prop_fns.get(k))
                     .map_or(&[][..], Vec::as_slice);
-                let calls_one = !calls.is_empty() && {
-                    let mut uses = vec![PropUse::default(); calls.len()];
-                    walk(&row, calls, &mut uses);
-                    uses.iter().any(|u| u.whole || !u.fields.is_empty() || !u.passes.is_empty())
-                };
                 let mut names = HashSet::from([prop.clone()]);
-                let mut fields = (!used.whole && !calls_one).then(|| used.fields.clone());
+                let mut fields = (!used.whole).then(|| used.fields.clone());
+                // What the row reads through the `fn`s it names.
+                if !calls.is_empty() {
+                    let called: Vec<String> = calls.iter().map(|(n, _)| n.clone()).collect();
+                    let mut uses = vec![PropUse::default(); called.len()];
+                    walk(&row, &called, &mut uses);
+                    for (u, (_, theirs)) in uses.iter().zip(calls) {
+                        if !(u.whole || !u.fields.is_empty() || !u.passes.is_empty()) {
+                            continue;
+                        }
+                        match (&mut fields, theirs) {
+                            (Some(mine), Some(more)) => mine.extend(more.iter().cloned()),
+                            _ => fields = None,
+                        }
+                    }
+                }
                 for (child_tag, child_prop) in &used.passes {
                     let theirs = namespaces
                         .get(tag)

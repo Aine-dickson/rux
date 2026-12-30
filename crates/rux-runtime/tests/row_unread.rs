@@ -153,3 +153,48 @@ fn a_hover_above_that_no_rule_can_test_keeps_the_instance() {
     assert!(d.apply_handler(WHOLE));
     assert_eq!(all_text(&d), ["b!", "x", "y", "one", "two"]);
 }
+
+/// A pane whose rows call a `fn` that reads one field of a prop.
+fn through_fn(body: &str) -> String {
+    format!(
+        r#"<template><view>
+  <text>{{{{ view.title }}}}</text>
+  <view class="item" r-for="n in view.names" r-key="n"><text>{{{{ label(n) }}}}</text></view>
+</view></template>
+<script>
+prop view: any;
+{body}
+</script>"#
+    )
+}
+
+fn open_fn(body: &str) -> Document {
+    let app = r#"<template><screen><pane :view="view" /></screen></template>
+<script>
+use pane;
+let view = signal(#{ title: "a", mark: "?", names: ["x", "y"] });
+</script>"#;
+    let mut d = load(&[("app.rux", app), ("pane.rux", &through_fn(body))]);
+    assert!(d.apply_handler(r#"view = #{ title: "b", mark: view.mark, names: view.names };"#));
+    d
+}
+
+const RETITLE: &str = r#"view = #{ title: "c", mark: view.mark, names: view.names };"#;
+const REMARK: &str = r#"view = #{ title: view.title, mark: "!", names: view.names };"#;
+
+#[test]
+fn a_fn_the_rows_call_is_compared_on_the_fields_it_reads() {
+    let mut d = open_fn("fn label(n: string) { return n + mark(); }\nfn mark() { return view.mark; }");
+    assert!(d.apply_handler(RETITLE));
+    assert_eq!(d.row_reuse(), (2, 0), "{:?}", d.diagnostics().warnings);
+    assert_eq!(all_text(&d), ["c", "x?", "y?"]);
+    assert!(d.apply_handler(REMARK));
+    assert_eq!(all_text(&d), ["c", "x!", "y!"]);
+}
+
+#[test]
+fn a_fn_that_takes_the_prop_whole_is_compared_whole() {
+    let mut d = open_fn("fn label(n: string) { return n + end(view); }\nfn end(v: any) { return v.title; }");
+    assert!(d.apply_handler(RETITLE));
+    assert_eq!(all_text(&d), ["c", "xc", "yc"]);
+}
