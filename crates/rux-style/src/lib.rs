@@ -15391,9 +15391,28 @@ fn restyle_row(
     Some((node.style, node.hidden))
 }
 
+/// The places of the values a kept row takes from `now`: the `stale` ones, and
+/// each map or list equal to the one held that is a different allocation. A
+/// row that went on holding its own copy would read the whole of it, at every
+/// build, to learn again that nothing moved (Mava's MS-049).
+fn with_held_elsewhere(held: &[(String, Value)], now: &[(String, Value)], mut stale: Vec<usize>) -> Vec<usize> {
+    for (i, ((_, was), (_, new))) in held.iter().zip(now).enumerate() {
+        let elsewhere = match (was, new) {
+            (Value::Map(a), Value::Map(b)) => !Rc::ptr_eq(a, b),
+            (Value::List(a), Value::List(b)) => !Rc::ptr_eq(a, b),
+            _ => false,
+        };
+        if elsewhere && !stale.contains(&i) {
+            stale.push(i);
+        }
+    }
+    stale
+}
+
 /// Give a kept build the values of the props it was kept past, in every scope
 /// it recorded, as [`refresh_held`] does for an instance left as it was.
 fn bring_up_to_date(kept: &mut CachedRow, now: &[(String, Value)], stale: Vec<usize>, instances: &mut Instances) {
+    let stale = with_held_elsewhere(&kept.locals, now, stale);
     if stale.is_empty() {
         return;
     }
@@ -19860,6 +19879,40 @@ fn parse_hex(hex: &str) -> Option<Rgba> {
         b as f32 / 255.0,
         a as f32 / 255.0,
     ))
+}
+
+#[cfg(test)]
+mod held_elsewhere_tests {
+    use std::collections::HashSet;
+
+    use super::{refresh_held, with_held_elsewhere, BindingRegistry, HeldProp, Instances, Value};
+
+    fn view(n: f64) -> Value {
+        Value::map(vec![("n".to_string(), Value::Number(n))])
+    }
+
+    #[test]
+    fn a_row_takes_a_value_that_is_equal_and_held_elsewhere() {
+        let shared = view(1.0);
+        let list = |n: f64| Value::List(vec![Value::Number(n)].into());
+        let held = vec![("a".into(), view(1.0)), ("b".into(), shared.clone()), ("c".into(), list(1.0)), ("d".into(), Value::Number(1.0))];
+        let now = vec![("a".into(), view(1.0)), ("b".into(), shared), ("c".into(), list(1.0)), ("d".into(), Value::Number(1.0))];
+        assert_eq!(with_held_elsewhere(&held, &now, Vec::new()), vec![0, 2]);
+        assert_eq!(with_held_elsewhere(&held, &now, vec![3, 0]), vec![3, 0, 2]);
+    }
+
+    #[test]
+    fn what_the_row_holds_of_an_equal_value_moves_to_it() {
+        let (was, now) = (view(1.0), view(1.0));
+        let mut instances = Instances::default();
+        let mut reg = BindingRegistry::default();
+        let moved = [HeldProp { names: HashSet::from(["view".to_string()]), was: was.clone(), now: now.clone() }];
+        let key = "row".to_string();
+        instances.entry(key.clone()).or_default().props = vec![("view".to_string(), was)];
+        refresh_held(&mut reg, &mut instances, &[], &HashSet::from([key.clone()]), &moved);
+        let (Value::Map(a), Value::Map(b)) = (&instances[&key].props[0].1, &now) else { panic!() };
+        assert!(std::rc::Rc::ptr_eq(a, b));
+    }
 }
 
 #[cfg(test)]

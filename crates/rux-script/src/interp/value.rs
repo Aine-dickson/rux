@@ -438,6 +438,11 @@ mod converted {
         static OUT: RefCell<Table<Vec<V>, Value>> = RefCell::default();
         static OUT_RECORDS: RefCell<Table<Record, Value>> = RefCell::default();
         static OUT_MAPS: RefCell<Table<BTreeMap<String, V>, Value>> = RefCell::default();
+        // Which `Value` a map or record was made from, so that it goes back
+        // out as that one. Held weakly: `INTO_MAPS` holds the `V` for as long
+        // as the `Value` lives, and each holding the other would keep both.
+        static BACK_RECORDS: RefCell<Table<Record, Weak<[(String, Value)]>>> = RefCell::default();
+        static BACK_MAPS: RefCell<Table<BTreeMap<String, V>, Weak<[(String, Value)]>>> = RefCell::default();
     }
 
     /// Remember `converted` for what is at `key`, dropping the entries whose
@@ -496,7 +501,37 @@ mod converted {
         if entries.len() < WIDE {
             return V::from_map(entries);
         }
-        through(&INTO_MAPS, entries, || V::from_map(entries))
+        through(&INTO_MAPS, entries, || {
+            let made = V::from_map(entries);
+            match &made {
+                V::Rec(r) => came_from(&BACK_RECORDS, r, entries),
+                V::Map(m) => came_from(&BACK_MAPS, m, entries),
+                _ => {}
+            }
+            made
+        })
+    }
+
+    fn came_from<T>(table: &'static Tables<T, Weak<[(String, Value)]>>, made: &Rc<T>, from: &Rc<[(String, Value)]>) {
+        let entry = (Rc::downgrade(made), Rc::downgrade(from));
+        table.with(|t| remember(&mut t.borrow_mut(), Rc::as_ptr(made) as usize, entry));
+    }
+
+    /// The `Value` `source` was made from, when that is still held. It is
+    /// equal to what converting `source` would give, and is the allocation
+    /// whoever handed it in already knows.
+    fn back<T>(table: &'static Tables<T, Weak<[(String, Value)]>>, source: &Rc<T>) -> Option<Value> {
+        table.with(|t| {
+            let t = t.borrow();
+            let (w, from) = t.entries.get(&(Rc::as_ptr(source) as usize))?;
+            w.upgrade().is_some_and(|r| Rc::ptr_eq(&r, source)).then(|| from.upgrade().map(Value::Map)).flatten()
+        })
+    }
+
+    /// How many maps and records are remembered as having come from a `Value`.
+    #[cfg(test)]
+    pub(super) fn remembered_back() -> usize {
+        BACK_RECORDS.with(|t| t.borrow().entries.len()) + BACK_MAPS.with(|t| t.borrow().entries.len())
     }
 
     pub(super) fn out(items: &Rc<Vec<V>>) -> Value {
@@ -508,6 +543,9 @@ mod converted {
     }
 
     pub(super) fn out_record(record: &Rc<Record>) -> Value {
+        if let Some(from) = back(&BACK_RECORDS, record) {
+            return from;
+        }
         let convert = || Value::map(record.entries().map(|(k, v)| (k.to_string(), v.to_value())).collect());
         if record.vals.len() < WIDE {
             return convert();
@@ -516,6 +554,9 @@ mod converted {
     }
 
     pub(super) fn out_map(map: &Rc<BTreeMap<String, V>>) -> Value {
+        if let Some(from) = back(&BACK_MAPS, map) {
+            return from;
+        }
         let convert = || Value::map(map.iter().map(|(k, v)| (k.clone(), v.to_value())).collect());
         if map.len() < WIDE {
             return convert();
@@ -737,5 +778,41 @@ mod tests {
         Rc::make_mut(r).vals[2] = V::Bool(false);
         assert!(w.to_value() != Value::Map(a));
         assert!(v.to_value() == Value::Map(b));
+    }
+
+    fn wide(n: f64) -> Value {
+        let inner = Value::map(["a", "b", "c", "d"].iter().map(|k| (k.to_string(), Value::Number(n))).collect());
+        Value::map(["w", "x", "y", "z"].iter().map(|k| (k.to_string(), inner.clone())).collect())
+    }
+
+    #[test]
+    fn a_map_converted_in_comes_back_out_as_itself() {
+        let given = wide(1.0);
+        let held = V::from_value(&given);
+        let (Value::Map(a), Value::Map(b)) = (&given, held.to_value()) else { panic!() };
+        assert!(Rc::ptr_eq(a, &b));
+    }
+
+    #[test]
+    fn a_converted_map_that_was_written_to_is_not_the_one_it_came_from() {
+        let given = wide(1.0);
+        let mut held = V::from_value(&given);
+        let V::Rec(r) = &mut held else { panic!() };
+        Rc::make_mut(r).vals[0] = V::Bool(false);
+        let out = held.to_value();
+        assert!(out != given);
+        let Value::Map(entries) = out else { panic!() };
+        assert!(entries[0].1 == Value::Bool(false));
+        assert!(V::from_value(&given).to_value() == given, "the one handed in is as it was");
+    }
+
+    #[test]
+    fn maps_converted_and_dropped_are_not_remembered_for_ever() {
+        for i in 0..2_000 {
+            let held = V::from_value(&wide(f64::from(i)));
+            drop(held.to_value());
+        }
+        let kept = converted::remembered_back();
+        assert!(kept < 200, "{kept}");
     }
 }
