@@ -534,6 +534,7 @@ Each entry says what Mava needed, what happened, how to reproduce it, what Mava 
 - **Status:** open. The whole-value behavior is correct for a whole-value prop, but Rux does not currently expose field-level dependency tracking for exported record props. Mava's broad `View` prop also amplifies the cost.
 - **Status (2026-12-22):** partly addressed on `perf/ui-speed`. `1b300e3` keeps an instance whose props moved only in fields its template and script do not read (fields read by name, tags it hands the prop on to whole); `337eba7` and `6603b6d` cut the rest of the whole-view cost. Headless Mava, instructions for two rounds: to Styles 0.83G to 0.69G, back to Properties 0.43G to 0.17G, select on Properties 0.77G to 0.71G, select on Styles 1.03G to 0.65G. Stays open until Mava times the same actions in a release window build.
 - **Status (2026-12-29):** measured on typing, still open. With MS-063 and MS-064 fixed, an update costs about 60 ms in a debug build (13 ms a key over a burst). Copying scopes is about 4% of the update, so sharing maps would gain little. Most of the time is one pane expanded whole because it does read the field that moved (`fields`, for one row). A component built alone builds every row and nested component again, where a whole build reuses the unchanged ones (`RowCache`): reusing them there too is the next gain.
+- **Status (2026-12-30):** partly addressed on `perf/pane-updates`, still open. A kept row is no longer built for an interaction state above it that no rule could test there (the pointer entering a pane rebuilt every row in it); a whole build no longer drops the rows of the instances it keeps; and a kept row compares its component's props with `Value::same`, not `==`. What is left is the cost of the value itself: each reused row copies the whole view into each of its bindings (`Value::Map` is not shared), about 5 ms for 83 rows.
 
 ## MS-050 RUX_PROFILE adds idle timer wake-ups to the next painted frame
 
@@ -783,6 +784,7 @@ A field inside an `r-for` is not held, so each key updates the tree at once. Win
 One key that renames an element costs about 36 ms of patching, 27 ms of it expanding, with 322 script runs in the properties pane's component. The Studio publishes one signal holding the whole view, so every list that reads any part of it is stale, and rows that read the signal directly are built again although the part they read did not change.
 
 - **Status:** open. Tracking reads by member path rather than by signal would keep those rows.
+- **Status (2026-12-30):** partly addressed on `perf/pane-updates`, still open. A row is no longer built because a value of its component's own (state or computed) changed that it never names, directly or through a `fn`. That was every field row of the properties pane, for a `computed` naming the selected layer. Tracking reads by member path is still not done and is the remaining cost.
 
 ## MS-074 One changed `:style` in a list builds the window again
 

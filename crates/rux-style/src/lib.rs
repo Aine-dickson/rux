@@ -1066,6 +1066,8 @@ struct Component {
     prop_uses: Vec<prop_reads::PropUse>,
     /// The `fn`s of its script that read each prop, in order.
     prop_fns: Vec<Vec<String>>,
+    /// Its script as written, `fn`s and all, for [`prop_reads::row_names`].
+    source: String,
     /// `types`, as a number two components with the same types share, for
     /// [`FITTED`].
     types_print: u64,
@@ -3747,6 +3749,7 @@ fn make_components(sfc: &Sfc, components: &HashMap<String, Sfc>, env: Environmen
             }
         });
         EXPANDING.with(|e| *e.borrow_mut() = Some(Rc::clone(&comps)));
+        note_ancestor_states(rules, &comps);
         return comps;
     }
     let before = WARNINGS.with(|w| std::mem::take(&mut *w.borrow_mut()));
@@ -3769,7 +3772,150 @@ fn make_components(sfc: &Sfc, components: &HashMap<String, Sfc>, env: Environmen
         m.push(Made { doc, env, from: components.clone(), comps: Rc::clone(&comps), warned });
     });
     EXPANDING.with(|e| *e.borrow_mut() = Some(Rc::clone(&comps)));
+    note_ancestor_states(rules, &comps);
     comps
+}
+
+/// What some rule of this build tests on an element other than the one it
+/// styles: `.pane:hover .row`, `group-hover:`. An interaction state that no
+/// such test can reach on an element changes nothing under it, so what was
+/// built under it is kept ([`same_ancestors`]).
+#[derive(Debug, PartialEq)]
+struct Gate {
+    state: u8,
+    on: Needs,
+}
+
+/// What an element must have for a test on it to be able to match.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Needs {
+    tag: Option<String>,
+    id: Option<String>,
+    classes: Vec<String>,
+}
+
+impl Needs {
+    /// What `c` asks for by name, `:is()` and `:where()` of one compound
+    /// included, on top of `self`.
+    fn and(&self, c: &Compound) -> Needs {
+        let mut out = self.clone();
+        out.tag = out.tag.or_else(|| c.tag.clone().filter(|t| t != "*"));
+        out.id = out.id.or_else(|| c.id.clone());
+        out.classes.extend(c.classes.iter().cloned());
+        for p in &c.pseudos {
+            if let Pseudo::Is { alts, .. } = p {
+                if let [alt] = alts.as_slice() {
+                    if let [one] = alt.chain.as_slice() {
+                        out = out.and(one);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn met_by(&self, desc: &ElemDesc) -> bool {
+        self.tag.as_ref().is_none_or(|t| t.eq_ignore_ascii_case(&desc.tag))
+            && self.id.as_ref().is_none_or(|i| desc.id.as_ref() == Some(i))
+            && self.classes.iter().all(|c| desc.classes.contains(c))
+    }
+}
+
+const HOVER: u8 = 1;
+const FOCUS: u8 = 2;
+const FOCUS_VISIBLE: u8 = 4;
+const ACTIVE: u8 = 8;
+const DRAGGING: u8 = 16;
+const DRAG_OVER: u8 = 32;
+
+fn gates_of(c: &Compound, above: bool, on: &Needs, out: &mut Vec<Gate>) {
+    for p in &c.pseudos {
+        let state = match p {
+            Pseudo::Hover => HOVER,
+            Pseudo::Focus => FOCUS,
+            Pseudo::FocusVisible => FOCUS_VISIBLE,
+            Pseudo::Active => ACTIVE,
+            Pseudo::Dragging => DRAGGING,
+            Pseudo::DragOver => DRAG_OVER,
+            // What is negated asks nothing of the element.
+            Pseudo::Not(list) => {
+                list.iter().for_each(|c| gates_of(c, above, on, out));
+                continue;
+            }
+            Pseudo::Is { alts, .. } => {
+                for alt in alts {
+                    let last = alt.chain.len().saturating_sub(1);
+                    for (i, c) in alt.chain.iter().enumerate() {
+                        if i < last {
+                            gates_of(c, true, &Needs::default().and(c), out);
+                        } else {
+                            gates_of(c, above, &on.and(c), out);
+                        }
+                    }
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        let gate = Gate { state, on: on.clone() };
+        if above && !out.contains(&gate) {
+            out.push(gate);
+        }
+    }
+}
+
+/// Set the [`Gate`]s for this build's rules, found once for its components.
+fn note_ancestor_states(rules: &[Rule], comps: &Rc<Components>) {
+    GATES.with(|g| {
+        let mut g = g.borrow_mut();
+        if g.0.as_ref().is_some_and(|c| Rc::ptr_eq(c, comps)) {
+            return;
+        }
+        let mut out = Vec::new();
+        for rule in rules.iter().chain(comps.values().flat_map(|c| c.rules.iter())) {
+            let last = rule.chain.len().saturating_sub(1);
+            for (i, c) in rule.chain.iter().enumerate() {
+                gates_of(c, i < last, &Needs::default().and(c), &mut out);
+            }
+        }
+        *g = (Some(Rc::clone(comps)), out);
+    });
+}
+
+/// Whether what was built under `was` would be built the same under `now`:
+/// equal, but for interaction states no rule can test from below.
+fn same_ancestors(was: &[AncNode], now: &[AncNode]) -> bool {
+    was.len() == now.len()
+        && was.iter().zip(now).all(|(a, b)| {
+            if a == b {
+                return true;
+            }
+            GATES.with(|g| {
+                let gates = &g.borrow().1;
+                let unseen = |state: u8| !gates.iter().any(|g| g.state == state && g.on.met_by(&a.desc));
+                let mut b = b.clone();
+                let (held, states) = (&a.desc.states, &mut b.desc.states);
+                if states.hover != held.hover && unseen(HOVER) {
+                    states.hover = held.hover;
+                }
+                if states.focus != held.focus && unseen(FOCUS) {
+                    states.focus = held.focus;
+                }
+                if states.focus_visible != held.focus_visible && unseen(FOCUS_VISIBLE) {
+                    states.focus_visible = held.focus_visible;
+                }
+                if states.active != held.active && unseen(ACTIVE) {
+                    states.active = held.active;
+                }
+                if states.dragging != held.dragging && unseen(DRAGGING) {
+                    states.dragging = held.dragging;
+                }
+                if states.drag_over != held.drag_over && unseen(DRAG_OVER) {
+                    states.drag_over = held.drag_over;
+                }
+                *a == b
+            })
+        })
 }
 
 fn make_components_now(sfc: &Sfc, components: &HashMap<String, Sfc>, env: Environment, rules: &[Rule]) -> Components {
@@ -3790,6 +3936,7 @@ fn make_components_now(sfc: &Sfc, components: &HashMap<String, Sfc>, env: Enviro
                     template: c.template.clone(),
                     rules: merged,
                     script: component_statements(&c.script),
+                    source: c.script.clone(),
                     props: c.props.clone(),
                     prop_types: c
                         .props
@@ -11296,7 +11443,8 @@ fn expand_component(
                 let reads = NAMESPACES.with(|n| {
                     component.props.iter().map(|p| prop_reads::reads_of(&made, &n.borrow(), comp_tag, &p.name)).collect()
                 });
-                Lax { start: locals.len() - prop_count, reads }
+                let start = locals.len() - prop_count;
+                Lax { start, reads, named: vec![true; start].into() }
             });
             let same = (kept.boundary == boundary
                 && !(moved && kept.row.baked)
@@ -13214,6 +13362,10 @@ thread_local! {
     static WATCHED: std::cell::Cell<Option<Watched>> = const { std::cell::Cell::new(None) };
     /// What the watched element handed its children.
     static HANDED: std::cell::RefCell<Option<Inherited>> = const { std::cell::RefCell::new(None) };
+    /// The [`Gate`]s of the last build's rules, and the components they were
+    /// found for.
+    static GATES: std::cell::RefCell<(Option<Rc<Components>>, Vec<Gate>)> =
+        const { std::cell::RefCell::new((None, Vec::new())) };
 }
 
 /// The row element [`build_row`] is building. The depth tells it apart from
@@ -13464,10 +13616,18 @@ pub fn build_styled_tree_cached(
         (KEEP_SIBLINGS.with(std::cell::Cell::get), SIBLING_STEP.with(std::cell::Cell::get))
     });
     if let Some(built) = ROWS.with(|r| r.borrow_mut().take()) {
-        cache.rows = built.kept;
-        // An instance this build did not expand is gone, or is somewhere a
-        // build did not reach, and either way is expanded afresh next time.
-        cache.comps = built.comps_kept;
+        // An instance this build kept as it was did not ask for its rows,
+        // nor for the instances inside it: they stay for the build that
+        // expands it. Each is compared again before it is taken.
+        let stays = |owner: Option<&str>| {
+            owner.is_some_and(|k| !built.expanded.contains(k) && instances.contains_key(k))
+        };
+        let mut rows = built.kept;
+        rows.extend(built.old.into_iter().filter(|(id, _)| stays(id.1.as_deref())));
+        cache.rows = rows;
+        let mut comps = built.comps_kept;
+        comps.extend(built.comps_old.into_iter().filter(|(k, _)| instances.contains_key(k)));
+        cache.comps = comps;
         cache.hits = built.hits;
         cache.misses = built.misses;
         cache.restyled = built.restyled;
@@ -15053,6 +15213,9 @@ struct Lax {
     /// Where the props start in the scope: after the instance's state.
     start: usize,
     reads: Vec<Rc<prop_reads::Reads>>,
+    /// Which of the instance's state the row names, itself or through a `fn`.
+    /// What it does not name may change under a kept row.
+    named: Rc<[bool]>,
 }
 
 /// [`Lax`] for a row of `el`, in `instance`. `None` for a row of the
@@ -15061,14 +15224,17 @@ fn row_lax(el: &Element, instance: Option<&str>, instances: &Instances, locals: 
     let entry = instances.get(instance?)?;
     let start = entry.state.len();
     let props = locals.get(start..start + entry.props.len())?;
-    if !props.iter().zip(&entry.props).all(|((a, _), (b, _))| a == b) {
+    let named_alike = |now: &[(String, Value)], held: &[(String, Value)]| now.iter().zip(held).all(|((a, _), (b, _))| a == b);
+    if !named_alike(props, &entry.props) || !named_alike(locals, &entry.state) {
         return None;
     }
     let made = EXPANDING.with(|e| e.borrow().clone())?;
     let component = made.get(&entry.tag)?;
     let names: Vec<String> = entry.props.iter().map(|(n, _)| n.clone()).collect();
     let reads = NAMESPACES.with(|n| prop_reads::row_reads(&made, &n.borrow(), &entry.tag, component, el, &names));
-    Some(Lax { start, reads })
+    let state: Vec<String> = entry.state.iter().map(|(n, _)| n.clone()).collect();
+    let named = prop_reads::row_names(&made, component, el, &state);
+    Some(Lax { start, reads, named })
 }
 
 /// Whether a scope holds what `was` held in everything read of it: the props
@@ -15089,7 +15255,14 @@ fn locals_unchanged(
         if wn != nn {
             return None;
         }
-        if wv == nv {
+        // By `same`, which takes a list both share as equal without
+        // reading it: every row of a list holds the props of its component,
+        // and a prop can be the whole of an app's view.
+        if wv.same(nv) {
+            continue;
+        }
+        if lax.is_some_and(|l| i < l.start && !l.named[i]) {
+            stale.push(i);
             continue;
         }
         let fields = match own {
@@ -15110,7 +15283,10 @@ fn fields_held(was: &Value, now: &Value, fields: &HashSet<String>) -> bool {
     fields.is_empty()
         || match (was, now) {
             (Value::Map(w), Value::Map(n)) => fields.iter().all(|f| {
-                w.iter().find(|(k, _)| k == f).map(|(_, v)| v) == n.iter().find(|(k, _)| k == f).map(|(_, v)| v)
+                match (w.iter().find(|(k, _)| k == f), n.iter().find(|(k, _)| k == f)) {
+                    (Some((_, w)), Some((_, n))) => w.same(n),
+                    (w, n) => w.is_none() && n.is_none(),
+                }
             }),
             _ => false,
         }
@@ -15262,7 +15438,7 @@ fn row_unchanged(
     // A handler carries the place in a string.
     // A list nested in the row has its places built from its own.
     let same = !(moved && (entry.baked || entry.other_place))
-        && entry.ancestors.as_slice() == ancestors
+        && same_ancestors(&entry.ancestors, ancestors)
         && same_inherited(&entry.inherited, inherited)
         && entry.reads.iter().all(|(n, v)| signal_still(engine, n, v));
     same.then(|| locals_unchanged(&entry.locals, rest, lax, own)).flatten()

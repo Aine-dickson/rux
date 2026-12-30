@@ -614,3 +614,42 @@ thread_local! {
     static ROW_READS: std::cell::RefCell<Option<(Rc<Components>, ByRow)>> =
         const { std::cell::RefCell::new(None) };
 }
+
+/// Which of `state`, a component's own values, the rows of `el` name: in the
+/// element's subtree, or in a `fn` of the script that the subtree names. A
+/// computed is a value of its own, compared where it is named itself.
+pub(crate) fn row_names(comps: &Rc<Components>, component: &super::Component, el: &Element, state: &[String]) -> Rc<[bool]> {
+    ROW_NAMES.with(|r| {
+        let mut r = r.borrow_mut();
+        if !r.as_ref().is_some_and(|(c, _)| Rc::ptr_eq(c, comps)) {
+            *r = Some((Rc::clone(comps), HashMap::new()));
+        }
+        let (_, memo) = r.as_mut().expect("just set");
+        let key = el as *const Element as usize;
+        if let Some(found) = memo.get(&key).filter(|f| f.len() == state.len()) {
+            return Rc::clone(found);
+        }
+        let mut row = el.clone();
+        row.attrs.retain(|a| a.name != "r-for");
+        let found: Rc<[bool]> = state
+            .iter()
+            .map(|name| {
+                let names: Vec<String> = names_of_props(&component.source, std::slice::from_ref(name), &[]).into_iter().collect();
+                let mut uses = vec![PropUse::default(); names.len()];
+                walk(&row, &names, &mut uses);
+                uses.iter().any(|u| u.whole || !u.fields.is_empty() || !u.passes.is_empty())
+            })
+            .collect();
+        memo.insert(key, Rc::clone(&found));
+        found
+    })
+}
+
+/// What [`row_names`] found of each row's element, by where it is.
+type NamedByRow = HashMap<usize, Rc<[bool]>>;
+
+thread_local! {
+    /// What [`row_names`] found, by the row's element, as [`ROW_READS`].
+    static ROW_NAMES: std::cell::RefCell<Option<(Rc<Components>, NamedByRow)>> =
+        const { std::cell::RefCell::new(None) };
+}
