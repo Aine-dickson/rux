@@ -783,3 +783,21 @@ A field inside an `r-for` is not held, so each key updates the tree at once. Win
 One key that renames an element costs about 36 ms of patching, 27 ms of it expanding, with 322 script runs in the properties pane's component. The Studio publishes one signal holding the whole view, so every list that reads any part of it is stale, and rows that read the signal directly are built again although the part they read did not change.
 
 - **Status:** open. Tracking reads by member path rather than by signal would keep those rows.
+
+## MS-074 One changed `:style` in a list builds the window again
+
+- **Found:** 2026-12-30, Mava's preview window with a timeline moving 80 small elements, release build at `0767e3d`.
+- **Mava record:** L-084.
+
+Each tick changes the position in every row of a keyed `r-for`. `:style` has no in-place patch, so the list is reconciled: the document is built and the list spliced in. A row holding a component or an `r-if` is always built. Measured with `RUX_PROFILE=each` on 84 rows:
+
+| rows hold | patch ms |
+|---|---|
+| a box only | 9 |
+| a box and a component with no props (3 nodes) | 19 |
+| a box and the element's contents, in a component | 23 |
+| a box and the element's contents, inline | 25 |
+
+The frame is 39 to 43 ms in all, over the 33 ms of 30 frames a second.
+
+- **Status:** open. Re-resolving the style of a row's own element where only values read by its `:style` moved, and keeping everything under it, would leave the cost with what moved.
