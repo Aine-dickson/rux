@@ -372,7 +372,7 @@ fn literal(e: &Expr) -> Option<Value> {
         },
         ExprKind::Array(items) => Value::list(items.iter().map(literal).collect::<Option<Vec<_>>>()?),
         ExprKind::Map { entries, .. } => {
-            Value::Map(entries.iter().map(|e| Some((e.key.name.clone(), literal(&e.value)?))).collect::<Option<Vec<_>>>()?)
+            Value::map(entries.iter().map(|e| Some((e.key.name.clone(), literal(&e.value)?))).collect::<Option<Vec<_>>>()?)
         }
         _ => return None,
     })

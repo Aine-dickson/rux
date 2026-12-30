@@ -365,7 +365,7 @@ pub(crate) fn to_value(a: Any) -> rux_reactive::Value {
         Any::Float(f) => Value::Number(f),
         Any::Str(s) => Value::Text(s),
         Any::Array(xs) => Value::List(xs.into_iter().map(to_value).collect()),
-        Any::Map(m) => Value::Map(m.into_iter().map(|(k, v)| (k, to_value(v))).collect()),
+        Any::Map(m) => Value::map(m.into_iter().map(|(k, v)| (k, to_value(v))).collect()),
     }
 }
 

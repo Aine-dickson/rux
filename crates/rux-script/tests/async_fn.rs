@@ -99,7 +99,7 @@ mod host {
             Any::Float(f) => Value::Number(*f),
             Any::Str(s) => Value::Text(s.clone()),
             Any::Array(items) => Value::List(items.iter().map(to_value).collect()),
-            Any::Map(m) => Value::Map(m.iter().map(|(k, v)| (k.clone(), to_value(v))).collect()),
+            Any::Map(m) => Value::map(m.iter().map(|(k, v)| (k.clone(), to_value(v))).collect()),
         }
     }
 

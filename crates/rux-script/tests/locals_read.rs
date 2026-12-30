@@ -5,7 +5,7 @@ use rux_reactive::Value;
 use rux_script::Builder;
 
 fn map(fields: &[(&str, Value)]) -> Value {
-    Value::Map(fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+    Value::map(fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
 }
 
 #[test]

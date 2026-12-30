@@ -213,7 +213,7 @@ fn pointer(x: f64, width: f64, phase: Option<&str>) -> Value {
     if let Some(phase) = phase {
         fields.push(("phase".to_string(), Value::Text(phase.to_string())));
     }
-    Value::Map(fields)
+    Value::map(fields)
 }
 
 fn number(doc: &mut Document, name: &str) -> f64 {
@@ -254,7 +254,7 @@ fn a_tap_on_a_slider_sets_the_value_where_it_lands() {
 fn a_tap_without_a_pointer_leaves_a_slider_alone() {
     let mut d = doc(r#"<input type="slider" r-model="vol" />"#, "let vol = signal(40);");
     let tap = slider(&d).on_tap.clone().unwrap();
-    d.apply_handler_with_event(&tap, None, &Value::Map(vec![]));
+    d.apply_handler_with_event(&tap, None, &Value::map(vec![]));
     assert_eq!(number(&mut d, "vol"), 40.0);
     assert!(!problems(&d).contains("failed"), "{}", problems(&d));
 }

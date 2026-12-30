@@ -31,7 +31,7 @@ fn first_key(node: &Node) -> Option<(String, Option<String>)> {
 }
 
 fn key(name: &str, primary: bool) -> Value {
-    Value::Map(vec![
+    Value::map(vec![
         ("key".to_string(), Value::Text(name.to_string())),
         ("ctrl".to_string(), Value::Bool(primary)),
         ("shift".to_string(), Value::Bool(false)),

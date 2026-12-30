@@ -147,7 +147,7 @@ impl std::fmt::Display for Warning {
 
 /// A dynamically-typed signal value. Untyped so template interpolation and the
 /// future script tier can share one representation.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Value {
     Number(f64),
     Text(String),
@@ -158,7 +158,10 @@ pub enum Value {
     List(std::rc::Rc<[Value]>),
     /// A rhai object map (`#{ key: value }`), key order as rhai yields it. Backs the
     /// object forms of `:class` (`#{ active: cond }`) and `:style` (`#{ bg: c }`).
-    Map(Vec<(String, Value)>),
+    /// Shared as a list is, so a view handed to every row of a list is copied
+    /// as a pointer, and one nothing changed is known without reading it
+    /// (Mava's MS-049).
+    Map(std::rc::Rc<[(String, Value)]>),
     /// The empty value: script's `null`, rhai's `()`.
     ///
     /// Written as the empty text until 2026-09-24, which is how it displays.
@@ -170,6 +173,24 @@ pub enum Value {
     /// component's state (Mava's MS-015). It displays as its `label`, is equal
     /// only to itself, and the script that put it there takes it back whole.
     Opaque(Opaque),
+}
+
+/// A list or map both sides hold is equal without being read: a value handed
+/// down unchanged shares them, and a screen's rows compared item by item cost
+/// more than what the comparison was to spare.
+impl PartialEq for Value {
+    fn eq(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Number(a), Value::Number(b)) => a == b,
+            (Value::Text(a), Value::Text(b)) => a == b,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::List(a), Value::List(b)) => std::rc::Rc::ptr_eq(a, b) || a == b,
+            (Value::Map(a), Value::Map(b)) => std::rc::Rc::ptr_eq(a, b) || a == b,
+            (Value::Null, Value::Null) => true,
+            (Value::Opaque(a), Value::Opaque(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 /// See [`Value::Opaque`].
@@ -192,19 +213,25 @@ impl PartialEq for Opaque {
 }
 
 impl Value {
-    /// `==`, with a list both hold taken as equal without reading it: a value
-    /// handed down unchanged shares its lists, and a list of a screen's rows
-    /// compared item by item cost more than what it was compared to spare.
+    /// Another name for `==`.
     pub fn same(&self, other: &Value) -> bool {
-        match (self, other) {
-            (Value::List(a), Value::List(b)) => {
-                std::rc::Rc::ptr_eq(a, b) || (a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.same(y)))
-            }
-            (Value::Map(a), Value::Map(b)) => {
-                a.len() == b.len() && a.iter().zip(b).all(|((k, x), (l, y))| k == l && x.same(y))
-            }
-            _ => self == other,
-        }
+        self == other
+    }
+
+    /// A map of `entries`, in their order.
+    pub fn map(entries: Vec<(String, Value)>) -> Value {
+        Value::Map(entries.into())
+    }
+
+    /// Change the entries of a map, which then is one of its own: what
+    /// shared them keeps them as they were. `false`, with nothing run, when
+    /// this is no map.
+    pub fn edit_map(&mut self, edit: impl FnOnce(&mut Vec<(String, Value)>)) -> bool {
+        let Value::Map(entries) = self else { return false };
+        let mut own = entries.to_vec();
+        edit(&mut own);
+        *entries = own.into();
+        true
     }
 
     /// A list of `items`.
@@ -368,7 +395,7 @@ mod tests {
         // JavaScript is worse than one that is or is not. `items.length` is how
         // you ask whether there are any.
         assert!(Value::list(Vec::new()).is_truthy());
-        assert!(Value::Map(Vec::new()).is_truthy());
+        assert!(Value::map(Vec::new()).is_truthy());
         assert!(!Value::Null.is_truthy());
         assert_eq!(Value::Null.to_display(), "", "null shows as nothing");
     }

@@ -717,6 +717,7 @@ impl Interp {
             let v = crate::native::read_signal(name);
             match self.by_name.get(name).copied() {
                 Some(g) if self.set[g.0 as usize] => {
+                    let v = value::adopt(&self.globals[g.0 as usize], v);
                     if self.globals[g.0 as usize] != v {
                         self.wrote(g);
                         self.globals[g.0 as usize] = v;

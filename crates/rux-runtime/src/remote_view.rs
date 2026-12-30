@@ -131,7 +131,7 @@ pub(crate) fn estimate(value: &Value) -> usize {
 }
 
 fn error_value(kind: &str, message: &str) -> Value {
-    Value::Map(vec![
+    Value::map(vec![
         ("message".to_string(), Value::Text(message.to_string())),
         ("kind".to_string(), Value::Text(kind.to_string())),
     ])

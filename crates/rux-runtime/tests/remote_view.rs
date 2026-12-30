@@ -562,7 +562,7 @@ fn a_drag_inside_the_document_runs_its_handlers_with_its_data_and_its_own_group(
     assert!(format!("{data:?}").contains('7'), "{data:?}");
     // The handler runs in the document, and the group it hears is its own.
     let start = source.handler(rux_layout::DragEvent::Start).expect("start").to_string();
-    let event = rux_reactive::Value::Map(vec![
+    let event = rux_reactive::Value::map(vec![
         ("group".to_string(), rux_reactive::Value::Text(source.group.clone().unwrap())),
         ("data".to_string(), data),
     ].into_iter().collect());

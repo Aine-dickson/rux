@@ -3404,7 +3404,7 @@ mod tests {
     #[test]
     fn a_missing_map_property_is_reported_not_silent() {
         let mut e = engine();
-        let user = Value::Map(vec![("name".into(), Value::Text("Grace".into()))]);
+        let user = Value::map(vec![("name".into(), Value::Text("Grace".into()))]);
         let locals = [("user".to_string(), user)];
 
         let _ = take_warnings();
@@ -3432,7 +3432,7 @@ mod tests {
     #[test]
     fn optional_chaining_opts_out_of_strictness() {
         let mut e = engine();
-        let user = Value::Map(vec![("name".into(), Value::Text("Grace".into()))]);
+        let user = Value::map(vec![("name".into(), Value::Text("Grace".into()))]);
         let locals = [("user".to_string(), user)];
 
         let _ = take_warnings();
@@ -3879,7 +3879,7 @@ mod tests {
         assert_eq!(e.eval_value("null", &[]), Some(Value::Null));
         let row = e.eval_value("{ title: \"a\", note: null }", &[]).unwrap();
         // A record nothing declared keeps its fields in the order written.
-        assert_eq!(row, Value::Map(vec![("title".into(), Value::Text("a".into())), ("note".into(), Value::Null)]));
+        assert_eq!(row, Value::map(vec![("title".into(), Value::Text("a".into())), ("note".into(), Value::Null)]));
         let locals = [("row".to_string(), row.clone())];
         assert_eq!(e.eval_value("row?.note ?? \"none\"", &locals), Some(Value::Text("none".into())));
         let baked = format!("let row = {}; row.note == null", row.to_rhai_literal());
@@ -4215,7 +4215,7 @@ mod tests {
     #[test]
     fn a_typo_in_a_binding_reads_as_rux() {
         let mut e = engine();
-        let user = Value::Map(vec![("name".into(), Value::Text("Grace".into()))]);
+        let user = Value::map(vec![("name".into(), Value::Text("Grace".into()))]);
         let _ = take_warnings();
         let _ = e.eval_display("user.nmae", &[("user".to_string(), user)]);
         let warnings = take_warnings();

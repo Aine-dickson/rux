@@ -77,7 +77,7 @@ fn key(doc: &mut Document, f: &Field, c: char) {
     text.push(c);
     doc.apply_edit_in(&f.model, f.row.as_deref(), f.instance.as_deref(), &text);
     if let Some(body) = &f.on_input {
-        let event = Value::Map(vec![
+        let event = Value::map(vec![
             ("value".to_string(), Value::Text(text)),
             ("data".to_string(), Value::Text(c.to_string())),
         ]);

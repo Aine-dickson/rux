@@ -39,7 +39,7 @@ fill(1000);
 fn cases() -> Vec<(&'static str, &'static str, Vec<(String, Value)>, u32)> {
     let row = vec![(
         "item".to_string(),
-        Value::Map(vec![
+        Value::map(vec![
             ("title".into(), Value::Text("a row".into())),
             ("price".into(), Value::Number(2.5)),
             ("done".into(), Value::Bool(true)),

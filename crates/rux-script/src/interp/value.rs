@@ -249,8 +249,8 @@ impl V {
             V::Float(f) => Value::Number(*f),
             V::Str(s) => Value::Text(s.to_string()),
             V::Array(items) => converted::out(items),
-            V::Map(m) => Value::Map(m.iter().map(|(k, v)| (k.clone(), v.to_value())).collect()),
-            V::Rec(r) => Value::Map(r.entries().map(|(k, v)| (k.to_string(), v.to_value())).collect()),
+            V::Map(m) => converted::out_map(m),
+            V::Rec(r) => converted::out_record(r),
             V::Range(a, b) => Value::List((*a..*b).map(|i| Value::Number(i as f64)).collect()),
             V::Fn(_) => Value::Text("Fn(<closure>)".to_string()),
             V::Element(e) => Value::Text(format!("Element({})", e.facts.tag)),
@@ -277,8 +277,7 @@ impl V {
                 Err(_) => V::str(format!("{o:?}")),
             },
             Value::List(items) => converted::into(items),
-            Value::Map(entries) if entries.len() >= converted::MAP_LONG => converted::map(v, entries),
-            Value::Map(entries) => V::from_map(entries),
+            Value::Map(entries) => converted::map(entries),
         }
     }
 
@@ -387,150 +386,233 @@ impl Checkable for V {
     }
 }
 
-/// Long lists converted between [`Value`] and [`V`], remembered by the list
-/// they came from, so the same list handed in again is the same `V`.
+/// Long lists and maps converted between [`Value`] and [`V`], remembered by
+/// what they came from, so the same one handed in again is the same answer.
 ///
 /// A component's state goes to every binding of every row of its `r-for`, and
 /// converting its list each time made a list of N rows cost N squared
-/// (Tracer's AW-012). Neither side is changed where it is shared: a `Value`'s
-/// list never is, and a `V`'s is copied on write, which `Rc::make_mut` does
-/// whenever a `Weak` is held. So a pointer that still upgrades still holds
-/// what was converted.
+/// (Tracer's AW-012). A screen's state held in one record (Mava's view) is
+/// handed on the same way, and a copy converted afresh for each was also a
+/// value nothing could tell was unchanged without reading it (Mava's MS-049).
+/// Neither side is changed where it is shared: a `Value` never is, and a
+/// `V` is copied on write, which `Rc::make_mut` does whenever a `Weak` is
+/// held. So a pointer that still upgrades still holds what was converted.
 mod converted {
-    use std::cell::{Cell, RefCell};
-    use std::collections::HashMap;
+    use std::cell::RefCell;
+    use std::collections::{BTreeMap, HashMap};
     use std::rc::{Rc, Weak};
+    use std::thread::LocalKey;
 
     use rux_reactive::Value;
 
-    use super::V;
+    use super::{Record, V};
 
     /// Shorter lists convert faster than they are looked up.
     const LONG: usize = 16;
-    /// Past this many, the remembered lists are forgotten and begun again.
-    const CAP: usize = 4096;
+    /// The same for a map, which has its names to copy too.
+    const WIDE: usize = 4;
+    /// Past this many that are still alive, a table is forgotten and begun
+    /// again.
+    const CAP: usize = 1 << 16;
     /// How many entries a table may hold before the dead ones are swept.
     const SWEEP_MIN: usize = 32;
 
-    thread_local! {
-        static INTO: RefCell<HashMap<usize, (Weak<[Value]>, V)>> = RefCell::new(HashMap::new());
-        static OUT: RefCell<HashMap<usize, (Weak<Vec<V>>, Value)>> = RefCell::new(HashMap::new());
-        /// The size at which each table is next swept; see [`remember`].
-        static INTO_SWEEP: Cell<usize> = const { Cell::new(SWEEP_MIN) };
-        static OUT_SWEEP: Cell<usize> = const { Cell::new(SWEEP_MIN) };
+    /// What was converted from each source, and the size at which the table
+    /// is next swept; see [`remember`].
+    struct Table<T: ?Sized, U> {
+        entries: HashMap<usize, (Weak<T>, U)>,
+        sweep_at: usize,
     }
 
-    /// Remember `converted` for the list at `key`, dropping the entries whose list is gone.
+    impl<T: ?Sized, U> Default for Table<T, U> {
+        fn default() -> Self {
+            Table { entries: HashMap::new(), sweep_at: SWEEP_MIN }
+        }
+    }
+
+    type Tables<T, U> = LocalKey<RefCell<Table<T, U>>>;
+
+    thread_local! {
+        static INTO: RefCell<Table<[Value], V>> = RefCell::default();
+        static INTO_MAPS: RefCell<Table<[(String, Value)], V>> = RefCell::default();
+        static OUT: RefCell<Table<Vec<V>, Value>> = RefCell::default();
+        static OUT_RECORDS: RefCell<Table<Record, Value>> = RefCell::default();
+        static OUT_MAPS: RefCell<Table<BTreeMap<String, V>, Value>> = RefCell::default();
+    }
+
+    /// Remember `converted` for what is at `key`, dropping the entries whose
+    /// source is gone.
     ///
-    /// An entry holds the converted copy *strongly* and its source list only weakly, so one whose list has died keeps
+    /// An entry holds the converted copy *strongly* and its source only weakly, so one whose source has died keeps
     /// a full copy of it for nothing. A list that is new every frame (a chart's curves, rows a native module
     /// pushes at frame rate) left one such copy per frame until [`CAP`] entries had gathered: 4,096 copies, a
     /// gigabyte at 100 curves of 200 points, growing 10 MB a second. The dead are swept whenever the table doubles
     /// past `SWEEP_MIN`, so the sweep costs an amount proportional to what it frees, and what stays is the
-    /// copies of lists that are still alive.
-    fn remember<T, U>(
-        table: &mut HashMap<usize, (Weak<T>, U)>,
-        sweep_at: &Cell<usize>,
-        key: usize,
-        entry: (Weak<T>, U),
-    ) where
-        T: ?Sized,
-    {
-        if table.len() >= sweep_at.get() {
-            table.retain(|_, (w, _)| w.strong_count() > 0);
-            sweep_at.set((table.len() * 2).max(SWEEP_MIN));
+    /// copies of sources that are still alive.
+    fn remember<T: ?Sized, U>(table: &mut Table<T, U>, key: usize, entry: (Weak<T>, U)) {
+        if table.entries.len() >= table.sweep_at {
+            table.entries.retain(|_, (w, _)| w.strong_count() > 0);
+            table.sweep_at = (table.entries.len() * 2).max(SWEEP_MIN);
         }
-        if table.len() >= CAP {
-            table.clear();
+        if table.entries.len() >= CAP {
+            table.entries.clear();
         }
-        table.insert(key, entry);
+        table.entries.insert(key, entry);
+    }
+
+    /// What `source` was converted to before, or what `convert` makes of it
+    /// now, remembered.
+    fn through<T: ?Sized, U: Clone>(table: &'static Tables<T, U>, source: &Rc<T>, convert: impl FnOnce() -> U) -> U {
+        let key = Rc::as_ptr(source) as *const u8 as usize;
+        let hit = table.with(|t| {
+            let t = t.borrow();
+            let (w, made) = t.entries.get(&key)?;
+            w.upgrade().is_some_and(|r| Rc::ptr_eq(&r, source)).then(|| made.clone())
+        });
+        if let Some(made) = hit {
+            return made;
+        }
+        // Converted with the table let go: what is inside comes through here.
+        let made = convert();
+        table.with(|t| remember(&mut t.borrow_mut(), key, (Rc::downgrade(source), made.clone())));
+        made
     }
 
     /// How many lists each table remembers: the metric the tests read.
     #[cfg(test)]
     pub(super) fn remembered() -> (usize, usize) {
-        (INTO.with(|m| m.borrow().len()), OUT.with(|m| m.borrow().len()))
+        (INTO.with(|t| t.borrow().entries.len()), OUT.with(|t| t.borrow().entries.len()))
     }
 
     pub(super) fn into(items: &Rc<[Value]>) -> V {
+        let convert = || V::array(items.iter().map(V::from_value).collect());
         if items.len() < LONG {
-            return V::array(items.iter().map(V::from_value).collect());
+            return convert();
         }
-        let key = Rc::as_ptr(items) as *const Value as usize;
-        let hit = INTO.with(|m| {
-            m.borrow().get(&key).filter(|(w, _)| w.upgrade().is_some_and(|r| Rc::ptr_eq(&r, items))).map(|(_, v)| v.clone())
-        });
-        if let Some(v) = hit {
-            return v;
-        }
-        let v = V::array(items.iter().map(V::from_value).collect());
-        INTO_SWEEP.with(|sweep| INTO.with(|m| remember(&mut m.borrow_mut(), sweep, key, (Rc::downgrade(items), v.clone()))));
-        v
+        through(&INTO, items, convert)
     }
 
-    /// A map this many entries long is remembered once converted, by where
-    /// its entries are, for the next run handed the same map: a record of a
-    /// whole screen's state (Mava's view) is handed to every binding of a
-    /// component that reads it.
-    pub(super) const MAP_LONG: usize = 32;
-    /// Past this many, the remembered maps are forgotten and begun again.
-    /// A map's copy holds its own text, so few are kept.
-    const MAP_CAP: usize = 32;
-
-    thread_local! {
-        /// Each map converted, by the address and length of its entries: a
-        /// copy of the map as it was, and what it became.
-        static MAPS: RefCell<HashMap<(usize, usize), (Value, V)>> = RefCell::new(HashMap::new());
-    }
-
-    /// `whole`, a map of `entries`, converted, or taken from the last
-    /// conversion of a map at the same place with the same contents. A map
-    /// has no identity of its own, so the place is only where to look: the
-    /// copy kept beside the answer is compared with `whole` before the answer
-    /// is used, and the comparison shares every list both hold, so it is
-    /// cheap where nothing changed and right where something did.
-    pub(super) fn map(whole: &Value, entries: &[(String, Value)]) -> V {
-        let key = (entries.as_ptr() as usize, entries.len());
-        let hit = MAPS.with(|m| m.borrow().get(&key).filter(|(was, _)| same(was, whole)).map(|(_, v)| v.clone()));
-        if let Some(v) = hit {
-            return v;
+    pub(super) fn map(entries: &Rc<[(String, Value)]>) -> V {
+        if entries.len() < WIDE {
+            return V::from_map(entries);
         }
-        let v = super::V::from_map(entries);
-        MAPS.with(|m| {
-            let mut m = m.borrow_mut();
-            if m.len() >= MAP_CAP {
-                m.clear();
-            }
-            m.insert(key, (whole.clone(), v.clone()));
-        });
-        v
-    }
-
-    /// `a == b`, with a list both share taken as equal without reading it.
-    fn same(a: &Value, b: &Value) -> bool {
-        match (a, b) {
-            (Value::List(x), Value::List(y)) => Rc::ptr_eq(x, y) || (x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| same(p, q))),
-            (Value::Map(x), Value::Map(y)) => {
-                x.len() == y.len() && x.iter().zip(y.iter()).all(|((k, p), (l, q))| k == l && same(p, q))
-            }
-            _ => a == b,
-        }
+        through(&INTO_MAPS, entries, || V::from_map(entries))
     }
 
     pub(super) fn out(items: &Rc<Vec<V>>) -> Value {
+        let convert = || Value::List(items.iter().map(V::to_value).collect());
         if items.len() < LONG {
-            return Value::List(items.iter().map(V::to_value).collect());
+            return convert();
         }
-        let key = Rc::as_ptr(items) as usize;
-        let hit = OUT.with(|m| {
-            m.borrow().get(&key).filter(|(w, _)| w.upgrade().is_some_and(|r| Rc::ptr_eq(&r, items))).map(|(_, v)| v.clone())
-        });
-        if let Some(v) = hit {
-            return v;
+        through(&OUT, items, convert)
+    }
+
+    pub(super) fn out_record(record: &Rc<Record>) -> Value {
+        let convert = || Value::map(record.entries().map(|(k, v)| (k.to_string(), v.to_value())).collect());
+        if record.vals.len() < WIDE {
+            return convert();
         }
-        let v = Value::List(items.iter().map(V::to_value).collect());
-        OUT_SWEEP.with(|sweep| OUT.with(|m| remember(&mut m.borrow_mut(), sweep, key, (Rc::downgrade(items), v.clone()))));
-        v
+        through(&OUT_RECORDS, record, convert)
+    }
+
+    pub(super) fn out_map(map: &Rc<BTreeMap<String, V>>) -> Value {
+        let convert = || Value::map(map.iter().map(|(k, v)| (k.clone(), v.to_value())).collect());
+        if map.len() < WIDE {
+            return convert();
+        }
+        through(&OUT_MAPS, map, convert)
+    }
+}
+
+/// `new`, a value just read from Rust, with every part of it that is exactly
+/// a part of `old`, the last one read, taken from `old`. What did not change
+/// is then the same allocation as before, which everything that compares or
+/// converts it knows without reading it (Mava's MS-049): the value is walked
+/// once, here, and not once by each row that reads it.
+///
+/// Items of a list are matched by place, so an item put in at the front
+/// keeps none of those after it.
+pub(crate) fn adopt(old: &V, new: V) -> V {
+    reuse(old, new).0
+}
+
+/// [`adopt`], and whether the answer is `old`, whole.
+fn reuse(old: &V, new: V) -> (V, bool) {
+    // Each part of `new` against the part of `old` in its place.
+    fn all<'a>(old: impl Fn(usize) -> Option<&'a V>, new: impl IntoIterator<Item = V>) -> (Vec<V>, bool) {
+        let mut unchanged = true;
+        let parts = new
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| match old(i) {
+                Some(was) => {
+                    let (v, same) = reuse(was, v);
+                    unchanged &= same;
+                    v
+                }
+                None => {
+                    unchanged = false;
+                    v
+                }
+            })
+            .collect();
+        (parts, unchanged)
+    }
+    match (old, new) {
+        (V::None, V::None) => (V::None, true),
+        (V::Bool(a), V::Bool(b)) => (V::Bool(b), *a == b),
+        (V::Int(a), V::Int(b)) => (V::Int(b), *a == b),
+        (V::Float(a), V::Float(b)) => (V::Float(b), a.to_bits() == b.to_bits()),
+        (V::Range(a, b), V::Range(c, d)) => (V::Range(c, d), (*a, *b) == (c, d)),
+        (V::Str(a), V::Str(b)) if *a == b => (V::Str(Rc::clone(a)), true),
+        (V::Native(a), V::Native(b)) if a.same(&b) => (V::Native(Rc::clone(a)), true),
+        (V::Array(a), V::Array(b)) => {
+            if Rc::ptr_eq(a, &b) {
+                return (V::Array(b), true);
+            }
+            let (items, unchanged) = all(|i| a.get(i), Rc::unwrap_or_clone(b));
+            if unchanged && items.len() == a.len() {
+                return (old.clone(), true);
+            }
+            (V::array(items), false)
+        }
+        // A record of one shape has its fields in the same places.
+        (V::Rec(a), V::Rec(b)) if Rc::ptr_eq(&a.shape, &b.shape) => {
+            if Rc::ptr_eq(a, &b) {
+                return (V::Rec(b), true);
+            }
+            let Record { shape, vals } = Rc::unwrap_or_clone(b);
+            let (vals, unchanged) = all(|i| a.vals.get(i), vals.into_vec());
+            if unchanged {
+                return (old.clone(), true);
+            }
+            (V::Rec(Rc::new(Record { shape, vals: vals.into_boxed_slice() })), false)
+        }
+        (V::Map(a), V::Map(b)) => {
+            if Rc::ptr_eq(a, &b) {
+                return (V::Map(b), true);
+            }
+            let mut unchanged = a.len() == b.len();
+            let entries: BTreeMap<String, V> = Rc::unwrap_or_clone(b)
+                .into_iter()
+                .map(|(k, v)| match a.get(&k) {
+                    Some(was) => {
+                        let (v, same) = reuse(was, v);
+                        unchanged &= same;
+                        (k, v)
+                    }
+                    None => {
+                        unchanged = false;
+                        (k, v)
+                    }
+                })
+                .collect();
+            if unchanged {
+                return (old.clone(), true);
+            }
+            (V::Map(Rc::new(entries)), false)
+        }
+        (_, new) => (new, false),
     }
 }
 
@@ -542,11 +624,10 @@ mod tests {
     /// it stands is converted again.
     #[test]
     fn a_long_map_is_converted_once_and_again_when_it_changes() {
-        let mut map = Value::Map((0..40).map(|i| (format!("f{i}"), Value::Number(i as f64))).collect());
+        let mut map = Value::map((0..40).map(|i| (format!("f{i}"), Value::Number(i as f64))).collect());
         let (V::Rec(a), V::Rec(b)) = (V::from_value(&map), V::from_value(&map)) else { panic!() };
         assert!(Rc::ptr_eq(&a, &b), "converted once");
-        let Value::Map(entries) = &mut map else { unreachable!() };
-        entries[3].1 = Value::Number(99.0);
+        assert!(map.edit_map(|entries| entries[3].1 = Value::Number(99.0)));
         let changed = V::from_value(&map);
         assert_eq!(changed.field_of("f3"), Some(&V::Float(99.0)), "the change is seen");
     }
@@ -590,5 +671,71 @@ mod tests {
         // The lists still alive are still found again, converted once.
         let (V::Array(x), V::Array(y)) = (V::from_value(&live[0]), V::from_value(&live[0])) else { panic!() };
         assert!(Rc::ptr_eq(&x, &y), "a live list is still converted once");
+    }
+
+    fn record(of: &[(&str, V)]) -> V {
+        let shape = Shape::open(of.iter().map(|(k, _)| *k));
+        V::Rec(Rc::new(Record { shape, vals: of.iter().map(|(_, v)| v.clone()).collect() }))
+    }
+
+    fn rows(labels: &[&str]) -> V {
+        V::array(labels.iter().map(|l| record(&[("label", V::str(*l)), ("depth", V::Int(1))])).collect())
+    }
+
+    fn view(labels: &[&str], theme: &str) -> V {
+        record(&[("rows", rows(labels)), ("theme", record(&[("name", V::str(theme))])), ("open", V::Bool(true)), ("n", V::Float(1.0))])
+    }
+
+    fn field<'a>(v: &'a V, name: &str) -> &'a V {
+        v.field_of(name).unwrap()
+    }
+
+    fn shared(a: &V, b: &V) -> bool {
+        match (a, b) {
+            (V::Rec(a), V::Rec(b)) => Rc::ptr_eq(a, b),
+            (V::Array(a), V::Array(b)) => Rc::ptr_eq(a, b),
+            _ => panic!("no container"),
+        }
+    }
+
+    #[test]
+    fn a_value_read_again_unchanged_is_the_one_held() {
+        let old = view(&["a", "b"], "light");
+        assert!(shared(&old, &adopt(&old, view(&["a", "b"], "light"))));
+    }
+
+    #[test]
+    fn a_value_read_again_keeps_every_part_that_did_not_change() {
+        let old = view(&["a", "b"], "light");
+        let new = adopt(&old, view(&["a", "c"], "light"));
+        assert!(new == view(&["a", "c"], "light"), "it is the new value");
+        assert!(!shared(&old, &new));
+        assert!(shared(field(&old, "theme"), field(&new, "theme")));
+        let (V::Array(was), V::Array(now)) = (field(&old, "rows"), field(&new, "rows")) else { panic!() };
+        assert!(shared(&was[0], &now[0]));
+        assert!(!shared(&was[1], &now[1]));
+    }
+
+    #[test]
+    fn a_list_that_lost_or_gained_an_item_is_not_the_one_held() {
+        let old = rows(&["a", "b"]);
+        for labels in [&["a"][..], &["a", "b", "c"][..]] {
+            let new = adopt(&old, rows(labels));
+            assert!(new == rows(labels));
+            assert!(!shared(&old, &new));
+        }
+    }
+
+    #[test]
+    fn a_record_handed_out_twice_is_one_map() {
+        let v = view(&["a"], "light");
+        let (Value::Map(a), Value::Map(b)) = (v.to_value(), v.to_value()) else { panic!() };
+        assert!(Rc::ptr_eq(&a, &b));
+        // Written to, it is converted again.
+        let mut w = v.clone();
+        let V::Rec(r) = &mut w else { panic!() };
+        Rc::make_mut(r).vals[2] = V::Bool(false);
+        assert!(w.to_value() != Value::Map(a));
+        assert!(v.to_value() == Value::Map(b));
     }
 }

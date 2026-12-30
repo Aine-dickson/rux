@@ -699,7 +699,7 @@ fn prop_value(name: &str, v: &Any) -> Result<rux_reactive::Value, Error> {
         Any::Str(s) => Value::Text(s.clone()),
         Any::Array(items) => Value::list(items.iter().map(|i| prop_value(name, i)).collect::<Result<_, _>>()?),
         Any::Map(m) => {
-            Value::Map(m.iter().map(|(k, v)| Ok((k.clone(), prop_value(name, v)?))).collect::<Result<_, Error>>()?)
+            Value::map(m.iter().map(|(k, v)| Ok((k.clone(), prop_value(name, v)?))).collect::<Result<_, Error>>()?)
         }
         Any::Resource(_) => {
             return Err(option_error(format!("the prop `{name}` holds a resource, and a window's props are plain values")));

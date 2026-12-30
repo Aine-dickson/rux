@@ -499,5 +499,5 @@ pub(crate) fn videos() -> Vec<(String, std::sync::Arc<crate::video::Player>)> {
 }
 
 fn record(fields: &[(&str, Value)]) -> Value {
-    Value::Map(fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+    Value::map(fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
 }

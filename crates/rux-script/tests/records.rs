@@ -38,7 +38,7 @@ fn fields_show_in_the_order_the_type_declares() {
     assert_eq!(shown(&mut e, "values(labelled())"), "2, 1, a");
     // Leaving script for the runtime keeps the order, and so does coming back.
     let v = e.eval_value("pt()", &[]).expect("a value");
-    assert_eq!(v, Value::Map(vec![("y".into(), Value::Number(2.0)), ("x".into(), Value::Number(1.0))]));
+    assert_eq!(v, Value::map(vec![("y".into(), Value::Number(2.0)), ("x".into(), Value::Number(1.0))]));
     let locals = [("p".to_string(), v)];
     assert_eq!(e.eval_display("`${p}`", &locals), "y: 2, x: 1");
 }

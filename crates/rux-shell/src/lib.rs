@@ -5062,9 +5062,7 @@ impl App {
         let Some(press) = self.gesture.clone() else { return };
         let Some((_, body)) = press.handlers.iter().find(|(g, _)| *g == kind) else { return };
         let mut event = self.pointer_event(fx, fy, press.origin, press.size, 0);
-        if let rux_reactive::Value::Map(fields) = &mut event {
-            fields.extend(extra);
-        }
+        event.edit_map(|fields| fields.extend(extra));
         if self.document.apply_handler_with_event(body, press.instance.as_deref(), &event) {
             self.request_redraw();
         }
@@ -5121,7 +5119,7 @@ impl App {
         seen.retain(|k, _| live.contains(k));
         self.scroll_seen = seen;
         for (body, instance, at, max, size) in due {
-            let event = rux_reactive::Value::Map(vec![
+            let event = rux_reactive::Value::map(vec![
                 ("scrollLeft".to_string(), rux_reactive::Value::Number(f64::from(at.x))),
                 ("scrollTop".to_string(), rux_reactive::Value::Number(f64::from(at.y))),
                 ("maxLeft".to_string(), rux_reactive::Value::Number(f64::from(max.x))),
@@ -5240,11 +5238,11 @@ impl App {
         };
         let (origin, size, instance) = ((region.frame.0, region.frame.1), (region.frame.2, region.frame.3), region.instance.clone());
         let mut event = self.pointer_event(fx, fy, origin, size, 0);
-        if let rux_reactive::Value::Map(fields) = &mut event {
+        event.edit_map(|fields| {
             if let Some(b) = fields.iter_mut().find(|(k, _)| k == "button") {
                 b.1 = rux_reactive::Value::Number(-1.0);
             }
-        }
+        });
         if self.document.apply_handler_with_event(&body, instance.as_deref(), &event) {
             self.request_redraw();
         }
@@ -5264,10 +5262,10 @@ impl App {
         };
         let (origin, size, instance) = ((region.frame.0, region.frame.1), (region.frame.2, region.frame.3), region.instance.clone());
         let mut event = self.pointer_event(fx, fy, origin, size, 0);
-        if let rux_reactive::Value::Map(fields) = &mut event {
+        event.edit_map(|fields| {
             fields.push(("deltaX".to_string(), rux_reactive::Value::Number(dx as f64)));
             fields.push(("deltaY".to_string(), rux_reactive::Value::Number(dy as f64)));
-        }
+        });
         let took = self.document.dispatch_key(&body, instance.as_deref(), &event);
         self.request_redraw();
         self.adopt_element_requests();
@@ -5413,7 +5411,7 @@ impl App {
         let dpi = self.scale();
         let (fx, fy) = ((self.pointer.0 / dpi) as f32, (self.pointer.1 / dpi) as f32);
         let mut event = self.pointer_event(fx, fy, origin, size, 0);
-        if let Value::Map(fields) = &mut event {
+        event.edit_map(|fields| {
             let n = |k: &str, v: f32| (k.to_string(), Value::Number(v as f64));
             let name = match kind {
                 rux_layout::Gesture::GestureStart => "start",
@@ -5429,7 +5427,7 @@ impl App {
                 n("deltaY", 0.0),
                 ("phase".to_string(), Value::Text(name.to_string())),
             ]);
-        }
+        });
         if self.document.apply_handler_with_event(&body, instance.as_deref(), &event) {
             self.request_redraw();
         }
@@ -5444,7 +5442,7 @@ impl App {
         let Some((_, body)) = p.handlers.iter().find(|(g, _)| *g == kind).cloned() else { return };
         let (origin, size, instance) = (p.origin, p.size, p.instance.clone());
         let mut event = self.pointer_event(u.center.0, u.center.1, origin, size, 0);
-        if let Value::Map(fields) = &mut event {
+        event.edit_map(|fields| {
             let n = |k: &str, v: f32| (k.to_string(), Value::Number(v as f64));
             fields.extend([
                 n("scale", u.scale),
@@ -5455,7 +5453,7 @@ impl App {
                 n("deltaY", u.delta.1),
                 ("phase".to_string(), Value::Text(phase.to_string())),
             ]);
-        }
+        });
         if self.document.apply_handler_with_event(&body, instance.as_deref(), &event) {
             self.request_redraw();
         }
@@ -5492,14 +5490,14 @@ impl App {
             .points
             .iter()
             .map(|(id, (x, y))| {
-                Value::Map(vec![
+                Value::map(vec![
                     ("id".to_string(), Value::Number(*id as f64)),
                     ("x".to_string(), Value::Number((x - origin.0) as f64)),
                     ("y".to_string(), Value::Number((y - origin.1) as f64)),
                 ])
             })
             .collect();
-        Value::Map(vec![
+        Value::map(vec![
             ("x".to_string(), Value::Number((fx - origin.0) as f64)),
             ("y".to_string(), Value::Number((fy - origin.1) as f64)),
             // The same point in the window's own frame. Needed whenever the
@@ -5621,14 +5619,14 @@ impl App {
         use rux_reactive::Value;
         self.catch_up();
         let Some(report) = self.document.check_form(path) else { return };
-        let values = Value::Map(report.values);
+        let values = Value::map(report.values);
         if report.failures.is_empty() {
             // What was typed can now be offered for saving: this is the moment
             // a password manager asks "save password?".
             #[cfg(target_os = "android")]
             android_autofill_commit();
             if let Some(body) = report.form.on_submit {
-                let event = Value::Map(vec![("values".to_string(), values)]);
+                let event = Value::map(vec![("values".to_string(), values)]);
                 self.field_events.push_back((body, report.instance, event));
             }
             return;
@@ -5644,8 +5642,8 @@ impl App {
             .map(|f| (f.name.clone(), Value::Text(f.message.clone())))
             .collect();
         if let Some(body) = report.form.on_invalid {
-            let event = Value::Map(vec![
-                ("errors".to_string(), Value::Map(errors)),
+            let event = Value::map(vec![
+                ("errors".to_string(), Value::map(errors)),
                 ("values".to_string(), values),
             ]);
             self.field_events.push_back((body, report.instance, event));
@@ -6473,7 +6471,7 @@ impl App {
             _ => "Unidentified".to_string(),
         };
         let primary = if cfg!(target_os = "macos") { self.meta_held } else { self.ctrl_held };
-        Value::Map(vec![
+        Value::map(vec![
             ("key".to_string(), Value::Text(name)),
             ("ctrl".to_string(), Value::Bool(self.ctrl_held)),
             ("shift".to_string(), Value::Bool(self.shift_held)),
@@ -7086,9 +7084,11 @@ impl App {
         let before = self.field_events.len();
         self.queue_field_event(body, value);
         if self.field_events.len() > before {
-            if let Some((_, _, rux_reactive::Value::Map(fields))) = self.field_events.back_mut() {
-                fields.push(("kind".to_string(), rux_reactive::Value::Text(kind.to_string())));
-                fields.push(("data".to_string(), rux_reactive::Value::Text(data.to_string())));
+            if let Some((_, _, event)) = self.field_events.back_mut() {
+                event.edit_map(|fields| {
+                    fields.push(("kind".to_string(), rux_reactive::Value::Text(kind.to_string())));
+                    fields.push(("data".to_string(), rux_reactive::Value::Text(data.to_string())));
+                });
             }
         }
     }
@@ -7100,7 +7100,7 @@ impl App {
         value: rux_reactive::Value,
     ) {
         let Some(body) = body else { return };
-        let event = rux_reactive::Value::Map(vec![("value".to_string(), value)]);
+        let event = rux_reactive::Value::map(vec![("value".to_string(), value)]);
         self.field_events.push_back((body.to_string(), instance, event));
     }
 
@@ -7851,7 +7851,7 @@ impl App {
                 let chars = |b: usize| value.get(..b.min(value.len())).map_or(0, |s| s.chars().count());
                 let (a, c) = (chars(self.anchor), chars(self.caret));
                 let number = |n: usize| rux_reactive::Value::Number(n as f64);
-                let event = rux_reactive::Value::Map(vec![
+                let event = rux_reactive::Value::map(vec![
                     ("value".to_string(), rux_reactive::Value::Text(value.clone())),
                     ("start".to_string(), number(a.min(c))),
                     ("end".to_string(), number(a.max(c))),
@@ -9837,7 +9837,7 @@ impl ApplicationHandler<RuxEvent> for App {
                         self.document.apply_edit_in(&model, row.as_deref(), instance.as_deref(), &value);
                         let text = rux_reactive::Value::Text(value);
                         if let Some(body) = field.on_input.as_deref() {
-                            let event = rux_reactive::Value::Map(vec![
+                            let event = rux_reactive::Value::map(vec![
                                 ("value".to_string(), text.clone()),
                                 ("kind".to_string(), rux_reactive::Value::Text("autofill".to_string())),
                             ]);

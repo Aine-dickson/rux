@@ -49,12 +49,12 @@ pub(crate) fn sync(root: &LayoutNode) -> Vec<(String, Option<String>, Value)> {
             ImageState::Loading => continue,
             ImageState::Ready(w, h) => (
                 &events.on[0],
-                Value::Map(vec![
+                Value::map(vec![
                     ("width".to_string(), Value::Number(f64::from(w))),
                     ("height".to_string(), Value::Number(f64::from(h))),
                 ]),
             ),
-            ImageState::Failed(why) => (&events.on[1], Value::Map(vec![("message".to_string(), Value::Text(why))])),
+            ImageState::Failed(why) => (&events.on[1], Value::map(vec![("message".to_string(), Value::Text(why))])),
         };
         fired.insert(events.key.clone(), src.to_string());
         if let Some(body) = handler {

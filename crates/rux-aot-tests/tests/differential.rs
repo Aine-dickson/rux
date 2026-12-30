@@ -212,7 +212,7 @@ fn records_from_the_runtime_run_the_untyped_body() {
         if swapped {
             fields.reverse();
         }
-        Value::Map(fields)
+        Value::map(fields)
     };
     for swapped in [false, true] {
         let list = Value::List((0..50).map(|i| row(i as f64, (i % 97) as f64 + 0.5, (i % 7 + 1) as f64, swapped)).collect());

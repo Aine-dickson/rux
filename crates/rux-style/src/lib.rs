@@ -9806,7 +9806,7 @@ fn build_node_inner(
         match value {
             // Object form: `#{ background: c }` → each entry a declaration.
             Some(Value::Map(entries)) => {
-                for (k, v) in entries {
+                for (k, v) in entries.iter() {
                     inline.push((k.to_ascii_lowercase(), v.to_display()));
                 }
             }
@@ -10038,7 +10038,7 @@ fn build_node_inner(
             _ => Vec::new(),
         };
         let props = match el.attr(":props").and_then(|e| read(e)) {
-            Some(Value::Map(entries)) => entries,
+            Some(Value::Map(entries)) => entries.to_vec(),
             _ => Vec::new(),
         };
         reg.structural.extend(deps);
@@ -12617,7 +12617,7 @@ fn build_children_from(
                     let built = BuiltMark::take(reg, instances);
                     let raised = rux_script::warning_count();
                     rux_script::push_boundary();
-                    let stand_in = Value::Map(vec![
+                    let stand_in = Value::map(vec![
                         ("message".to_string(), Value::Text(String::new())),
                         ("kind".to_string(), Value::Text("error".to_string())),
                     ]);

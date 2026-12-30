@@ -36,7 +36,7 @@ fn problems(doc: &Document) -> String {
 }
 
 fn a_file(name: &str) -> Value {
-    Value::Map(vec![
+    Value::map(vec![
         ("name".to_string(), Value::Text(name.to_string())),
         ("size".to_string(), Value::Number(12.0)),
         ("type".to_string(), Value::Text("image/png".to_string())),

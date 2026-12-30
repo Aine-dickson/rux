@@ -362,7 +362,7 @@ mod tests {
     fn a_prop_value_is_checked_as_a_value() {
         let none = |_: &str| None;
         let parse = |t: &str| parse_type(t).unwrap();
-        let task = Value::Map(vec![("id".into(), Value::Number(1.0)), ("note".into(), Value::Null)]);
+        let task = Value::map(vec![("id".into(), Value::Number(1.0)), ("note".into(), Value::Null)]);
         assert!(fits(&task, &parse("{ id: int, note?: string }"), &none));
         assert!(fits(&task, &parse("{ id: int, note: string? }"), &none));
         assert!(!fits(&task, &parse("{ id: int, note: string }"), &none));

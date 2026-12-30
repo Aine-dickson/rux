@@ -321,7 +321,7 @@ impl App {
             .and_then(|s| s.before.as_deref())
             .and_then(|lit| self.document.eval_literal(lit))
             .unwrap_or(Value::Null);
-        if let Value::Map(fields) = &mut ev {
+        ev.edit_map(|fields| {
             fields.extend([
                 ("data".to_string(), f.session.value.clone()),
                 ("group".to_string(), f.session.group.clone().map_or(Value::Null, Value::Text)),
@@ -331,7 +331,7 @@ impl App {
                 ("grabX".to_string(), Value::Number(f.session.grab.0 as f64)),
                 ("grabY".to_string(), Value::Number(f.session.grab.1 as f64)),
             ]);
-        }
+        });
         if self.document.apply_handler_with_event(body, spot.instance.as_deref(), &ev) {
             self.request_redraw();
         }

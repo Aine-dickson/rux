@@ -5882,16 +5882,18 @@ impl Document {
             // The group a drag carries is named the way the page's tree has
             // it, with the tag; the document knows it as it wrote it.
             let mut owned = event.cloned();
-            if let Some(rux_reactive::Value::Map(fields)) = owned.as_mut() {
-                for (name, value) in fields.iter_mut() {
-                    if name.as_str() == "group" {
-                        if let rux_reactive::Value::Text(group) = value {
-                            if let Some(rest) = group.strip_prefix(&remote_view::tag(&key)) {
-                                *group = rest.to_string();
+            if let Some(event) = owned.as_mut() {
+                event.edit_map(|fields| {
+                    for (name, value) in fields.iter_mut() {
+                        if name.as_str() == "group" {
+                            if let rux_reactive::Value::Text(group) = value {
+                                if let Some(rest) = group.strip_prefix(&remote_view::tag(&key)) {
+                                    *group = rest.to_string();
+                                }
                             }
                         }
                     }
-                }
+                });
             }
             return self.in_remote(&key, |child| child.apply_handler_event_in(&inner, inner_instance, owned.as_ref()));
         }
@@ -6540,10 +6542,10 @@ impl Document {
         let params = rux_style::route_params(&self.sfc.template, path);
         let (at, len) = (self.history.at, self.history.entries.len());
         let mut moved = self.engine.set_route(path);
-        moved |= self.engine.set_provided(rux_script::PARAMS_SIGNAL, Value::Map(params));
+        moved |= self.engine.set_provided(rux_script::PARAMS_SIGNAL, Value::map(params));
         moved |= self
             .engine
-            .set_provided(rux_script::QUERY_SIGNAL, Value::Map(rux_script::parse_query(query)));
+            .set_provided(rux_script::QUERY_SIGNAL, Value::map(rux_script::parse_query(query)));
         moved |= self.engine.set_provided(rux_script::CAN_BACK_SIGNAL, Value::Bool(at > 0));
         moved |=
             self.engine.set_provided(rux_script::CAN_FORWARD_SIGNAL, Value::Bool(at + 1 < len));
@@ -9339,7 +9341,7 @@ fn script_literal(v: &Value) -> Option<String> {
         }
         Value::Map(entries) => {
             let mut parts = Vec::new();
-            for (k, v) in entries {
+            for (k, v) in entries.iter() {
                 if !is_identifier(k) {
                     return None;
                 }
@@ -9926,8 +9928,8 @@ fn build_engine_linked(
     // The companions need to exist before the first build too, or a document
     // reading `params.id` or `can_go_back` on its opening screen would fail to
     // resolve the name rather than see the empty answer that is the truth.
-    engine.set_provided(rux_script::PARAMS_SIGNAL, Value::Map(Vec::new()));
-    engine.set_provided(rux_script::QUERY_SIGNAL, Value::Map(Vec::new()));
+    engine.set_provided(rux_script::PARAMS_SIGNAL, Value::map(Vec::new()));
+    engine.set_provided(rux_script::QUERY_SIGNAL, Value::map(Vec::new()));
     engine.set_provided(rux_script::CAN_BACK_SIGNAL, Value::Bool(false));
     engine.set_provided(rux_script::CAN_FORWARD_SIGNAL, Value::Bool(false));
     // What native code has set already, so the first frame shows it.
@@ -12305,7 +12307,7 @@ prop who: { name: string };
             &given(&[
                 ("title", Value::Text("say \"hi\" \\ {x}".into())),
                 ("tags", Value::list(vec![Value::Text("a".into()), Value::Text("b".into())])),
-                ("who", Value::Map(vec![("name".into(), Value::Text("bo".into()))])),
+                ("who", Value::map(vec![("name".into(), Value::Text("bo".into()))])),
             ]),
         )
         .expect("window");
@@ -15011,18 +15013,18 @@ async fn go() {
              </script>",
         )
         .expect("load");
-        let event = Value::Map(vec![
+        let event = Value::map(vec![
             ("x".to_string(), Value::Number(12.0)),
             ("y".to_string(), Value::Number(4.0)),
             (
                 "touches".to_string(),
                 Value::list(vec![
-                    Value::Map(vec![
+                    Value::map(vec![
                         ("id".to_string(), Value::Number(0.0)),
                         ("x".to_string(), Value::Number(12.0)),
                         ("y".to_string(), Value::Number(4.0)),
                     ]),
-                    Value::Map(vec![
+                    Value::map(vec![
                         ("id".to_string(), Value::Number(1.0)),
                         ("x".to_string(), Value::Number(30.0)),
                         ("y".to_string(), Value::Number(9.0)),
@@ -15045,12 +15047,12 @@ async fn go() {
              </script>",
         )
         .expect("load");
-        let event = Value::Map(vec![
+        let event = Value::map(vec![
             ("x".to_string(), Value::Number(0.0)),
             ("y".to_string(), Value::Number(0.0)),
             (
                 "touches".to_string(),
-                Value::list(vec![Value::Map(vec![
+                Value::list(vec![Value::map(vec![
                     ("id".to_string(), Value::Number(7.0)),
                     ("x".to_string(), Value::Number(1.0)),
                     ("y".to_string(), Value::Number(2.0)),
