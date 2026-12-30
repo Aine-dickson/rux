@@ -765,3 +765,21 @@ Two checks of lone rebuilds against whole builds stop the app:
 
 - **Cause:** not established. Both may be the check comparing against updates a patch or a held update has not yet made.
 - **Status:** open. With the older check silenced and each lone rebuild compared with and without reuse instead, 47 updates on these screens and the large page matched (1,067 rows and 528 instances kept).
+
+## MS-072 A field written in an r-for is not painted while keys keep coming
+
+- **Found:** 2026-12-30, typing in the Name field of the properties pane, where each letter renames the element.
+- **Mava record:** L-082.
+
+A field inside an `r-for` is not held, so each key updates the tree at once. Windows delivers no paint while keys are queued, and `paint_if_due` only timed held updates, so once an update and its handler cost more than the gap between keys nothing was painted until the queue drained: 0.64 to 0.76 s in release.
+
+- **Status:** fixed on `perf/typing-paint`. Every key that types starts the timer. Where the update is not held, only the drawing counts towards the spacing of the next paint, since the catch-up is the last key's own update. The shortest interval is 50 ms, from 100 ms. No unit test: the shell has no windowless `App` to drive.
+
+## MS-073 A rename redoes most of the properties pane
+
+- **Found:** 2026-12-30, `RUX_PROFILE=scopes` on the same field, a page with a few elements.
+- **Mava record:** L-083.
+
+One key that renames an element costs about 36 ms of patching, 27 ms of it expanding, with 322 script runs in the properties pane's component. The Studio publishes one signal holding the whole view, so every list that reads any part of it is stale, and rows that read the signal directly are built again although the part they read did not change.
+
+- **Status:** open. Tracking reads by member path rather than by signal would keep those rows.

@@ -2376,7 +2376,7 @@ struct App {
     /// Whether the typing key before this one was held, so its `@input` is
     /// too. See [`App::catch_up`].
     typing_held: bool,
-    /// When the first key typed since the last frame was typed. Only a frame
+    /// When the first key that types since the last frame was typed. Only a frame
     /// clears it: see [`App::paint_if_due`].
     held_since: Option<Instant>,
     /// What the last catch-up and the frame after it took.
@@ -7251,8 +7251,12 @@ impl App {
             }
         }
         self.dispatch_key(key, repeat);
+        // Timed for every key that types, held or not. A field whose update is
+        // not held (one written in an `r-for`) is as starved of paints while
+        // keys keep coming, and what its `@input` moves in Rust is held only
+        // after this, by `after_event` (Mava's MS-072).
+        self.held_since.get_or_insert_with(Instant::now);
         if self.document.has_held_update() {
-            self.held_since.get_or_insert_with(Instant::now);
             self.request_redraw();
         }
     }
@@ -7292,13 +7296,22 @@ impl App {
     /// that no paint would be let through. Spaced by what an update costs, so
     /// that the keys get most of the time however slow the updates are.
     fn paint_if_due(&mut self) {
-        const SHOWN_EVERY: Duration = Duration::from_millis(100);
+        const SHOWN_EVERY: Duration = Duration::from_millis(50);
         let Some(since) = self.held_since else { return };
         if since.elapsed() < SHOWN_EVERY.max(self.update_cost * 3) {
             return;
         }
-        let started = Instant::now();
+        let held = self.typing_held;
+        let mut started = Instant::now();
         self.catch_up();
+        // Where the update is not held, what was just caught up is the last
+        // key's, which the next key would have flushed before anything else:
+        // the drawing is all this paint adds, so it alone spaces the next.
+        // Counted with the update, a slow one stretched the gap to three of
+        // itself (Mava's MS-072).
+        if !held {
+            started = Instant::now();
+        }
         self.render();
         self.let_go_of_gone_field();
         self.update_cost = started.elapsed();
