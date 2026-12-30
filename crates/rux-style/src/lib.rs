@@ -1160,6 +1160,64 @@ pub struct Instance {
     /// failure of its code (a handler, an effect, a timer, an `async fn`)
     /// fails that boundary. Re-derived by each build, as the caller is.
     pub boundary: Option<String>,
+    /// The `r-keep` elements this instance is inside, by [`keep_id`]. While
+    /// one of them is closed the instance stays, out of the tree, with its
+    /// state. Only ever added to: where an instance is does not change.
+    pub held_by: Vec<String>,
+}
+
+/// What an `r-keep` element is known by: where it is written, and the row it
+/// is in.
+fn keep_id(tpl_path: &[usize], row: Option<&str>) -> String {
+    instance_key(tpl_path, row)
+}
+
+/// An `r-keep` element is closed: the instances inside it are reached by this
+/// build as much as if it had shown them, so none is unmounted, and what
+/// encloses them records that it holds them.
+fn keep_closed(el: &Element, tpl_path: &[usize], row: Option<&str>, instances: &mut Instances) {
+    if el.attr("r-keep").is_none() {
+        return;
+    }
+    let id = keep_id(tpl_path, row);
+    let mut held: Vec<(String, Locals)> = instances
+        .iter()
+        .filter(|(_, i)| i.held_by.contains(&id))
+        .map(|(k, i)| (k.clone(), i.state.clone()))
+        .collect();
+    held.sort_by(|a, b| a.0.cmp(&b.0));
+    replay_instances(instances, &held);
+}
+
+/// Build an element that may be `r-keep`: the instances expanded in it record
+/// that they are inside it.
+fn keeping<T>(el: &Element, tpl_path: &[usize], row: Option<&str>, build: impl FnOnce() -> T) -> T {
+    if el.attr("r-keep").is_none() {
+        return build();
+    }
+    KEEPING.with(|k| k.borrow_mut().push(keep_id(tpl_path, row)));
+    let built = build();
+    KEEPING.with(|k| k.borrow_mut().pop());
+    built
+}
+
+thread_local! {
+    /// The `r-keep` elements being built, outermost first.
+    static KEEPING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Whether `key` is inside the instance `root`, going by who wrote whom.
+fn called_from(instances: &Instances, key: &str, root: &HashSet<String>) -> bool {
+    let mut at = instances.get(key).and_then(|i| i.caller.clone());
+    // A caller chain is as deep as the components are nested.
+    for _ in 0..64 {
+        let Some(caller) = at else { return false };
+        if root.contains(&caller) {
+            return true;
+        }
+        at = instances.get(&caller).and_then(|i| i.caller.clone());
+    }
+    false
 }
 
 /// Every live component instance, by identity. Owned by the runtime so it
@@ -11368,6 +11426,9 @@ fn expand_component(
     // whether it ran, and "did this instance exist a moment ago" is exactly what
     // a mount is.
     let fresh = !instances.contains_key(&key);
+    // Inside what its caller is inside, and whatever is open around this tag.
+    let mut held_by = caller.and_then(|c| instances.get(c)).map(|i| i.held_by.clone()).unwrap_or_default();
+    KEEPING.with(|k| held_by.extend(k.borrow().iter().cloned()));
     let entry = instances.entry(key.clone()).or_insert_with(|| Instance {
         tag: comp_tag.to_string(),
         // In the component's own scope, which its state carries from here on.
@@ -11375,6 +11436,11 @@ fn expand_component(
         ..Instance::default()
     });
     entry.touched = true;
+    for id in held_by {
+        if !entry.held_by.contains(&id) {
+            entry.held_by.push(id);
+        }
+    }
     // Re-derived each build, as the caller is: the boundary around the place
     // it is expanded now, or none.
     entry.boundary = OPEN_BOUNDARIES.with(|b| b.borrow().last().cloned());
@@ -12582,6 +12648,16 @@ fn build_children_from(
 
     for (ti, el) in elements.iter().enumerate() {
         let ctp = child_tpl(ti);
+        let chained = ["r-if", "r-elif", "r-else"].iter().any(|n| el.attr(n).is_some());
+        if el.attr("r-keep").is_some() && (!chained || el.attr("r-for").is_some()) {
+            located(el.attr_line("r-keep"), || {
+                warn(format!(
+                    "`r-keep` on <{}> does nothing: it keeps what an `r-if`, `r-elif` or `r-else` \
+                     closes",
+                    el.tag
+                ))
+            });
+        }
         if el.attr("r-key").is_some() && el.attr("r-for").is_none() {
             // A key with nothing to identify. Silently ignoring it would let
             // someone believe their list was keyed when it was not.
@@ -13168,10 +13244,14 @@ fn build_children_from(
             let anim = swap_decl(el);
             if let Some(side) = swaps.resolve(&key, chain_satisfied, anim.is_some()) {
                 let cp = child_path(&out);
-                let mut node = build_node(el, rules, comps, ancestors, &prev, inherited, engine, locals, &cp, &ctp, reg, state, instances, swaps, instance, slot, outlet, row, side);
+                let mut node = keeping(el, &ctp, row, || {
+                    build_node(el, rules, comps, ancestors, &prev, inherited, engine, locals, &cp, &ctp, reg, state, instances, swaps, instance, slot, outlet, row, side)
+                });
                 arm_swap(swaps, &key, &mut node, anim, engine, locals, &mut structural_deps);
                 out.push(node);
                 prev.push(ElemDesc::of(el));
+            } else {
+                keep_closed(el, &ctp, row, instances);
             }
             continue;
         }
@@ -13190,10 +13270,14 @@ fn build_children_from(
             let anim = swap_decl(el);
             if let Some(side) = swaps.resolve(&key, taken, anim.is_some()) {
                 let cp = child_path(&out);
-                let mut node = build_node(el, rules, comps, ancestors, &prev, inherited, engine, locals, &cp, &ctp, reg, state, instances, swaps, instance, slot, outlet, row, side);
+                let mut node = keeping(el, &ctp, row, || {
+                    build_node(el, rules, comps, ancestors, &prev, inherited, engine, locals, &cp, &ctp, reg, state, instances, swaps, instance, slot, outlet, row, side)
+                });
                 arm_swap(swaps, &key, &mut node, anim, engine, locals, &mut structural_deps);
                 out.push(node);
                 prev.push(ElemDesc::of(el));
+            } else {
+                keep_closed(el, &ctp, row, instances);
             }
             continue;
         }
@@ -13203,10 +13287,14 @@ fn build_children_from(
             let anim = swap_decl(el);
             if let Some(side) = swaps.resolve(&key, taken, anim.is_some()) {
                 let cp = child_path(&out);
-                let mut node = build_node(el, rules, comps, ancestors, &prev, inherited, engine, locals, &cp, &ctp, reg, state, instances, swaps, instance, slot, outlet, row, side);
+                let mut node = keeping(el, &ctp, row, || {
+                    build_node(el, rules, comps, ancestors, &prev, inherited, engine, locals, &cp, &ctp, reg, state, instances, swaps, instance, slot, outlet, row, side)
+                });
                 arm_swap(swaps, &key, &mut node, anim, engine, locals, &mut structural_deps);
                 out.push(node);
                 prev.push(ElemDesc::of(el));
+            } else {
+                keep_closed(el, &ctp, row, instances);
             }
             in_chain = false;
             continue;
@@ -14060,7 +14148,14 @@ fn rebuild_one(
         }
         // The instances inside it are reached again by its expansion, or have
         // left with what it no longer shows.
-        let inner: Vec<&String> = shown.iter().filter(|k| **k != ctx.key).collect();
+        // Those it holds closed are not in its tree, and are its as much.
+        let root = HashSet::from([ctx.key.clone()]);
+        let closed: Vec<String> = instances
+            .iter()
+            .filter(|(k, i)| !i.held_by.is_empty() && !shown.contains(*k) && called_from(instances, k, &root))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let inner: Vec<&String> = shown.iter().filter(|k| **k != ctx.key).chain(&closed).collect();
         for k in &inner {
             if let Some(i) = instances.get_mut(k.as_str()) {
                 i.touched = false;
@@ -14448,6 +14543,19 @@ pub fn rebuild_children(
     for n in &live_children {
         instances_in(n, &mut shown_here);
     }
+    // And those held closed somewhere under it, which its tree does not have.
+    let under_tpl = instance_key(&parent.tpl_path, None);
+    let row_end = parent.ctx.as_ref().and_then(|c| c.row.as_deref()).map(|r| format!("#{r}"));
+    shown_here.extend(
+        instances
+            .iter()
+            .filter(|(_, i)| {
+                i.held_by.iter().any(|id| {
+                    id.starts_with(&under_tpl) && row_end.as_ref().is_none_or(|end| id.ends_with(end.as_str()))
+                })
+            })
+            .map(|(k, _)| k.clone()),
+    );
     for k in &shown_here {
         if let Some(i) = instances.get_mut(k) {
             i.touched = false;
@@ -14533,7 +14641,11 @@ pub fn rebuild_children(
         // every other list's rows stay for the next build.
         let under = |p: &[usize]| p.len() > parent.tree_path.len() && p.starts_with(&parent.tree_path);
         let mut rows = built.kept;
-        rows.extend(built.old.into_iter().filter(|(_, row)| !under(&row.path)));
+        // A row of an instance held closed waits for it to be shown.
+        let held = |owner: Option<&str>| {
+            owner.and_then(|k| instances.get(k)).is_some_and(|i| !i.held_by.is_empty() && !built.expanded.contains(owner.unwrap_or_default()))
+        };
+        rows.extend(built.old.into_iter().filter(|(id, row)| !under(&row.path) || held(id.1.as_deref())));
         cache.rows = rows;
         cache.hits = built.hits;
         cache.misses = built.misses;

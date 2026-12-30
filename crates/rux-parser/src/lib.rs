@@ -72,7 +72,7 @@ pub fn element_tags() -> &'static [&'static str] {
 /// tree reads it before an element's own text) and advertised nowhere.
 const GLOBAL_ATTRIBUTES: &[&str] = &[
     "class", "id", "style", "role", "label", "to", "dir", //
-    "r-for", "r-key", "r-if", "r-elif", "r-else", "r-show", "r-transition", //
+    "r-for", "r-key", "r-if", "r-elif", "r-else", "r-show", "r-transition", "r-keep", //
     "drag-data", "drag-group", "drag-handle", "drop-group",
 ];
 

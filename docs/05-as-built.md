@@ -1519,6 +1519,19 @@ as in CSS, and `prefers-reduced-motion` stills it the way it stills a
 transition: over before it starts. Not yet: `animation-composition`, scroll
 timelines.
 
+**Keeping what an `r-if` closes:** `r-keep` beside `r-if`, `r-elif` or
+`r-else`.
+```html
+<styles r-if="tab == &quot;styles&quot;" r-keep />
+```
+The component instances inside stay while the branch is closed, with their
+state, and are not mounted or unmounted as it closes and opens. Their effects
+and computeds keep running. Nothing of them is laid out or drawn, and their
+props are not evaluated until the branch opens, when what is unchanged in
+their lists and nested components is taken as it was and the rest is built.
+They are unmounted when what holds the `r-if` goes. A plain element has no
+state to keep. It does nothing beside `r-for`, and says so.
+
 **Enter and leave:** `r-transition` on an element with `r-if` (or on a keyed
 `r-for` row) says that its arrival and departure are animated. What the two
 sides look like is CSS, on `:enter-from` and `:leave-to`; how long the swap
@@ -3376,8 +3389,8 @@ written the tag's way or the script's, so `:id-of` and `:id_of` both reach
 the tag.
 
 **What a component tag takes, and nothing else:** its declared props, `@event`
-listeners, and the directives `r-if`, `r-elif`, `r-else`, `r-for`, `r-key` and
-`r-transition`. Any other attribute is an error at the tag, with the props the
+listeners, and the directives `r-if`, `r-elif`, `r-else`, `r-keep`, `r-for`,
+`r-key` and `r-transition`. Any other attribute is an error at the tag, with the props the
 component does declare and the nearest one if it looks like a misspelling. That
 includes `class`, `style`, `id`, `to`, `role` and `r-show`: a component tag is
 not an element, so there is nothing for them to land on. Put them on an element inside the

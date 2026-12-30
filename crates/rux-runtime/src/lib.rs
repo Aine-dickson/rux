@@ -866,7 +866,7 @@ fn props_of<'a>(tags: &'a TagProps, tag: &str) -> Option<&'a [rux_parser::PropDe
 /// The directives a component tag takes. It is not an element, so it has no
 /// class, style, id or link of its own: those would land on nothing.
 const COMPONENT_TAG_DIRECTIVES: &[&str] =
-    &["r-for", "r-key", "r-if", "r-elif", "r-else", "r-transition", ":r-transition"];
+    &["r-for", "r-key", "r-if", "r-elif", "r-else", "r-keep", "r-transition", ":r-transition"];
 
 /// The closest of `candidates` to `written`, if one is close enough to mean.
 fn nearest<'a>(written: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
