@@ -5441,6 +5441,8 @@ impl Document {
         if !restyled.is_empty() {
             self.styled_alone += 1;
         }
+        // Brought up to date together, once everything built is in place.
+        let mut held: Vec<(&[usize], HashSet<String>, Vec<rux_style::HeldProp>)> = Vec::new();
         for (c, alone) in hit.iter().zip(alone).chain(forced.iter().zip(forced_alone)) {
             match alone {
                 rux_style::Alone::Same { deps } => {
@@ -5452,10 +5454,7 @@ impl Document {
                     if let Some(b) = self.registry.components.iter_mut().find(|b| b.path == c.path) {
                         b.deps = deps;
                     }
-                    let inside = instances_under(&self.root, &c.path);
-                    rux_script::profile::time(rux_script::profile::Phase::Held, || {
-                        rux_style::refresh_held(&mut self.registry, &mut self.instances, &c.path, &inside, &moved);
-                    });
+                    held.push((&c.path, instances_under(&self.root, &c.path), moved));
                 }
                 rux_style::Alone::Covered => {}
                 rux_style::Alone::Built { mut node, reg } => {
@@ -5475,6 +5474,11 @@ impl Document {
                 }
             }
         }
+        rux_script::profile::time(rux_script::profile::Phase::Held, || {
+            let kept: Vec<rux_style::Kept> =
+                held.iter().map(|(under, inside, moved)| rux_style::Kept { under, inside, moved }).collect();
+            rux_style::refresh_held_all(&mut self.registry, &mut self.instances, &kept);
+        });
         let replaced: Vec<Vec<usize>> = built_paths;
         if !replaced.is_empty() {
             rux_style::refresh_names(self.root.get_mut_touching(&replaced), &replaced);

@@ -667,6 +667,21 @@ impl Interp {
 
     /// The native signals to keep current, and the epoch their values in the
     /// state were read at.
+    /// `new`, keeping every part of what `name` holds that did not change. See
+    /// [`value::adopt`].
+    pub(crate) fn adopted(&self, name: &str, new: V) -> V {
+        match self.global(name) {
+            Some(old) => value::adopt(old, new),
+            None => new,
+        }
+    }
+
+    /// Whether `name` holds what native code held at `epoch`, a call in a
+    /// handler having read it then ([`Interp::refresh_native_signals`]).
+    pub(crate) fn has_native_at(&self, name: &str, epoch: u64) -> bool {
+        self.native_epoch == epoch && self.native_signals.iter().any(|n| n == name) && self.global(name).is_some()
+    }
+
     pub fn watch_native_signals(&mut self, names: Vec<String>, epoch: u64) {
         self.native_signals = Rc::from(names);
         self.native_epoch = epoch;

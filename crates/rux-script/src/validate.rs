@@ -52,6 +52,56 @@ pub fn fits<V: Checkable>(value: &V, ty: &Type, named: &dyn Fn(&str) -> Option<D
     fits_at(value, ty, named, 0)
 }
 
+/// The maps and lists already found to fit, by where each is allocated, with
+/// the type each was held to. Holding the value keeps its address its own.
+pub type Fitted = std::collections::HashMap<usize, (Value, Type)>;
+
+/// How many [`fits_shared`] remembers before it starts over.
+const FITTED_MAX: usize = 4096;
+
+/// [`fits`], passing over every map and list `known` has already found to fit
+/// the same type. A value shared with the last one checked is the same
+/// allocation, so a whole view with one field changed costs the path to that
+/// field. `known` must be used with one set of named types only.
+pub fn fits_shared(value: &Value, ty: &Type, named: &dyn Fn(&str) -> Option<Decl>, known: &mut Fitted) -> bool {
+    shared_at(value, ty, named, known, 0)
+}
+
+fn shared_at(value: &Value, ty: &Type, named: &dyn Fn(&str) -> Option<Decl>, known: &mut Fitted, depth: usize) -> bool {
+    let at = match value {
+        Value::Map(entries) => std::rc::Rc::as_ptr(entries) as *const u8 as usize,
+        Value::List(items) => std::rc::Rc::as_ptr(items) as *const u8 as usize,
+        _ => return fits_at(value, ty, named, depth),
+    };
+    // Only what is short to compare and to keep: a name, or a list of one.
+    let remembered = matches!(ty, Type::Named(_) | Type::Array(_));
+    if remembered && known.get(&at).is_some_and(|(_, t)| t == ty) {
+        return true;
+    }
+    let fits = match (value, ty) {
+        (_, Type::Named(_) | Type::Generic(..)) => {
+            depth < MAX_NAMED_DEPTH
+                && resolved(ty, named).is_some_and(|resolved| shared_at(value, &resolved, named, known, depth + 1))
+        }
+        (Value::Map(entries), Type::Record(fields)) => {
+            fields.iter().all(|field| match entries.iter().find(|(k, _)| *k == field.name) {
+                None => field.optional,
+                Some((_, v)) if field.optional && matches!(v, Value::Null) => true,
+                Some((_, v)) => shared_at(v, &field.ty, named, known, depth),
+            })
+        }
+        (Value::List(items), Type::Array(item)) => items.iter().all(|v| shared_at(v, item, named, known, depth)),
+        _ => fits_at(value, ty, named, depth),
+    };
+    if fits && remembered {
+        if known.len() >= FITTED_MAX {
+            known.clear();
+        }
+        known.insert(at, (value.clone(), ty.clone()));
+    }
+    fits
+}
+
 fn fits_at<V: Checkable>(value: &V, ty: &Type, named: &dyn Fn(&str) -> Option<Decl>, depth: usize) -> bool {
     match ty {
         Type::Any => true,
@@ -250,6 +300,24 @@ pub(crate) fn known(name: &str) -> Option<Decl> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_shared_part_is_known_and_a_new_one_is_checked() {
+        use super::{fits_shared, Fitted};
+        use crate::types::Type;
+        use rux_reactive::Value;
+
+        let ty = Type::Array(Box::new(Type::Array(Box::new(Type::String))));
+        let good = Value::list(vec![Value::Text("a".into())]);
+        let mut known = Fitted::new();
+        let none = |_: &str| None;
+        assert!(fits_shared(&Value::list(vec![good.clone()]), &ty, &none, &mut known));
+        // The shared part is passed over; the new one is still looked at.
+        let bad = Value::list(vec![Value::Number(1.0)]);
+        assert!(!fits_shared(&Value::list(vec![good.clone(), bad]), &ty, &none, &mut known));
+        // Known for one type is not known for another.
+        assert!(!fits_shared(&good, &Type::Array(Box::new(Type::Bool)), &none, &mut known));
+    }
+
     use super::*;
     use crate::types::parse_type;
     use crate::Builder;

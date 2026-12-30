@@ -1084,16 +1084,16 @@ fn types_print(types: &HashMap<String, rux_script::validate::Decl>) -> u64 {
 }
 
 thread_local! {
-    /// Props lately found to fit their types, with the types they were held
-    /// to and the declared names those read through: one record of a whole
-    /// screen (Mava's view) is handed to every pane and checked field by field
-    /// in each, 8% of a selection.
-    static FITTED: std::cell::RefCell<Vec<(u64, rux_script::types::Type, Value)>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+    /// What was found to fit, by the declared names it was read through (a
+    /// component's `types_print`): one record of a whole screen (Mava's view)
+    /// is handed to every pane, and is checked again after every change to it,
+    /// though nearly all of it is shared with the one checked before.
+    static FITTED: std::cell::RefCell<HashMap<u64, rux_script::validate::Fitted>> =
+        std::cell::RefCell::new(HashMap::new());
 }
 
 /// Whether `value` fits `ty`, as [`rux_script::validate::fits`] says, asked
-/// once for a value handed to many instances.
+/// once for each part of it that is shared.
 fn fits_once(
     value: &Value,
     ty: &rux_script::types::Type,
@@ -1104,21 +1104,7 @@ fn fits_once(
     if !matches!(value, Value::Map(_) | Value::List(_)) {
         return rux_script::validate::fits(value, ty, named);
     }
-    let seen = FITTED.with(|f| f.borrow().iter().any(|(p, t, v)| *p == print && t == ty && v.same(value)));
-    if seen {
-        return true;
-    }
-    let fits = rux_script::validate::fits(value, ty, named);
-    if fits {
-        FITTED.with(|f| {
-            let mut f = f.borrow_mut();
-            if f.len() >= 16 {
-                f.remove(0);
-            }
-            f.push((print, ty.clone(), value.clone()));
-        });
-    }
-    fits
+    FITTED.with(|f| rux_script::validate::fits_shared(value, ty, named, f.borrow_mut().entry(print).or_default()))
 }
 
 impl Component {
@@ -4905,6 +4891,64 @@ struct Rule {
     /// Its declarations were the `!important` ones of what was written. A
     /// rule with both kinds is collected as two.
     important: bool,
+    /// What the last compound of its chain names, so an element without it is
+    /// passed over before the chain is walked. See [`SelectorBits::within`].
+    needs: SelectorBits,
+}
+
+/// The tag, id and classes of an element, or those a rule's last compound
+/// requires, each hashed to one bit of 256. A rule whose bits are not all
+/// among an element's cannot match it; one whose bits are is matched in full,
+/// so a shared bit costs time and never a wrong answer.
+///
+/// Most rules of a utility stylesheet are one class each, and testing every
+/// one of them against every element was most of the cost of a new node: 624
+/// rules in Mava Studio, 13 microseconds an element.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct SelectorBits([u64; 4]);
+
+impl SelectorBits {
+    fn add(&mut self, kind: u8, name: &str) {
+        // FNV-1a.
+        let mut h = 0xcbf2_9ce4_8422_2325_u64 ^ u64::from(kind);
+        for b in name.bytes() {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        let bit = (h >> 32) as usize % 256;
+        self.0[bit / 64] |= 1 << (bit % 64);
+    }
+
+    fn of_element(el: &ElemDesc) -> Self {
+        let mut bits = Self::default();
+        bits.add(0, &el.tag);
+        if let Some(id) = &el.id {
+            bits.add(1, id);
+        }
+        for class in &el.classes {
+            bits.add(2, class);
+        }
+        bits
+    }
+
+    fn of_rule(chain: &[Compound]) -> Self {
+        let mut bits = Self::default();
+        let Some(last) = chain.last() else { return bits };
+        // `html` names the top element, whatever its tag.
+        if let Some(tag) = last.tag.as_deref().filter(|t| *t != "html") {
+            bits.add(0, tag);
+        }
+        if let Some(id) = &last.id {
+            bits.add(1, id);
+        }
+        for class in &last.classes {
+            bits.add(2, class);
+        }
+        bits
+    }
+
+    fn within(&self, element: &Self) -> bool {
+        self.0.iter().zip(&element.0).all(|(need, have)| need & !have == 0)
+    }
 }
 
 impl Rule {
@@ -6348,6 +6392,7 @@ fn push_rules(
                     continue;
                 }
                 out.push(Rule {
+                    needs: SelectorBits::of_rule(&chain),
                     chain: chain.clone(),
                     combs: combs.clone(),
                     specificity,
@@ -7504,11 +7549,12 @@ fn generated_elements(
     rules: &[Rule],
     vars: &HashMap<String, String>,
 ) -> Vec<(rux_layout::Generated, Element)> {
+    let has = SelectorBits::of_element(desc);
     let mut out = Vec::new();
     for side in [rux_layout::Generated::Before, rux_layout::Generated::After] {
         let mut matched: Vec<&Rule> = rules
             .iter()
-            .filter(|r| r.generated == Some(side) && matches_chain(&r.chain, &r.combs, desc, ancestors, prev))
+            .filter(|r| r.needs.within(&has) && r.generated == Some(side) && matches_chain(&r.chain, &r.combs, desc, ancestors, prev))
             .collect();
         if matched.is_empty() {
             continue;
@@ -7636,10 +7682,11 @@ fn css_content(value: &str, el: &Element) -> Option<String> {
 /// Collect the matching rules' declarations for an element, in cascade order.
 /// The rules that apply to an element, in the order they apply.
 fn matched_rules<'r>(desc: &ElemDesc, ancestors: &[AncNode], prev: &[ElemDesc], rules: &'r [Rule]) -> Vec<&'r Rule> {
+    let has = SelectorBits::of_element(desc);
     let mut matched: Vec<&Rule> = rules
         .iter()
         .filter(|r| {
-            !r.selection && !r.placeholder && !r.file_button && r.generated.is_none() && matches_chain(&r.chain, &r.combs, desc, ancestors, prev)
+            r.needs.within(&has) && !r.selection && !r.placeholder && !r.file_button && r.generated.is_none() && matches_chain(&r.chain, &r.combs, desc, ancestors, prev)
         })
         .collect();
     matched.sort_by(|a, b| layer::cascade(a, b));
@@ -8317,9 +8364,10 @@ fn matched_selection(
     rules: &[Rule],
     inherited: SelectionStyle,
 ) -> SelectionStyle {
+    let has = SelectorBits::of_element(desc);
     let mut matched: Vec<&Rule> = rules
         .iter()
-        .filter(|r| r.selection && matches_chain(&r.chain, &r.combs, desc, ancestors, prev))
+        .filter(|r| r.needs.within(&has) && r.selection && matches_chain(&r.chain, &r.combs, desc, ancestors, prev))
         .collect();
     if matched.is_empty() {
         return inherited;
@@ -8367,9 +8415,10 @@ fn matched_placeholder(
     current: Rgba,
     scheme: ColorScheme,
 ) -> Option<Rgba> {
+    let has = SelectorBits::of_element(desc);
     let mut matched: Vec<&Rule> = rules
         .iter()
-        .filter(|r| r.placeholder && matches_chain(&r.chain, &r.combs, desc, ancestors, prev))
+        .filter(|r| r.needs.within(&has) && r.placeholder && matches_chain(&r.chain, &r.combs, desc, ancestors, prev))
         .collect();
     if matched.is_empty() {
         return None;
@@ -8538,8 +8587,9 @@ fn matched_file_button(
     rules: &[Rule],
     vars: &HashMap<String, String>,
 ) -> String {
+    let has = SelectorBits::of_element(desc);
     let mut matched: Vec<&Rule> =
-        rules.iter().filter(|r| r.file_button && matches_chain(&r.chain, &r.combs, desc, ancestors, prev)).collect();
+        rules.iter().filter(|r| r.needs.within(&has) && r.file_button && matches_chain(&r.chain, &r.combs, desc, ancestors, prev)).collect();
     if matched.is_empty() {
         return String::new();
     }
@@ -13426,6 +13476,10 @@ pub struct RowCache {
     /// parsing them for every reconcile was 0.1 to 0.17 ms of a 300-row list's
     /// (track (g).7a).
     rules: Option<(u64, Environment, Vec<Rule>)>,
+    /// The components as the last build of one of them made them. Making
+    /// them is cached already, but finding the cached set compares every
+    /// component's whole template, 1 ms of each of Mava Studio's updates.
+    comps_made: Option<Rc<Components>>,
     /// How many rows the last build reused.
     pub hits: usize,
     /// How many component instances the last whole build reused, and how
@@ -13455,12 +13509,14 @@ impl RowCache {
         self.comps.clear();
         self.shape = None;
         self.rules = None;
+        self.comps_made = None;
     }
 
     /// Take what the whole build just finished, with no rows kept, found
     /// about its rules, so the next reconcile can build one list alone
     /// ([`rebuild_children`]) without waiting for a cached build first.
     pub fn after_whole_build(&mut self, env: Environment) {
+        self.comps_made = None;
         if self.env != Some(env) {
             self.rows.clear();
             self.comps.clear();
@@ -13582,6 +13638,7 @@ pub fn build_styled_tree_cached(
     if cache.env != Some(env) {
         cache.rows.clear();
         cache.comps.clear();
+        cache.comps_made = None;
         cache.env = Some(env);
     }
     let old = std::mem::take(&mut cache.rows);
@@ -13725,53 +13782,86 @@ fn props_read_same(was: &Locals, now: &Locals, reads: &[(String, Rc<prop_reads::
 /// no value anything shows, only what a later build of part of it starts
 /// from and what a whole build would record.
 pub fn refresh_held(reg: &mut BindingRegistry, instances: &mut Instances, under: &[usize], inside: &HashSet<String>, moved: &[HeldProp]) {
-    let swap = |name: &str, v: &mut Value| -> bool {
-        for m in moved {
-            if m.names.contains(name) && v.same(&m.was) {
-                *v = m.now.clone();
-                return true;
-            }
+    refresh_held_all(reg, instances, &[Kept { under, inside, moved }]);
+}
+
+/// One instance [`refresh_held_all`] brings up to date: where it is, the
+/// instances in it, itself included, and what moved.
+pub struct Kept<'a> {
+    pub under: &'a [usize],
+    pub inside: &'a HashSet<String>,
+    pub moved: &'a [HeldProp],
+}
+
+/// [`refresh_held`] for many instances in one pass of the registry. A pass
+/// each was 2 ms of a rename in Mava Studio, which keeps a hundred.
+pub fn refresh_held_all(reg: &mut BindingRegistry, instances: &mut Instances, held: &[Kept]) {
+    if held.is_empty() {
+        return;
+    }
+    let mut at: HashMap<&[usize], Vec<usize>> = HashMap::with_capacity(held.len());
+    for (i, k) in held.iter().enumerate() {
+        at.entry(k.under).or_default().push(i);
+    }
+    let moved_by = |i: usize| held[i].moved;
+    let swap = |i: usize, name: &str, v: &mut Value| {
+        if let Some(m) = moved_by(i).iter().find(|m| m.names.contains(name) && v.same(&m.was)) {
+            *v = m.now.clone();
         }
-        false
     };
-    let refresh = |locals: &mut Locals| {
+    let refresh = |i: usize, locals: &mut Locals| {
         for (n, v) in locals.iter_mut() {
-            swap(n, v);
+            swap(i, n, v);
         }
     };
-    let stale = |locals: &Locals| locals.iter().any(|(n, v)| moved.iter().any(|m| m.names.contains(n) && v.same(&m.was)));
-    let mine = |p: &[usize]| p.starts_with(under);
-    for b in reg.text.iter_mut().filter(|b| mine(&b.path)) {
-        refresh(&mut b.locals);
+    let stale = |i: usize, locals: &Locals| {
+        locals.iter().any(|(n, v)| moved_by(i).iter().any(|m| m.names.contains(n) && v.same(&m.was)))
+    };
+    // Every held instance `path` is inside, or at.
+    let holders = |path: &[usize], below: bool| {
+        let end = if below { path.len() } else { path.len() + 1 };
+        (0..end).filter_map(|l| at.get(&path[..l])).flatten().copied().collect::<Vec<usize>>()
+    };
+    macro_rules! plain {
+        ($list:expr) => {
+            for b in $list {
+                for i in holders(&b.path, false) {
+                    refresh(i, &mut b.locals);
+                }
+            }
+        };
     }
-    for b in reg.value.iter_mut().filter(|b| mine(&b.path)) {
-        refresh(&mut b.locals);
-    }
-    for b in reg.show.iter_mut().filter(|b| mine(&b.path)) {
-        refresh(&mut b.locals);
-    }
-    for b in reg.src.iter_mut().chain(reg.options.iter_mut()).filter(|b| mine(&b.path)) {
-        refresh(&mut b.locals);
-    }
-    for b in reg.structural_parents.iter_mut().filter(|b| mine(&b.tree_path)) {
-        if let Some(ctx) = b.ctx.as_mut().filter(|c| stale(&c.locals)) {
-            refresh(&mut Rc::make_mut(ctx).locals);
+    plain!(reg.text.iter_mut());
+    plain!(reg.value.iter_mut());
+    plain!(reg.show.iter_mut());
+    plain!(reg.src.iter_mut().chain(reg.options.iter_mut()));
+    for b in reg.structural_parents.iter_mut() {
+        for i in holders(&b.tree_path, false) {
+            if let Some(ctx) = b.ctx.as_mut().filter(|c| stale(i, &c.locals)) {
+                refresh(i, &mut Rc::make_mut(ctx).locals);
+            }
         }
     }
     // Its own tag's scope is its caller's, which did not move.
-    for b in reg.components.iter_mut().filter(|b| b.path.len() > under.len() && mine(&b.path)) {
-        if let Some(ctx) = b.ctx.as_mut().filter(|c| stale(&c.parent_locals)) {
-            refresh(&mut Rc::make_mut(ctx).parent_locals);
+    for b in reg.components.iter_mut() {
+        for i in holders(&b.path, true) {
+            if let Some(ctx) = b.ctx.as_mut().filter(|c| stale(i, &c.parent_locals)) {
+                refresh(i, &mut Rc::make_mut(ctx).parent_locals);
+            }
         }
     }
-    for b in reg.styled.iter_mut().filter(|b| mine(&b.path)) {
-        if let Some(ctx) = b.ctx.as_mut().filter(|c| stale(&c.locals)) {
-            refresh(&mut Rc::make_mut(ctx).locals);
+    for b in reg.styled.iter_mut() {
+        for i in holders(&b.path, false) {
+            if let Some(ctx) = b.ctx.as_mut().filter(|c| stale(i, &c.locals)) {
+                refresh(i, &mut Rc::make_mut(ctx).locals);
+            }
         }
     }
-    for key in inside {
-        if let Some(i) = instances.get_mut(key) {
-            refresh(&mut i.props);
+    for (i, k) in held.iter().enumerate() {
+        for key in k.inside {
+            if let Some(instance) = instances.get_mut(key) {
+                refresh(i, &mut instance.props);
+            }
         }
     }
 }
@@ -13819,8 +13909,15 @@ pub fn rebuild_components(
     }
     let (keep_siblings, sibling_step) = cache.shape?;
     // The registers a whole build sets up, as it sets them, once for them all.
-    let rules = parsed_once(false, sfc, env, || parse_document_rules(sfc, env));
-    let comps = make_components(sfc, components, env, &rules);
+    let comps = match &cache.comps_made {
+        Some(comps) => Rc::clone(comps),
+        None => {
+            let rules = parsed_once(false, sfc, env, || parse_document_rules(sfc, env));
+            let comps = make_components(sfc, components, env, &rules);
+            cache.comps_made = Some(Rc::clone(&comps));
+            comps
+        }
+    };
     set_build_env(env);
     register_properties(sfc);
     register_component_keyframes(components);
