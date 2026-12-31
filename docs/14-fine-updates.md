@@ -12,9 +12,14 @@ The goal is that the obvious code is fast. Work is branched from `fix/stale-rest
 |---|---|
 | 1 | Done, `perf/speed-tests` |
 | 3a | Done, `perf/own-style`; in Mava's window a scrubbed frame went from 150 to 350 ms at the 95th percentile to 38 to 40 |
-| 2, 3b, 4, 5 | Not started, except the reasons a row or component was built again (step 5), which came with step 1 |
+| 3b | Done where a measurement asked for it, `perf/member-paths`: rows by the fields of their component's own values, computeds by the fields of a prop. One rename key in Mava's window went from 114-119 to 85 ms |
+| 2, 4, 5 | Not started, except the reasons a row or component was built again (step 5), which came with step 1 |
 
 Step 3a was built before step 2 and differently from the text below. The tests showed that a row holding a component never reached the row cache on its own: `styled_target` refused it, the whole document was built, and the cache refused every row there. So the fix is in the path before the cache (`restyle_alone`): an element's box is styled again without its contents, and it needs neither the handlers of step 2 nor a scan of the source. What the design below adds to `restylable` is still useful for one case: after such a restyle, the first change to the list builds each row once.
+
+Step 3b was also narrowed by measuring first. Bindings patched in place still match a change by name: all of them together take 0.5 ms of a rename, so paths there would gain nothing. Paths deeper than one field were not needed either. What a rename still spends is on rows and components that are kept, not on ones built for nothing: see MS-073 in the field report.
+
+**Next, by size:** the copy each expanded component leaves in the cache (about 12 ms of a rename key in Mava), then the cost of a kept row (about 13), then the first list change after a restyle.
 
 ## Decisions
 

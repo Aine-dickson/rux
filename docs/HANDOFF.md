@@ -5,6 +5,16 @@ Last updated 2026-12-31 (redo only what changed, first section below). The `r-re
 
 **2026-12-29: Mava measured every typing case at `3886589`** and found four limits, none fixed or looked into: MS-066 to MS-069 in `docs/field-reports/mava-studio-2.md`.
 
+## 2026-12-31 (later): member paths (MS-073), `perf/member-paths`, not pushed
+
+Off `perf/own-style` `168718e`. A row is compared on the fields it reads of its component's own values (`prop_reads::row_state_reads`), and an instance's computeds follow a new prop as it is taken (`computeds_follow` in `rux-style`), so the instance is expanded once. One rename key in Mava's window: 114-119 to 85 ms. `rux-runtime/tests/member_paths.rs` has each way a member can be read and must be followed; a new way to write a read needs a line there.
+
+Rules not to break: anything the scan cannot follow counts as reading the whole value; debug builds check that no computed was left behind a prop (`prove_computeds`).
+
+Verified: the whole workspace with `RUX_SELF_CHECK=1`, 2324 pass, 1 fails (the `lsp.rs` session test, as before).
+
+**Next:** the copy of itself that each expanded component leaves in the cache (`expand_component`, `marks.fragment(reg)` and `node.clone()`): about 12 of a rename key's 51 ms of patching, and a component inside another is copied twice. Then the rest of the list in `docs/14-fine-updates.md`.
+
 ## 2026-12-31: redo only what changed (MS-076), pushed, pinned by Mava
 
 Design and progress: `docs/14-fine-updates.md`. `perf/speed-tests` (off `fix/stale-restyle` `7025cb9`) counts what an update does and holds it in `rux-runtime/tests/update_cost.rs`; `RUX_PROFILE` says why a row or component was built again. `perf/own-style` on top styles an element's own box again and leaves its contents (`rux_style::restyle_alone`), which fixes MS-076. Mava's window, 84 elements, release, the same drag along the ruler, two starts of each build and two drags a start: 95th percentile frame 150 to 350 ms before and 38 to 40 ms after, patching 115 to 290 ms before and 15 ms after, and about 175 frames painted where there were 53 to 108.
@@ -16,8 +26,6 @@ Run the suite with `CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_I
 Verified: the whole workspace with `RUX_SELF_CHECK=1`, 1 failure (the `lsp.rs` session test, as before).
 
 `perf/own-style` and `build/v0.10` are pushed at the same commit.
-
-**Next:** step 2 of the design, on `perf/live-handlers`.
 
 ## 2026-12-29 (later): Mava MS-066 to MS-069 (pushed, pinned by Mava)
 

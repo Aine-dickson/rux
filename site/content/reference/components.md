@@ -397,7 +397,9 @@ change. Driven in `examples/events.rux`.
 `computed` and `effect` work inside a component, per instance and in that
 instance's own scope. A computed re-reads when what it read moves (its own
 state, its props or a store's signal), and is current when read after a write in
-the same handler. An effect re-runs on the same terms, is never woken by its own
+the same handler. One that reads a prop is worked out as the instance takes the
+new prop, before anything is built from it, and not at all when only fields it
+does not read moved. An effect re-runs on the same terms, is never woken by its own
 writes, and a component's effect hears a change to its own state. Both are
 dropped when the instance is.
 

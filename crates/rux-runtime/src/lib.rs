@@ -5242,6 +5242,7 @@ impl Document {
         self.diagnostics.warnings = self.fresh_warnings();
         // A failed boundary is shown by the next build, which the proof's
         // whole build would already have shown.
+        #[cfg(debug_assertions)]
         let failed = !caught.is_empty();
         self.fail_caught(caught);
         #[cfg(debug_assertions)]
@@ -5505,6 +5506,7 @@ impl Document {
                 && !restyled.iter().any(|s| path.starts_with(&s.path))
         });
         let boxed_any = !boxed.is_empty();
+        #[cfg(debug_assertions)]
         let boxed_at: Vec<Vec<usize>> = boxed.iter().map(|(path, ..)| path.clone()).collect();
         let mut own_deps: HashMap<Vec<usize>, HashSet<String>> = HashMap::with_capacity(boxed.len());
         for (path, mut node, deps) in boxed {

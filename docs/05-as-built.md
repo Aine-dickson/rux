@@ -246,6 +246,18 @@ cases are held by `rux-runtime/tests/update_cost.rs`.
 After such a change the first change to the list itself builds each of its rows
 once.
 
+### What a row or a component is compared on
+
+A row or a component that reads one field of a record is kept when another
+field moves. This holds for a prop and for a component's own value or computed,
+read directly or through a `fn`: a row that calls `label()`, which reads
+`tab.name`, is not built again when `tab.rows` moves.
+
+The whole value is compared when it is used as one: given to another name
+(`let t = tab`), handed whole to a `fn`, indexed (`tab["name"]`), or asked for
+one of its own methods. Only the first field counts, so `tab.size.width` is
+compared as `tab.size`.
+
 **gpu** includes waiting for the display: at 60 Hz an idle frame shows about
 16 ms there, which is vsync, not work. Measure with a release build; a debug
 build of Rux itself is several times slower in every phase. (An app's debug
@@ -3777,7 +3789,9 @@ change. Driven in `examples/events.rux`.
 `computed` and `effect` work inside a component, per instance and in that
 instance's own scope. A computed re-reads when what it read moves (its own
 state, its props or a store's signal), and is current when read after a write in
-the same handler. An effect re-runs on the same terms, is never woken by its own
+the same handler. One that reads a prop is worked out as the instance takes the
+new prop, before anything is built from it, and not at all when only fields it
+does not read moved. An effect re-runs on the same terms, is never woken by its own
 writes, and a component's effect hears a change to its own state. Both are
 dropped when the instance is.
 
