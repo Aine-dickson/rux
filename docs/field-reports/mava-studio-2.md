@@ -909,3 +909,13 @@ An input with no width is given `100%`, which the margin is added to.
 
 - **Wanted:** no error for a value the check cannot evaluate, given its declared type.
 - **Status:** open.
+
+## MS-085 No way to read a colour from the screen
+
+- **Found:** 2026-12-31, Mava: building a colour popover.
+- **Mava record:** L-095.
+
+A colour picker usually has an eyedropper. No script or native call lets the user point at a pixel, in the window or elsewhere, and returns its colour.
+
+- **Wanted:** an async call that starts a pick and returns `#rrggbb`, or nothing when cancelled.
+- **Status:** open.
