@@ -939,3 +939,13 @@ There is no `title` attribute, and an icon's `alt` shows nothing on hover. Mava 
 
 - **Wanted:** `title` on any element, drawn by the runtime after a delay.
 - **Status:** open.
+
+## MS-088 A bound function call stays stale after a view is published
+
+- **Found:** 2026-12-31, Mava: the corner size row.
+- **Mava record:** L-098.
+
+A prop bound to a component function, `:current="cornerSize()"`, kept its old answer after a native call published a new view. The function returns early on one condition and reads further fields of the view only past it. A sibling prop bound to the same condition did update. Binding a `computed` of the same function is right. Not reduced to a small case.
+
+- **Wanted:** a bound call is drawn again whenever anything it read changes.
+- **Status:** open.
