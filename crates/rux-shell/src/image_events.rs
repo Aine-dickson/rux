@@ -29,7 +29,7 @@ fn walk<'a>(node: &'a LayoutNode, out: &mut Vec<(&'a str, bool, &'a ImageEvents,
 
 /// The handlers to run for the images in `root` whose picture came or
 /// failed since the last look, with their instance and `event`.
-pub(crate) fn sync(root: &LayoutNode) -> Vec<(String, Option<String>, Value)> {
+pub(crate) fn sync(root: &LayoutNode) -> Vec<(rux_layout::Handler, Option<String>, Value)> {
     let mut found = Vec::new();
     walk(root, &mut found);
     let mut out = Vec::new();

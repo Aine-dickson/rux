@@ -492,7 +492,7 @@ fn random_changes_lay_out_as_a_whole_layout_would() {
                 h = 120.0 + r.below(400) as f32;
             }
         }
-        let run = std::panic::catch_unwind(|| frames(&trees));
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| frames(&trees)));
         assert!(run.is_ok(), "seed {seed} failed");
     }
 }
@@ -518,7 +518,7 @@ fn seed_dump() {
         if r.chance(8) { w = 120.0 + r.below(400) as f32; h = 120.0 + r.below(400) as f32; }
     }
     for n in 1..=trees.len() {
-        if std::panic::catch_unwind(|| frames(&trees[..n])).is_err() {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| frames(&trees[..n]))).is_err() {
             for (i, (t, w, h)) in trees[n.saturating_sub(2)..n].iter().enumerate() {
                 let mut o = String::new(); show(t, 0, &mut o);
                 eprintln!("=== frame {} ({w}x{h})
@@ -534,7 +534,7 @@ fn seed_dump() {
 #[test]
 fn a_nudged_box_moves_with_its_regions_and_leaves_its_sibling() {
     let sized = |h: f32| Style { height: Some(Len::Px(h)), width: Some(Len::Px(100.0)), ..Default::default() };
-    let mut row = |h: f32| {
+    let row = |h: f32| {
         let mut n = Node::new(sized(h));
         n.on_tap = Some("x".into());
         n

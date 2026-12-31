@@ -106,7 +106,7 @@ fn fields_belong_to_the_form_around_them() {
 fn a_submit_button_asks_for_its_form() {
     let mut d = doc(SIGNUP, SIGNUP_SCRIPT);
     let form = form_path(&d);
-    let tap = find(&d.root, &|n| n.on_tap.as_deref().is_some_and(|t| t.contains("__rux_submit")))
+    let tap = find(&d.root, &|n| n.on_tap.as_ref().map(|h| h.src()).is_some_and(|t| t.contains("__rux_submit")))
         .and_then(|n| n.on_tap.clone())
         .expect("the button submits");
     d.apply_handler_in(&tap, None);
@@ -147,7 +147,7 @@ fn a_passing_form_sends_every_value_by_name_or_model() {
     assert_eq!(get(&report.values, "email"), Some(&Value::Text("grace@navy.mil".into())));
     assert_eq!(get(&report.values, "code"), Some(&Value::Text("1906".into())), "by r-model");
     assert_eq!(get(&report.values, "terms"), Some(&Value::Bool(true)));
-    assert_eq!(report.form.on_submit.as_deref(), Some("sent = event.values.email"));
+    assert_eq!(report.form.on_submit.as_ref().map(|h| h.src()), Some("sent = event.values.email"));
 }
 
 /// A list of rows, each with a field bound to the same `r-model` text: every

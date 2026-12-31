@@ -481,12 +481,36 @@ fn a_retry_in_a_nested_fallback_retries_the_innermost_boundary() {
 }
 
 #[test]
-fn the_boundary_a_handler_sits_in_is_read_back_from_its_prelude() {
-    let one = "let __boundary = \"|0.1.#a\\\"b\"; let error = 1; retry()";
-    assert_eq!(rux_style::boundary_of_handler(one), Some("|0.1.#a\"b".to_string()));
-    let nested = "let __boundary = \"outer\"; let __boundary = \"inner\"; retry()";
-    assert_eq!(rux_style::boundary_of_handler(nested), Some("inner".to_string()));
-    assert_eq!(rux_style::boundary_of_handler("count = count + 1"), None);
+fn a_handler_knows_the_boundary_it_sits_in() {
+    let doc = load(
+        "handler-boundary",
+        r#"<view @tap="n = 0"><text>outside</text></view>
+<boundary>
+  <view @tap="n = 1"><text>caught</text></view>
+  <boundary>
+    <text>[{{ show(n) }}]</text>
+    <fallback><view @tap="retry()"><text>inner retry</text></view></fallback>
+  </boundary>
+  <fallback><text>outer failed</text></fallback>
+</boundary>"#,
+        &format!("{FAILS}\nlet n = signal(0);"),
+        &[],
+    );
+    fn taps(n: &rux_layout::Node, out: &mut Vec<rux_layout::Handler>) {
+        out.extend(n.on_tap.clone());
+        n.children.iter().for_each(|c| taps(c, out));
+    }
+    let mut found = Vec::new();
+    taps(&doc.root, &mut found);
+    let of = |src: &str| found.iter().find(|h| h.src() == src).unwrap_or_else(|| panic!("no `{src}` in {found:?}"));
+    assert_eq!(rux_style::boundary_of_handler(of("n = 0")), None);
+    assert_eq!(rux_style::catcher_of_handler(of("n = 0")), None);
+    assert_eq!(rux_style::boundary_of_handler(of("n = 1")), None);
+    let outer = rux_style::catcher_of_handler(of("n = 1"));
+    assert!(outer.is_some());
+    let retried = rux_style::boundary_of_handler(of("retry()"));
+    assert!(retried.is_some() && retried != outer, "the innermost: {retried:?} in {outer:?}");
+    assert_eq!(rux_style::catcher_of_handler(of("retry()")), outer, "a fallback's own failure goes to the next one out");
 }
 
 #[test]

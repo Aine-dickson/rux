@@ -134,7 +134,7 @@ fn settle(e: &mut Engine) {
         let ready = e.collect_answers();
         if !ready.is_empty() {
             for id in &ready {
-                e.resume_task(*id);
+                e.resume_task(*id, &[]);
             }
             return;
         }
@@ -304,7 +304,7 @@ fn an_awaited_export_is_held_to_the_same_grant() {
 /// A refused call fails at once, with no answer to wait for.
 fn settle_or_not(e: &mut Engine) {
     for id in e.collect_answers() {
-        e.resume_task(id);
+        e.resume_task(id, &[]);
     }
 }
 

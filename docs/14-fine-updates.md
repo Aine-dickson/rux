@@ -13,7 +13,7 @@ The goal is that the obvious code is fast. Work is branched from `fix/stale-rest
 | 1 | Done, `perf/speed-tests` |
 | 3a | Done, `perf/own-style`; in Mava's window a scrubbed frame went from 150 to 350 ms at the 95th percentile to 38 to 40 |
 | 3b | Done where a measurement asked for it, `perf/member-paths`: rows by the fields of their component's own values, computeds by the fields of a prop. One rename key in Mava's window went from 114-119 to 85 ms |
-| 2 | Not started |
+| 2 | Done, `perf/live-handlers`; not yet measured in Mava's window |
 | 4 | Closed, not built: its gate is not met. Handing the whole view to Rux takes about 2 ms of a 76 ms rename key in Mava |
 | 5 | The reasons a row or component was built again came with step 1 |
 
@@ -27,7 +27,17 @@ The first list change after a restyle is done (`perf/after-restyle`). Styling a 
 
 One debug proof is stricter than the runtime: `prove_components` runs after the boxes are styled and before the bindings inside them are patched, so a row whose words or accessible name follow the same value is reported as different although the finished screen is right. It was so before this change.
 
-**Next:** step 2. Moving kept rows over from the live tree instead of copying them (at most about 10 ms of a rename key in Mava) is not needed now.
+Step 2 was built as designed, with these additions the code asked for:
+
+- Two handlers are equal when their scope is the same one, not when its values are. Comparing values would let a kept tree hold a handler whose scope nothing updates any more. The debug output prints the values, so the proofs still catch a stale one.
+- A row keeps its scope between builds (`RowCache::scopes`), from the first build on, so a handler held through a drag goes on with its row also when the row is built again.
+- A control Rux writes the handler of (checkbox, radio, slider) reaches its item through the row's place when it runs. A kept row that moved used to write to its old place; its submit button asked for its old form.
+- A handler's `event` and row names are handed to the script apart from the component's own (`run_scoped_handler_with`), so a `fn` that looks for a name still finds the state behind a loop variable of the same name.
+- A row whose loop variable a `fn` finds by name is not kept on the fields its source reads.
+
+No layout node crosses a thread: `Handler` is not `Send`, and the native, web and Android targets compile. `rux-runtime/tests/live_handlers.rs` has a test for each item under "What can break", and `refind_focus` one in `rux-shell`.
+
+**Next:** measuring in Mava's window. Moving kept rows over from the live tree instead of copying them (at most about 10 ms of a rename key in Mava) is not needed now.
 
 ## Decisions
 

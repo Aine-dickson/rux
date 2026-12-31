@@ -203,11 +203,11 @@ fn an_item_handed_on_whole_builds_the_row() {
 }
 
 #[test]
-fn a_row_with_a_handler_of_its_own_is_built() {
+fn a_row_with_a_handler_of_its_own_is_kept() {
     let mut d = list(r#"<view @tap="picked = it.name"><text>{{ it.name }}</text></view>"#);
     assert!(d.apply_handler(SHIFT));
     assert!(d.apply_handler(SHIFT));
-    assert_eq!(counts(&d), (0, 2, 0));
+    assert_eq!(counts(&d), (2, 0, 2));
     let tap = find(&d.root, &|n| n.on_tap.is_some()).and_then(|n| n.on_tap.clone()).expect("a row");
     assert!(d.apply_handler(&tap));
 }

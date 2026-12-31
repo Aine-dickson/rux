@@ -149,6 +149,20 @@ struct Root {
     piece: Rc<Compiled>,
     /// The component computeds a write in this run left stale, by name.
     stale: Vec<String>,
+    /// How many of the names it was handed, from the first, are its
+    /// component's own state and props. What follows is the handler's: its
+    /// `event` and its rows' variables, which may be named like one of them.
+    own: usize,
+}
+
+impl Root {
+    /// The places of the frame a name is looked for in by code that did not
+    /// see the handler: the handler's own `let`s and the component's names,
+    /// the last first, and then what the handler was handed besides.
+    fn lookup(&self) -> impl Iterator<Item = usize> {
+        let (own, given) = (self.own, self.piece.given.len());
+        (given..self.piece.lowered.body.locals.len()).rev().chain((0..own).rev()).chain((own..given).rev())
+    }
 }
 
 pub struct Interp {
@@ -232,6 +246,8 @@ pub struct Interp {
     /// are its instance's state, which it re-runs on (watchlist #34). Off,
     /// a local read costs this one test.
     pub(crate) noting_given: bool,
+    /// For the next piece entered: see [`Root::own`]. `None`, all of them.
+    pub(crate) own_given: Option<usize>,
     /// Each `computed`, by the global it is kept in: its expression, and
     /// whether a write since it last ran left it stale. A stale one runs
     /// again when it is read, so a handler that writes `a` and then reads a
@@ -314,6 +330,7 @@ impl Interp {
             cancelled: Default::default(),
             linking: Rc::default(),
             noting_given: false,
+            own_given: None,
             pulls: HashMap::new(),
             readers: HashMap::new(),
             scoped: HashMap::new(),
@@ -547,7 +564,8 @@ impl Interp {
     /// so is every one reading it.
     fn wrote_local(&mut self, f: usize, i: usize) {
         let Some(root) = self.roots.last() else { return };
-        if root.frame != f {
+        // Not a row's variable named like the state.
+        if root.frame != f || (root.own..root.piece.given.len()).contains(&i) {
             return;
         }
         let Some(list) = root.piece.scope.as_ref().and_then(|s| self.scoped.get(s)) else { return };
@@ -572,7 +590,7 @@ impl Interp {
         let root = self.roots.last()?;
         let locals = &root.piece.lowered.body.locals;
         let frame = &self.stack[root.frame];
-        (0..locals.len()).rev().find(|&i| frame.set[i] && locals[i].name == name)
+        root.lookup().find(|&i| frame.set[i] && locals[i].name == name)
     }
 
     /// Bring the component computed `name` up to date, if a write in this
@@ -874,6 +892,7 @@ impl Interp {
     /// Make `piece` the running root, with `given` handed in.
     fn enter(&mut self, piece: &Rc<Compiled>, given: Vec<V>) {
         let n = piece.given.len();
+        let own = self.own_given.take().map_or(n, |own| own.min(n));
         let body = &piece.lowered.body;
         let mut frame = Frame { slots: vec![V::None; body.locals.len()], set: vec![false; body.locals.len()], captures: Vec::new() };
         for (i, v) in given.into_iter().enumerate().take(n) {
@@ -881,26 +900,29 @@ impl Interp {
             frame.set[i] = true;
         }
         self.stack.push(frame);
-        self.roots.push(Root { frame: self.stack.len() - 1, piece: Rc::clone(piece), stale: Vec::new() });
+        self.roots.push(Root { frame: self.stack.len() - 1, piece: Rc::clone(piece), stale: Vec::new(), own });
     }
 
     /// End the root [`Interp::enter`] began: what was handed in, as it stands
     /// now, and what its top level declared.
     fn leave(&mut self, piece: &Rc<Compiled>) -> (Vec<V>, Vec<(String, V)>) {
         let n = piece.given.len();
-        self.roots.pop();
+        let own = self.roots.pop().map_or(n, |r| r.own);
         let frame = self.stack.pop().expect("the piece's frame");
-        // A name handed in twice (an instance's state, then a row's local of
-        // the same name) is read back by name, as the fork did: each copy
-        // gets the value of the last, which is the one a write reached.
-        // So does a top-level `let` of the handler's own that shadows one.
+        // A name handed in twice as the component's own (its state, then a
+        // prop of the same name) is read back by name: each copy gets the
+        // value of the last, which is the one a write reached. So does a
+        // top-level `let` of the handler's own that shadows one. A row's
+        // variable of the same name is another thing, and changes neither.
         let after: Vec<V> = (0..n)
             .map(|i| {
                 let name = &piece.given[i];
-                let own = piece.lowered.top.iter().rev().find(|(t, id)| t == name && frame.set[id.0 as usize]);
-                let last = match own {
-                    Some((_, id)) => id.0 as usize,
-                    None => (i..n).rev().find(|&j| piece.given[j] == *name).unwrap_or(i),
+                let end = if i < own { own } else { n };
+                let shadowed = i < own && piece.given[own..].contains(name);
+                let declared = piece.lowered.top.iter().rev().find(|(t, id)| t == name && frame.set[id.0 as usize]);
+                let last = match declared {
+                    Some((_, id)) if !shadowed => id.0 as usize,
+                    _ => (i..end).rev().find(|&j| piece.given[j] == *name).unwrap_or(i),
                 };
                 frame.slots[last].clone()
             })
@@ -1713,7 +1735,7 @@ impl Interp {
         if let Some(root) = self.roots.last() {
             let locals = &root.piece.lowered.body.locals;
             let frame = &self.stack[root.frame];
-            if let Some(i) = (0..locals.len()).rev().find(|&i| frame.set[i] && locals[i].name == name) {
+            if let Some(i) = root.lookup().find(|&i| frame.set[i] && locals[i].name == name) {
                 let (f, stale) = (root.frame, root.stale.contains(&name));
                 if stale {
                     self.pull_scoped(&name);

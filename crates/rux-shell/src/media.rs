@@ -330,7 +330,7 @@ fn stir(hit: impl Fn(&[usize]) -> bool) {
 /// new ones, let the gone ones go, apply `loop` and `muted`, decide
 /// `autoplay`, and say what each sound did since it was last looked at.
 /// Gives the handlers to run, with their instance and `event`.
-pub(crate) fn sync(root: &LayoutNode) -> Vec<(String, Option<String>, Value)> {
+pub(crate) fn sync(root: &LayoutNode) -> Vec<(rux_layout::Handler, Option<String>, Value)> {
     let mut found = Vec::new();
     walk(root, &mut Vec::new(), &mut found);
     let mut out = Vec::new();

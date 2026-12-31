@@ -224,7 +224,7 @@ fn a_tap_finds_the_menu_where_it_is_drawn() {
     let mut m = menu([at(None, AnchorSide::Bottom), None, None, at(None, AnchorSide::Left)]);
     m.on_tap = Some("pick".into());
     root.children.push(m);
-    let hit = lay(&root, &[]).hits.into_iter().find(|h| h.on_tap.as_deref() == Some("pick")).expect("tappable");
+    let hit = lay(&root, &[]).hits.into_iter().find(|h| h.on_tap.as_ref().map(|h| h.src()) == Some("pick")).expect("tappable");
     assert_eq!((hit.x, hit.y), (100.0, 70.0));
 }
 

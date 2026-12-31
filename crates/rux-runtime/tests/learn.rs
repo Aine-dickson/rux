@@ -127,7 +127,7 @@ fn step4_writing_through_the_loop_local_is_a_no_op() {
 
     let changed = doc.apply_handler("for t in items { t.done = true; }");
     assert!(!changed, "mutating the loop local reported no change");
-    // The row handler the chapter warns about: `t` is baked in as a copy.
+    // The row handler the chapter warns about: `t` is a copy of the item.
     let tap = r#"let t = { label: "build a task list", done: false }; let i = 1; t.done = !t.done"#;
     assert!(!doc.apply_handler(tap), "writing to the row's `t` reported no change");
     assert!(find_text(&doc.root, "1 / 2"), "the tally did not move");

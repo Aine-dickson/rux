@@ -126,7 +126,7 @@ fn an_async_fn_started_stopped_and_resumed() {
     let mut resumed = 0;
     while resumed < N + 1 {
         for id in engine.collect_answers() {
-            engine.resume_task(id);
+            engine.resume_task(id, &[]);
             resumed += 1;
         }
     }

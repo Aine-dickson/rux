@@ -18,7 +18,7 @@ use std::sync::Arc;
 use crate::rich::{InlineItem, RichText, RunStyle, TextRun};
 use crate::white_space::collapse_runs_into;
 use crate::{
-    Access, AccessRole, Background, Corners, Cursor, Display, Generated, Gesture, ImageContent, Len, Node, Shadows,
+    Access, AccessRole, Background, Corners, Cursor, Display, Generated, Gesture, Handler, ImageContent, Len, Node, Shadows,
     PathContent, PathPaint, Rgba, Sides, TextContent, TouchAction, WhiteSpace,
 };
 
@@ -33,8 +33,8 @@ pub(crate) struct InlinePart {
     pub what: PartWhat,
     /// Its tree path, for its metrics (`query()`).
     pub path: Vec<usize>,
-    pub on_tap: Option<String>,
-    pub gestures: Vec<(Gesture, String)>,
+    pub on_tap: Option<Handler>,
+    pub gestures: Vec<(Gesture, Handler)>,
     pub cursor: Cursor,
     pub app_region: crate::AppRegion,
     pub touch_action: TouchAction,

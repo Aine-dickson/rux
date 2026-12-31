@@ -815,7 +815,7 @@ struct Pinch {
     /// The box's place and size, as they were when the gesture began.
     origin: (f32, f32),
     size: (f32, f32),
-    handlers: Vec<(rux_layout::Gesture, String)>,
+    handlers: Vec<(rux_layout::Gesture, rux_layout::Handler)>,
     instance: Option<String>,
     /// What the last report said, which `@gestureend` repeats.
     last: two_finger::Update,
@@ -826,7 +826,7 @@ struct Pinch {
 struct PadPinch {
     origin: (f32, f32),
     size: (f32, f32),
-    handlers: Vec<(rux_layout::Gesture, String)>,
+    handlers: Vec<(rux_layout::Gesture, rux_layout::Handler)>,
     instance: Option<String>,
     /// The magnification so far, 1 when it began.
     scale: f32,
@@ -838,7 +838,7 @@ struct SecondaryPress {
     button: u8,
     origin: (f32, f32),
     size: (f32, f32),
-    handlers: Vec<(rux_layout::Gesture, String)>,
+    handlers: Vec<(rux_layout::Gesture, rux_layout::Handler)>,
     instance: Option<String>,
 }
 
@@ -856,7 +856,7 @@ struct GesturePress {
     /// The element's width and height, handed over beside the position so a
     /// handler can say how far across it the pointer is.
     size: (f32, f32),
-    handlers: Vec<(rux_layout::Gesture, String)>,
+    handlers: Vec<(rux_layout::Gesture, rux_layout::Handler)>,
     instance: Option<String>,
     /// Where the press landed, in window-global logical px.
     start: (f32, f32),
@@ -2372,7 +2372,7 @@ struct App {
     decimal: char,
     /// `@input`, `@change`, `@focus` and `@blur` waiting to run: handler,
     /// instance, and the `event` it is handed. See [`App::flush_field_events`].
-    field_events: std::collections::VecDeque<(String, Option<String>, rux_reactive::Value)>,
+    field_events: std::collections::VecDeque<(rux_layout::Handler, Option<String>, rux_reactive::Value)>,
     /// Whether the typing key before this one was held, so its `@input` is
     /// too. See [`App::catch_up`].
     typing_held: bool,
@@ -2476,7 +2476,7 @@ struct App {
         String,
         Option<String>,
         Option<String>,
-        Option<String>,
+        Option<rux_layout::Handler>,
         InputKind,
         Option<rux_layout::Moment>,
         Option<rux_layout::Moment>,
@@ -4846,10 +4846,10 @@ impl App {
         let handler = rux_layout::tap_at(&self.hits, px as f32, py as f32)
             .map(|h| {
                 let rect = ((h.frame.0, h.frame.1), (h.frame.2, h.frame.3));
-                (h.on_tap.clone().unwrap_or_default(), h.instance.clone(), rect)
+                (h.on_tap.clone().unwrap_or_else(|| "".into()), h.instance.clone(), rect)
             });
 
-        if let Some((src, instance, (origin, size))) = handler {
+        if let Some((tap, instance, (origin, size))) = handler {
             // Patch in place when the change is display-only; rebuild only when it
             // touches structure/attributes/input values. Either way, repaint.
             //
@@ -4857,7 +4857,7 @@ impl App {
             // component carry identical handler text: the string alone cannot
             // say whose state to run it against.
             let event = self.pointer_event(fx, fy, origin, size, 0);
-            if self.document.apply_handler_with_event(&src, instance.as_deref(), &event) {
+            if self.document.apply_handler_with_event(tap, instance.as_deref(), &event) {
                 self.request_redraw();
             }
             self.adopt_element_requests();
@@ -5079,7 +5079,7 @@ impl App {
         }
         let coasting = self.fling.is_some() || !self.glides.is_empty() || self.wheel_snap.is_some();
         let now = Instant::now();
-        let mut due: Vec<(String, Option<String>, Offset, Offset, (f32, f32))> = Vec::new();
+        let mut due: Vec<(rux_layout::Handler, Option<String>, Offset, Offset, (f32, f32))> = Vec::new();
         let mut seen = std::mem::take(&mut self.scroll_seen);
         let mut live: Vec<Vec<usize>> = Vec::new();
         for r in &self.scrolls {
@@ -6449,7 +6449,7 @@ impl App {
     }
 
     /// Run one `@key` body; whether it took the key.
-    fn run_key(&mut self, body: &str, instance: Option<&str>, event: &rux_reactive::Value) -> bool {
+    fn run_key(&mut self, body: &rux_layout::Handler, instance: Option<&str>, event: &rux_reactive::Value) -> bool {
         let stop = self.document.dispatch_key(body, instance, event);
         // What it asked of an element happens now, before the next key. Left
         // for the next paint, a selection it set landed after the keys already
@@ -6523,7 +6523,7 @@ impl App {
     /// innermost first, each with the instance its body runs in. The focused
     /// one is the text field with the caret, or what keyboard focus is on, or
     /// with neither the root alone.
-    fn key_chain(&self) -> Vec<(Option<String>, Option<String>)> {
+    fn key_chain(&self) -> Vec<(Option<rux_layout::Handler>, Option<String>)> {
         fn find_field<'a>(
             node: &'a rux_layout::Node,
             target: (&str, Option<&str>, Option<&str>),
@@ -6917,7 +6917,7 @@ impl App {
         let chosen: Vec<rux_reactive::Value> =
             files.unwrap_or_default().into_iter().map(files::to_value).collect();
         if chosen.is_empty() {
-            self.queue_field_event_in(input.on_cancel.as_deref(), input.instance, rux_reactive::Value::Null);
+            self.queue_field_event_in(input.on_cancel.as_ref(), input.instance, rux_reactive::Value::Null);
         } else {
             let value = if input.multiple {
                 rux_reactive::Value::list(chosen)
@@ -6925,7 +6925,7 @@ impl App {
                 chosen.into_iter().next().unwrap_or(rux_reactive::Value::Null)
             };
             self.document.apply_value_in(&input.model, input.row.as_deref(), input.instance.as_deref(), &value);
-            self.queue_field_event_in(input.on_change.as_deref(), input.instance, value);
+            self.queue_field_event_in(input.on_change.as_ref(), input.instance, value);
         }
         self.request_redraw();
     }
@@ -7037,7 +7037,7 @@ impl App {
             }
             let written = self.document.value_in(&model, row.as_deref(), instance.as_deref());
             if written != old {
-                self.queue_input_event(field.on_input.as_deref(), &written, edit, &inserted_text(&shown, &value));
+                self.queue_input_event(field.on_input.as_ref(), &written, edit, &inserted_text(&shown, &value));
             }
             self.typed_draft = Some((value.clone(), written));
             self.document.set_draft(Some(value.clone()));
@@ -7045,7 +7045,7 @@ impl App {
         }
         self.document.apply_edit_in(&model, row.as_deref(), instance.as_deref(), &value);
         if value != old {
-            self.queue_input_event(field.on_input.as_deref(), &value, edit, &inserted_text(&shown, &value));
+            self.queue_input_event(field.on_input.as_ref(), &value, edit, &inserted_text(&shown, &value));
         }
         Some((value, caret))
     }
@@ -7062,7 +7062,7 @@ impl App {
     ///
     /// A number field hands over its number, not the text it came from, so
     /// `event.value` is what the signal holds.
-    fn queue_field_event(&mut self, body: Option<&str>, value: &str) {
+    fn queue_field_event(&mut self, body: Option<&rux_layout::Handler>, value: &str) {
         if body.is_none() {
             return;
         }
@@ -7080,7 +7080,7 @@ impl App {
     /// event also says what kind of edit it was: `event.kind`, so an app
     /// keeping its own undo can leave the field's own undos out of it
     /// (Tracer's AW-050).
-    fn queue_input_event(&mut self, body: Option<&str>, value: &str, kind: &str, data: &str) {
+    fn queue_input_event(&mut self, body: Option<&rux_layout::Handler>, value: &str, kind: &str, data: &str) {
         let before = self.field_events.len();
         self.queue_field_event(body, value);
         if self.field_events.len() > before {
@@ -7095,13 +7095,13 @@ impl App {
 
     fn queue_field_event_in(
         &mut self,
-        body: Option<&str>,
+        body: Option<&rux_layout::Handler>,
         instance: Option<String>,
         value: rux_reactive::Value,
     ) {
         let Some(body) = body else { return };
         let event = rux_reactive::Value::map(vec![("value".to_string(), value)]);
-        self.field_events.push_back((body.to_string(), instance, event));
+        self.field_events.push_back((body.clone(), instance, event));
     }
 
     /// Bring the `<audio>` elements' sounds in step with the tree, and queue
@@ -7244,7 +7244,7 @@ impl App {
                 &model,
                 self.focused_row.as_deref(),
                 self.focused_instance.as_deref(),
-                on_input.as_deref(),
+                on_input.as_ref(),
             );
             if before.is_some() && !self.document.has_held_update() {
                 self.reseat_caret(before);
@@ -7336,7 +7336,7 @@ impl App {
         instance: Option<String>,
         option: &str,
         numeric: bool,
-        on_change: Option<String>,
+        on_change: Option<rux_layout::Handler>,
     ) {
         let before = self.document.value_in(model, row.as_deref(), instance.as_deref());
         // Options written as numbers write a number, and `@change` carries one.
@@ -7352,7 +7352,7 @@ impl App {
                 Some(n) => rux_reactive::Value::Number(n),
                 None => rux_reactive::Value::Text(option.to_string()),
             };
-            self.queue_field_event_in(on_change.as_deref(), instance, value);
+            self.queue_field_event_in(on_change.as_ref(), instance, value);
         }
     }
 
@@ -7367,7 +7367,7 @@ impl App {
         let value = self.focused_signal_text();
         if self.committed.as_deref() != Some(value.as_str()) {
             let change = self.focused_field.on_change.clone();
-            self.queue_field_event(change.as_deref(), &value);
+            self.queue_field_event(change.as_ref(), &value);
             self.committed = Some(value);
         }
     }
@@ -7777,7 +7777,7 @@ impl App {
                 self.commit_focused();
                 let blur = self.focused_field.on_blur.clone();
                 let value = self.focused_signal_text();
-                self.queue_field_event(blur.as_deref(), &value);
+                self.queue_field_event(blur.as_ref(), &value);
             }
             // A draft ends with its field. The document drops its own copy
             // when its focus moves.
@@ -7827,7 +7827,7 @@ impl App {
             if self.focused.is_some() {
                 let value = self.focused_signal_text();
                 let focus = self.focused_field.on_focus.clone();
-                self.queue_field_event(focus.as_deref(), &value);
+                self.queue_field_event(focus.as_ref(), &value);
                 self.focus_value = Some(value.clone());
                 self.committed = Some(value);
             }
@@ -9836,14 +9836,14 @@ impl ApplicationHandler<RuxEvent> for App {
                     } else {
                         self.document.apply_edit_in(&model, row.as_deref(), instance.as_deref(), &value);
                         let text = rux_reactive::Value::Text(value);
-                        if let Some(body) = field.on_input.as_deref() {
+                        if let Some(body) = field.on_input.as_ref() {
                             let event = rux_reactive::Value::map(vec![
                                 ("value".to_string(), text.clone()),
                                 ("kind".to_string(), rux_reactive::Value::Text("autofill".to_string())),
                             ]);
-                            self.field_events.push_back((body.to_string(), instance.clone(), event));
+                            self.field_events.push_back((body.clone(), instance.clone(), event));
                         }
-                        self.queue_field_event_in(field.on_change.as_deref(), instance, text);
+                        self.queue_field_event_in(field.on_change.as_ref(), instance, text);
                     }
                     self.request_redraw();
                 }
@@ -11819,9 +11819,10 @@ fn web_coarse() -> bool {
 /// Where `old`, focused at `at`, is in `now`, a fresh layout's focusables.
 ///
 /// Known by what it is: a text field by its model, row and instance, a box by
-/// its handler and instance, a select or file input by its model. Of several
-/// alike (rows repeating one handler), the one at the same tree path, else the
-/// nearest to where it was; of none, a box at its tree path.
+/// its handler, the row that is in and its instance, a select or file input
+/// by its model. Of several alike (rows without a key repeating one handler),
+/// the one at the same tree path, else the nearest to where it was; of none, a
+/// box at its tree path.
 fn refind_focus(old: &FocusItem, at: usize, now: &[FocusItem]) -> Option<usize> {
     let same = |a: &FocusKind, b: &FocusKind| match (a, b) {
         (
@@ -11837,7 +11838,7 @@ fn refind_focus(old: &FocusItem, at: usize, now: &[FocusItem]) -> Option<usize> 
             FocusKind::Select { model: m2, row: r2, instance: i2, .. },
         ) => m1 == m2 && r1 == r2 && i1 == i2,
         (FocusKind::Activate { on_tap: t1, instance: i1 }, FocusKind::Activate { on_tap: t2, instance: i2 }) => {
-            t1 == t2 && i1 == i2
+            t1.same_place(t2) && i1 == i2
         }
         _ => false,
     };
@@ -11850,8 +11851,8 @@ fn refind_focus(old: &FocusItem, at: usize, now: &[FocusItem]) -> Option<usize> 
     if let Some(i) = alike.into_iter().min_by_key(|&i| i.abs_diff(at)) {
         return Some(i);
     }
-    // A row's handler carries the row's values, so one whose data changed
-    // has a new handler: the box at its path is still it.
+    // A row without a key is known by its values, so one whose data changed
+    // is another row: the box at its path is still it.
     let path = old.path.as_ref()?;
     now.iter().position(|it| matches!(it.kind, FocusKind::Activate { .. }) && it.path.as_ref() == Some(path))
 }
@@ -17219,6 +17220,31 @@ mod focus_tests {
         let changed = [tap_item("open(1, true)", &[0]), tap_item("open(2)", &[1])];
         assert_eq!(refind_focus(&rows[0], 0, &changed), Some(0));
         assert_eq!(refind_focus(&field_item("q"), 0, &rows), None, "gone, so unfocused");
+    }
+
+    /// The rows of a list share their handler's code. Focus goes with the row,
+    /// also when its values moved with it, and stays when only they did.
+    #[test]
+    fn focus_goes_with_its_row_though_every_row_has_the_same_handler() {
+        let rows = |doc: &rux_runtime::Document| -> Vec<FocusItem> {
+            let taps = doc.root.children.iter().enumerate();
+            taps.map(|(i, n)| FocusItem {
+                kind: FocusKind::Activate { on_tap: n.on_tap.clone().expect("a tap"), instance: None },
+                ..tap_item("", &[i])
+            })
+            .collect()
+        };
+        let mut doc = rux_runtime::Document::from_source(
+            "<template><screen><view r-for=\"it in items\" r-key=\"it.id\" @tap=\"pick(it.name)\"><text>{{ it.name }}</text></view></screen></template>\n\
+             <script>\nlet items = signal([{ id: 1, name: \"a\" }, { id: 2, name: \"b\" }, { id: 3, name: \"c\" }]);\nlet got = signal(\"\");\nfn pick(n) { got = n; }\n</script>",
+        )
+        .expect("loads");
+        let before = rows(&doc);
+        assert!(doc.apply_handler("items = [items[1], { id: 1, name: \"z\" }, items[2]];"));
+        let after = rows(&doc);
+        assert_eq!(refind_focus(&before[0], 0, &after), Some(1), "row 1 moved down, and has a new name");
+        assert_eq!(refind_focus(&before[1], 1, &after), Some(0), "row 2 moved up");
+        assert_eq!(refind_focus(&before[2], 2, &after), Some(2));
     }
 }
 

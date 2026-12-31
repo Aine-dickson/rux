@@ -47,7 +47,7 @@ struct Field {
     model: String,
     row: Option<String>,
     instance: Option<String>,
-    on_input: Option<String>,
+    on_input: Option<rux_layout::Handler>,
 }
 
 fn field(doc: &Document, model: &str) -> Field {
@@ -87,7 +87,7 @@ fn key(doc: &mut Document, f: &Field, c: char) {
 
 /// One key while more are waiting.
 fn held_key(doc: &mut Document, f: &Field, c: char) {
-    let held = doc.hold_typing_in(&f.model, f.row.as_deref(), f.instance.as_deref(), f.on_input.as_deref());
+    let held = doc.hold_typing_in(&f.model, f.row.as_deref(), f.instance.as_deref(), f.on_input.as_ref());
     assert!(held, "{} may be held", f.model);
     key(doc, f, c);
 }

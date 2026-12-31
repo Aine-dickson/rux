@@ -1960,38 +1960,10 @@ fn encode(s: &str) -> String {
     out
 }
 
-/// `src` without the `let __name = "...";` locals the runtime writes in front of
-/// a handler (which boundary it was written in, which one a `retry()` is for):
-/// they are plumbing, and an author reading "handler failed" wants the call.
-fn without_plumbing(src: &str) -> &str {
-    let mut src = src.trim_start();
-    while let Some(rest) = src.strip_prefix("let __") {
-        let Some(quote) = rest.find("= \"") else { break };
-        let mut chars = rest[quote + 3..].char_indices();
-        let mut end = None;
-        while let Some((i, c)) = chars.next() {
-            match c {
-                '\\' => {
-                    chars.next();
-                }
-                '"' => {
-                    end = Some(quote + 3 + i + 1);
-                    break;
-                }
-                _ => {}
-            }
-        }
-        let Some(end) = end else { break };
-        let Some(after) = rest[end..].trim_start().strip_prefix(';') else { break };
-        src = after.trim_start();
-    }
-    src
-}
-
 /// Collapse an expression to one short line for a message, a handler can be a
 /// multi-line block, and the overlay has one line to spend on it.
 fn trim_expr(src: &str) -> String {
-    let flat: String = without_plumbing(src).split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat: String = src.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() > 60 {
         format!("{}…", flat.chars().take(60).collect::<String>())
     } else {
@@ -3030,23 +3002,39 @@ impl Engine {
         self.ir.callbacks.len()
     }
 
+    /// Whether a function reads `name` without declaring it, and so finds it
+    /// among the locals of whatever calls it. May say so of a name only an
+    /// expression reads that way.
+    pub fn found_by_name(&self, name: &str) -> bool {
+        self.ir.unit().outer.iter().any(|n| n == name)
+    }
+
     /// Whether task `id` is still waiting.
     pub fn has_task(&self, id: u64) -> bool {
         self.ir.has_task(id)
     }
 
-    /// Go on with task `id` at document level, reporting which signals it
-    /// changed.
-    pub fn resume_task(&mut self, id: u64) -> HashSet<String> {
-        let (_, changed) = self.tracking(|e| e.ir.resume(id, &[], true));
+    /// Go on with task `id` at document level, with the `locals` the handler
+    /// that started it had, reporting which signals it changed.
+    pub fn resume_task(&mut self, id: u64, locals: &[(String, Value)]) -> HashSet<String> {
+        let (_, changed) = self.tracking(|e| e.ir.resume(id, locals, true));
         changed
     }
 
     /// Go on with task `id` inside a component instance whose state is
     /// `locals`, as [`Engine::run_scoped_handler`] runs a handler: the
     /// instance's variables afterwards, and which document signals changed.
-    pub fn resume_scoped_task(&mut self, id: u64, locals: &[(String, Value)]) -> (Vec<(String, Value)>, HashSet<String>) {
+    /// `own` is as for [`run_scoped_handler_with`](Self::run_scoped_handler_with).
+    pub fn resume_scoped_task(
+        &mut self,
+        id: u64,
+        locals: &[(String, Value)],
+        own: usize,
+    ) -> (Vec<(String, Value)>, HashSet<String>) {
+        self.ir.own_given = Some(own);
         let (after, changed) = self.tracking(|e| e.ir.resume(id, locals, true));
+        // Still there when there was no such task.
+        self.ir.own_given = None;
         let after = match after {
             Some(after) => locals.iter().map(|(n, _)| n.clone()).zip(after.iter().map(interp::V::to_value)).collect(),
             None => locals.to_vec(),
@@ -3154,7 +3142,24 @@ impl Engine {
         src: &str,
         locals: &[(String, Value)],
     ) -> (Vec<(String, Value)>, HashSet<String>) {
+        self.run_scoped_handler_with(src, locals, locals.len())
+    }
+
+    /// [`run_scoped_handler`](Self::run_scoped_handler) where only the first
+    /// `own` of `locals` are the instance's. The rest are the handler's own,
+    /// its `event` and its rows' variables. One named like the instance's
+    /// state hides it from the handler, but not from a `fn` it calls, and
+    /// writing to it does not change the state.
+    pub fn run_scoped_handler_with(
+        &mut self,
+        src: &str,
+        locals: &[(String, Value)],
+        own: usize,
+    ) -> (Vec<(String, Value)>, HashSet<String>) {
+        self.ir.own_given = Some(own);
         let ((ran, after), changed) = self.tracking(|e| e.run(src, locals, Said::Handler));
+        // Still there when the text did not parse.
+        self.ir.own_given = None;
         let after: Vec<(String, Value)> = locals.iter().map(|(n, _)| n.clone()).zip(after).collect();
         if ran.is_none() {
             return (after, HashSet::new());
@@ -3884,7 +3889,7 @@ mod tests {
     }
 
     /// `null` leaves script as `Value::Null`, not the empty text, and comes
-    /// back as `null`: in scope, and baked into a handler as a literal.
+    /// back as `null`: in scope, and written as a literal.
     #[test]
     fn null_survives_the_trip_out_of_script_and_back() {
         let mut e = engine();
@@ -3894,8 +3899,8 @@ mod tests {
         assert_eq!(row, Value::map(vec![("title".into(), Value::Text("a".into())), ("note".into(), Value::Null)]));
         let locals = [("row".to_string(), row.clone())];
         assert_eq!(e.eval_value("row?.note ?? \"none\"", &locals), Some(Value::Text("none".into())));
-        let baked = format!("let row = {}; row.note == null", row.to_rhai_literal());
-        assert_eq!(e.eval_value(&baked, &[]), Some(Value::Bool(true)));
+        let written = format!("let row = {}; row.note == null", row.to_rhai_literal());
+        assert_eq!(e.eval_value(&written, &[]), Some(Value::Bool(true)));
     }
 
     /// The JS names for operations rhai already had under other names, plus the
@@ -4598,15 +4603,6 @@ mod tests {
         let _ = take_warnings();
         assert_eq!(e.eval_display("query(\".card\").length", &[]), "");
         assert_eq!(take_warnings().len(), 1);
-    }
-
-    #[test]
-    fn a_report_leaves_out_the_locals_the_runtime_wrote_in_front_of_a_handler() {
-        assert_eq!(trim_expr("let __caught_by = \"|0.1.\"; go()"), "go()");
-        assert_eq!(trim_expr("let __boundary = \"a\\\"b\"; let __caught_by = \"k\"; save(item)"), "save(item)");
-        // A row's own local is the author's, and stays.
-        assert_eq!(trim_expr("let item = 3; pick(item)"), "let item = 3; pick(item)");
-        assert_eq!(trim_expr("go()"), "go()");
     }
 }
 

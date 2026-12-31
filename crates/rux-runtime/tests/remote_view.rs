@@ -208,7 +208,7 @@ fn with_card(card: &str, attrs: &str) -> (Document, String) {
     (doc, ask.key)
 }
 
-fn first_tap(node: &rux_layout::Node) -> Option<(String, Option<String>)> {
+fn first_tap(node: &rux_layout::Node) -> Option<(rux_layout::Handler, Option<String>)> {
     if let Some(h) = &node.on_tap {
         return Some((h.clone(), node.instance.clone()));
     }
@@ -228,7 +228,7 @@ fn the_document_that_comes_is_drawn_in_the_view_in_place_of_its_children() {
 fn a_tap_in_the_view_runs_the_documents_handler_not_the_pages_of_the_same_name() {
     let (mut doc, key) = with_card(TAPPER, "");
     let (handler, instance) = first_tap(&doc.root).expect("the card has a tap");
-    assert!(handler.starts_with('\u{1}'), "its handler is not the page's to run: {handler:?}");
+    assert!(handler.src().starts_with('\u{1}'), "its handler is not the page's to run: {handler:?}");
     assert!(doc.apply_handler_in(&handler, instance.as_deref()));
     let s = shown(&doc);
     assert!(s.contains("tapped") && s.contains("page says page"), "{s}");
@@ -449,7 +449,7 @@ fn measure_what_a_shown_document_holds() {
     drop(held);
 }
 
-fn taps(node: &rux_layout::Node, out: &mut Vec<(String, Option<String>)>) {
+fn taps(node: &rux_layout::Node, out: &mut Vec<(rux_layout::Handler, Option<String>)>) {
     if let Some(h) = &node.on_tap {
         out.push((h.clone(), node.instance.clone()));
     }
@@ -561,7 +561,7 @@ fn a_drag_inside_the_document_runs_its_handlers_with_its_data_and_its_own_group(
     let data = doc.eval_literal(source.data.as_deref().unwrap()).expect("the document's own value");
     assert!(format!("{data:?}").contains('7'), "{data:?}");
     // The handler runs in the document, and the group it hears is its own.
-    let start = source.handler(rux_layout::DragEvent::Start).expect("start").to_string();
+    let start = source.handler(rux_layout::DragEvent::Start).expect("start").clone();
     let event = rux_reactive::Value::map(vec![
         ("group".to_string(), rux_reactive::Value::Text(source.group.clone().unwrap())),
         ("data".to_string(), data),

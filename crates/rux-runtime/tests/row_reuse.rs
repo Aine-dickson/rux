@@ -112,8 +112,8 @@ fn a_moved_row_writes_to_where_it_now_is() {
     assert!(all_text(&d).contains(&"typed".to_string()), "items[0] is the row typed into");
 }
 
-/// A handler is baked with the row's place inside it, so a row that has one
-/// and moved is built again rather than tapping the wrong item.
+/// A handler reads its row when it runs, so one of a row that moved taps the
+/// item the row shows.
 #[test]
 fn a_moved_row_with_a_handler_taps_its_own_item() {
     let mut d = doc(

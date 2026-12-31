@@ -413,7 +413,7 @@ fn a_hidden_box_draws_nothing_but_a_visible_child_does() {
         })
         .collect();
     assert_eq!(fills, [1.0], "only the visible child draws");
-    let taps: Vec<&str> = out.hits.iter().filter_map(|h| h.on_tap.as_deref()).collect();
+    let taps: Vec<&str> = out.hits.iter().filter_map(|h| h.on_tap.as_ref().map(|h| h.src())).collect();
     assert_eq!(taps, ["b()"]);
     assert!(out.metrics.iter().any(|m| *m.path == [0] && m.width == 100.0), "still measured");
 }
@@ -647,7 +647,7 @@ fn a_backdrop_under_pointer_events_none_lets_the_tap_through() {
     let mut c = cover();
     c.style.no_pointer = true;
     let out = under(c);
-    assert_eq!(tap_at(&out.hits, 10.0, 10.0).and_then(|h| h.on_tap.as_deref()), Some("go()"));
+    assert_eq!(tap_at(&out.hits, 10.0, 10.0).and_then(|h| h.on_tap.as_ref().map(|h| h.src())), Some("go()"));
 }
 
 /// A tap on something inside a button is the button's, as a click bubbles,
@@ -667,7 +667,7 @@ fn a_tap_inside_a_box_goes_to_its_nearest_handler() {
     // The children stack: the plain one at the top, the dragged one under it.
     for y in [5.0, 25.0] {
         let tap = tap_at(&out.hits, 5.0, y).expect("the button");
-        assert_eq!(tap.on_tap.as_deref(), Some("go()"), "at {y}");
+        assert_eq!(tap.on_tap.as_ref().map(|h| h.src()), Some("go()"), "at {y}");
         assert_eq!(cursor_at(&out.hits, 5.0, y), Cursor::Pointer, "at {y}");
     }
     assert!(gesture_at(&out.hits, 5.0, 5.0).is_none(), "the plain child has no drag");
@@ -699,9 +699,9 @@ fn contextmenu_and_doubletap_have_their_own_owners() {
     let body = |h: Option<&HitRegion>, g: Gesture| {
         h.and_then(|h| h.gestures.iter().find(|(k, _)| *k == g).map(|(_, b)| b.clone()))
     };
-    assert_eq!(body(context_at(&out.hits, 5.0, 5.0), Gesture::ContextMenu).as_deref(), Some("inner()"));
-    assert_eq!(body(context_at(&out.hits, 30.0, 30.0), Gesture::ContextMenu).as_deref(), Some("outer()"));
-    assert_eq!(body(double_at(&out.hits, 5.0, 5.0), Gesture::DoubleTap).as_deref(), Some("open()"));
+    assert_eq!(body(context_at(&out.hits, 5.0, 5.0), Gesture::ContextMenu).as_ref().map(|h| h.src()), Some("inner()"));
+    assert_eq!(body(context_at(&out.hits, 30.0, 30.0), Gesture::ContextMenu).as_ref().map(|h| h.src()), Some("outer()"));
+    assert_eq!(body(double_at(&out.hits, 5.0, 5.0), Gesture::DoubleTap).as_ref().map(|h| h.src()), Some("open()"));
     assert!(context_at(&out.hits, 80.0, 80.0).is_none(), "the list has no menu");
     // The press family belongs to the list, whatever the row declared.
     let press = gesture_at(&out.hits, 5.0, 5.0).expect("the list drags");
@@ -795,9 +795,9 @@ fn wheel_has_its_own_owner_and_starts_no_press() {
     let body = |h: Option<&HitRegion>| {
         h.and_then(|h| h.gestures.iter().find(|(k, _)| *k == Gesture::Wheel).map(|(_, b)| b.clone()))
     };
-    assert_eq!(body(wheel_at(&out.hits, 5.0, 5.0)).as_deref(), Some("pan(event)"));
-    assert_eq!(body(wheel_at(&out.hits, 5.0, 30.0)).as_deref(), Some("zoom(event)"), "a plain child reaches its parent's");
-    assert_eq!(body(wheel_at(&out.hits, 90.0, 90.0)).as_deref(), Some("zoom(event)"));
+    assert_eq!(body(wheel_at(&out.hits, 5.0, 5.0)).as_ref().map(|h| h.src()), Some("pan(event)"));
+    assert_eq!(body(wheel_at(&out.hits, 5.0, 30.0)).as_ref().map(|h| h.src()), Some("zoom(event)"), "a plain child reaches its parent's");
+    assert_eq!(body(wheel_at(&out.hits, 90.0, 90.0)).as_ref().map(|h| h.src()), Some("zoom(event)"));
     assert!(gesture_at(&out.hits, 5.0, 5.0).is_none(), "a wheel is not a press");
 }
 
@@ -815,8 +815,8 @@ fn pointermove_has_its_own_owner_and_starts_no_press() {
     let body = |h: Option<&HitRegion>| {
         h.and_then(|h| h.gestures.iter().find(|(k, _)| *k == Gesture::PointerMove).map(|(_, b)| b.clone()))
     };
-    assert_eq!(body(move_at(&out.hits, 5.0, 5.0)).as_deref(), Some("pick(event)"), "a plain child reaches its parent's");
-    assert_eq!(body(move_at(&out.hits, 90.0, 90.0)).as_deref(), Some("pick(event)"));
+    assert_eq!(body(move_at(&out.hits, 5.0, 5.0)).as_ref().map(|h| h.src()), Some("pick(event)"), "a plain child reaches its parent's");
+    assert_eq!(body(move_at(&out.hits, 90.0, 90.0)).as_ref().map(|h| h.src()), Some("pick(event)"));
     assert!(move_at(&out.hits, 150.0, 50.0).is_none());
     assert!(gesture_at(&out.hits, 5.0, 5.0).is_none(), "a move is not a press");
     assert_eq!(Gesture::from_attr("pointermove"), Some(Gesture::PointerMove));

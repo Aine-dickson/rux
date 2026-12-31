@@ -143,10 +143,10 @@ fn a_box_is_drawn_where_the_text_engine_put_it() {
 fn a_tappable_run_answers_at_its_words() {
     let (out, _) = lay_out(sentence());
     let text = out.paints.iter().find_map(|p| if let Paint::Text(t) = p { Some(t) } else { None }).unwrap();
-    let hit = out.hits.iter().find(|h| h.on_tap.as_deref() == Some("open()")).expect("a region for the run");
+    let hit = out.hits.iter().find(|h| h.on_tap.as_ref().map(|h| h.src()) == Some("open()")).expect("a region for the run");
     assert_eq!((hit.x, hit.y, hit.width, hit.height), (text.x + 90.0, text.y, 50.0, 20.0));
     assert_eq!(out.hits.iter().filter(|h| h.on_tap.is_some() || !h.gestures.is_empty()).count(), 1, "only the run answers taps");
-    assert!(out.focusables.iter().any(|f| matches!(&f.kind, FocusKind::Activate { on_tap, .. } if on_tap == "open()")));
+    assert!(out.focusables.iter().any(|f| matches!(&f.kind, FocusKind::Activate { on_tap, .. } if on_tap.src() == "open()")));
     let buttons: Vec<_> = out.access.iter().filter(|a| a.access.role == AccessRole::Button).collect();
     assert_eq!(buttons.len(), 1);
     assert_eq!(buttons[0].x, text.x + 90.0);

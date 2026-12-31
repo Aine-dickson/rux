@@ -152,7 +152,7 @@ fn settle(e: &mut Engine) -> Vec<u64> {
         let ready = e.collect_answers();
         if !ready.is_empty() {
             for id in &ready {
-                e.resume_task(*id);
+                e.resume_task(*id, &[]);
             }
             return ready;
         }
@@ -212,7 +212,7 @@ fn resuming_reports_what_the_task_changed() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(2));
     }
-    let changed = e.resume_task(id);
+    let changed = e.resume_task(id, &[]);
     assert!(changed.contains("b") && !changed.contains("a"), "{changed:?}");
 }
 

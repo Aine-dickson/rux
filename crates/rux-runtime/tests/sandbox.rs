@@ -184,7 +184,7 @@ fn a_tap_caught_by_a_boundary_is_still_listed_after_the_press_is_restyled() {
                <script>\nfn boom() { throw \"no orders\"; }\n</script>\n<style>\n.b:active { opacity: 0.5; }\n</style>";
     let mut doc = Document::from_source(src).expect("loads");
     doc.set_interaction(InteractionState { active: Some(vec![0]), ..InteractionState::default() });
-    fn on_tap(node: &rux_layout::Node) -> Option<String> {
+    fn on_tap(node: &rux_layout::Node) -> Option<rux_layout::Handler> {
         node.on_tap.clone().or_else(|| node.children.iter().find_map(on_tap))
     }
     let handler = on_tap(&doc.root).expect("a handler");

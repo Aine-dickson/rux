@@ -192,9 +192,9 @@ after an `await` reaches it, a page's included. A run that fails its own
 instance away leaves nothing behind: `apply_timer_requests` and `own_tasks`
 skip a timer and drop a task of an instance that is no longer in the tree
 (`Document::is_gone`). `retry()` counts in a sink the runtime takes after a handler;
-the boundary is read back from the `__boundary` local the build baked into the
-fallback's handler (`rux_style::boundary_of_handler`). A handler written in a
-boundary's children is baked with `__caught_by`, the boundary's key
+the boundary is read from the scope the fallback's handler carries
+(`rux_style::boundary_of_handler`). The scope of a handler written in a
+boundary's children has that boundary's key
 (`rux_style::catcher_of_handler`), which wins over its instance's boundary, so
 a page's own handler fails the boundary around it. `rux check` builds each
 fallback once with a stand-in error (`rux_style::check_hidden_fallbacks`) and

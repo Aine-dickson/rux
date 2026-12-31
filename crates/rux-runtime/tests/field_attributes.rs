@@ -47,10 +47,10 @@ fn every_attribute_reaches_the_field() {
     assert_eq!(field.keyboard, Keyboard::Numeric);
     assert_eq!(field.enter_key, EnterKey::Go);
     assert!(field.autofocus && field.readonly && !field.disabled);
-    assert_eq!(field.on_input.as_deref(), Some("n = 1"));
-    assert_eq!(field.on_change.as_deref(), Some("n = 2"));
-    assert_eq!(field.on_focus.as_deref(), Some("n = 3"));
-    assert_eq!(field.on_blur.as_deref(), Some("n = 4"));
+    assert_eq!(field.on_input.as_ref().map(|h| h.src()), Some("n = 1"));
+    assert_eq!(field.on_change.as_ref().map(|h| h.src()), Some("n = 2"));
+    assert_eq!(field.on_focus.as_ref().map(|h| h.src()), Some("n = 3"));
+    assert_eq!(field.on_blur.as_ref().map(|h| h.src()), Some("n = 4"));
     // And the layout hands them to the shell, on the region it focuses.
     let layout = laid_out(&d);
     let region = layout.focuses.iter().find(|f| f.model == "code").expect("focusable");

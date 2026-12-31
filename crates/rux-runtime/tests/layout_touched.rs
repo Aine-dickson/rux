@@ -50,7 +50,7 @@ fn a_change_builds_only_what_it_reaches() {
     frame(&d, &mut layout, &mut text);
     assert_eq!(layout.taken_whole(), 0, "the first frame builds everything");
     for (i, change) in ["time = 10;", "tool = \"b\";", "title = \"world\";", "time = 20; tool = \"c\";"].iter().enumerate() {
-        assert!(d.apply_handler(change));
+        assert!(d.apply_handler(*change));
         frame(&d, &mut layout, &mut text);
         assert!(layout.taken_whole() > 0, "change {i} took nothing whole");
     }

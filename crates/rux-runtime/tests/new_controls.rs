@@ -458,7 +458,7 @@ fn a_slider_in_a_row_writes_through_the_loop_variable() {
     assert!(!problems(&d).contains("level: Error"), "{}", problems(&d));
     let tap = |d: &Document, row: usize| {
         let mut found = Vec::new();
-        fn walk(n: &Node, out: &mut Vec<String>) {
+        fn walk(n: &Node, out: &mut Vec<rux_layout::Handler>) {
             if n.access.role == rux_layout::AccessRole::Slider {
                 out.push(n.on_tap.clone().expect("a tap handler"));
             }
@@ -557,9 +557,9 @@ fn a_positioned_node_in_a_scroller_does_not_take_taps_in_the_pane_below() {
     let layout = laid_out(&d);
     let at = |y: f32| rux_layout::tap_at(&layout.hits, 50.0, y).and_then(|h| h.on_tap.clone());
     // Inside the scroller, at the node: the node.
-    assert!(at(150.0).is_some_and(|t| t.contains("on_node")), "{:?}", at(150.0));
+    assert!(at(150.0).is_some_and(|t| t.src().contains("on_node")), "{:?}", at(150.0));
     // Below the scroller's edge (y = 300), where the pane is: the pane.
-    assert!(at(500.0).is_some_and(|t| t.contains("on_pane")), "{:?}", at(500.0));
+    assert!(at(500.0).is_some_and(|t| t.src().contains("on_pane")), "{:?}", at(500.0));
 }
 
 // Mava MS-043 follow-up: the same shape, the node carrying a `transform`
@@ -579,8 +579,8 @@ fn a_transformed_positioned_node_in_a_scroller_does_not_take_taps_in_the_pane_be
     );
     let layout = laid_out(&d);
     let at = |y: f32| rux_layout::tap_at(&layout.hits, 50.0, y).and_then(|h| h.on_tap.clone());
-    assert!(at(150.0).is_some_and(|t| t.contains("on_node")), "{:?}", at(150.0));
-    assert!(at(500.0).is_some_and(|t| t.contains("on_pane")), "{:?}", at(500.0));
+    assert!(at(150.0).is_some_and(|t| t.src().contains("on_node")), "{:?}", at(150.0));
+    assert!(at(500.0).is_some_and(|t| t.src().contains("on_pane")), "{:?}", at(500.0));
 }
 
 /// Mava L-056: `border-radius: var(--r)` is not called "not a length" while

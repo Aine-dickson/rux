@@ -18,7 +18,8 @@ use lightningcss::rules::CssRule;
 use lightningcss::stylesheet::{ParserOptions, PrinterOptions, StyleSheet};
 use lightningcss::traits::ToCss;
 use rux_layout::{
-    Access, AccessRole, Align, Axis, Background, BoxShadow, Cursor, Display, Gradient, GridPlace, ImageContent, Justify,
+    Access, AccessRole, Align, Axis, Background, BoxShadow, Cursor, Display, Gradient, GridPlace, Handler, ImageContent,
+    Justify,
     Len, Node as LayoutNode, Overflow, Position, Rgba, SelectionStyle, Sides, Style, TextAlign, TextContent,
     TextWrap, TouchAction, Track, TrackSide,
 };
@@ -52,6 +53,9 @@ mod color;
 mod layer;
 mod logical;
 mod prop_reads;
+mod row_scope;
+pub use row_scope::{boundary_of_handler, catcher_of_handler, handler_code, handler_in_row, handler_names};
+use row_scope::{handler, live_target, within, RowScope};
 pub use prop_reads::{names_any, names_of_props};
 
 /// Whether a declaration is one a browser would keep, asked before the cascade.
@@ -340,6 +344,8 @@ pub struct ListCtx {
     ancestors: Vec<AncNode>,
     inherited: Inherited,
     locals: Locals,
+    /// What handlers built there are in the scope of. See [`RowScope`].
+    scope: row_scope::Current,
     /// The unkeyed row it is in, if any, which everything inside it is
     /// identified by. See [`only_by_position`].
     row: Option<String>,
@@ -489,6 +495,8 @@ pub struct CompCtx {
     comp_tag: String,
     tpl_path: Vec<usize>,
     parent_locals: Locals,
+    /// As [`ListCtx`]'s, for its listeners.
+    scope: row_scope::Current,
     ancestors: Vec<AncNode>,
     inherited: Inherited,
     /// The instance the tag is written in, and the row it is in.
@@ -561,6 +569,8 @@ pub struct StyledCtx {
     prev: Vec<ElemDesc>,
     inherited: Inherited,
     locals: Locals,
+    /// As [`ListCtx`]'s.
+    scope: row_scope::Current,
     row: Option<String>,
     boundary: Option<String>,
     /// For an element in a component's own template: which component, the
@@ -616,7 +626,7 @@ pub struct AttrBinding {
 
 /// What a `<view r-remote>` asked for, worked out in the build: the document's
 /// address, the grants and props it is handed, the handlers written on the view
-/// (`@name`, as baked as a `@tap`'s), and where the view sits.
+/// (`@name`), and where the view sits.
 #[derive(Clone, Debug)]
 pub struct RemoteSpec {
     /// The view's key, the same one its [`rux_layout::RemoteMark`] carries.
@@ -624,7 +634,7 @@ pub struct RemoteSpec {
     pub src: String,
     pub sandbox: Vec<String>,
     pub props: Vec<(String, Value)>,
-    pub listeners: Vec<(String, String)>,
+    pub listeners: Vec<(String, Handler)>,
     /// The component instance the view is written in, `None` for the page.
     pub instance: Option<String>,
     /// The `<boundary>` it was built inside: where a failure to fetch goes.
@@ -935,16 +945,14 @@ fn form_part(el: &Element, required: bool, ancestors: &[AncNode]) -> rux_layout:
 }
 
 /// What an `<input>` says about itself beyond its type. See
-/// [`rux_layout::Field`]. Handlers are baked with the row's locals, like a
-/// `@tap`, because they run long after the build that could still see the row.
+/// [`rux_layout::Field`].
 fn field_of(
     el: &Element,
     disabled: bool,
     readonly: bool,
-    locals: &[(String, Value)],
     part: rux_layout::Field,
 ) -> rux_layout::Field {
-    let handler = |name: &str| el.attr(name).map(|h| bind_locals(h, locals));
+    let handler = |name: &str| el.attr(name).map(handler);
     let kind_of = InputKind::from_type(el.attr("type"));
     rux_layout::Field {
         disabled,
@@ -973,49 +981,6 @@ fn field_of(
         autocomplete: el.attr("autocomplete").map(str::to_string),
         ..part
     }
-}
-
-/// The part of `locals` a handler has to carry with it: what follows the
-/// instance's own state and props, which means the `r-for` rows.
-///
-/// **The instance's own names must not be baked.** The runtime hands a handler
-/// run in an instance that instance's state as it is *then*, and a baked
-/// `let note = "";` shadows it with the value from the last build. A field
-/// types without a build in between, so its `@input` was always one keystroke
-/// behind, and the write-back put that stale value into the field: driven on a
-/// phone, `@input="typed += 1"` in a routed page counted every key while the
-/// field stayed empty.
-fn handler_locals<'a>(
-    locals: &'a [(String, Value)],
-    instance: Option<&str>,
-    instances: &Instances,
-) -> &'a [(String, Value)] {
-    let Some(entry) = instance.and_then(|k| instances.get(k)) else { return locals };
-    let own = entry.state.iter().chain(entry.props.iter());
-    // The locals start with exactly these names, in this order, where the
-    // instance was expanded. Matched by name so a mismatch bakes everything,
-    // which is the old behaviour, rather than dropping a row's variable.
-    let skip = locals.iter().zip(own).take_while(|((a, _), (b, _))| a == b).count();
-    &locals[skip..]
-}
-
-fn bind_locals(src: &str, locals: &[(String, Value)]) -> String {
-    if locals.is_empty() {
-        return src.to_string();
-    }
-    // The row's place is now written into a string no rewrite can reach. See
-    // `RowCache`.
-    BAKED.with(|b| b.set(b.get() + 1));
-    let mut out = String::new();
-    for (name, value) in locals {
-        out.push_str("let ");
-        out.push_str(name);
-        out.push_str(" = ");
-        out.push_str(&value.to_rhai_literal());
-        out.push_str("; ");
-    }
-    out.push_str(src);
-    out
 }
 
 /// A value as an error about a prop shows it: short, and saying what kind of
@@ -1144,10 +1109,9 @@ pub struct Instance {
     pub state: Vec<(String, Value)>,
     pub props: Vec<(String, Value)>,
     /// What the caller wrote as `@event="…"` on the tag: the bodies to run when
-    /// this instance emits. The caller's `r-for` locals are already baked in,
-    /// the same treatment an `@tap` gets, since the body runs long after the
-    /// build that read them.
-    pub listeners: Vec<(String, String)>,
+    /// this instance emits, in the scope of the caller's rows, as an `@tap`
+    /// there is.
+    pub listeners: Vec<(String, Handler)>,
     /// The instance the caller itself sits in, `None` at document level. A
     /// listener body is the caller's code and must run in the caller's scope:
     /// anything else writes to the wrong variables and looks like it worked.
@@ -1637,18 +1601,6 @@ thread_local! {
     static OPEN_BOUNDARIES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The local a `<fallback>`'s handlers carry: the key of the `<boundary>`
-/// around them, which `retry()` is run against.
-pub const BOUNDARY_LOCAL: &str = "__boundary";
-
-/// The `<boundary>` a `<fallback>`'s handler sits in, read back from the
-/// local [`bind_locals`] wrote into its source: the innermost one when
-/// fallbacks nest, which is the last such local written. `None` for a handler
-/// that is in no fallback.
-pub fn boundary_of_handler(src: &str) -> Option<String> {
-    baked_text(src, BOUNDARY_LOCAL)
-}
-
 thread_local! {
     /// Whether a `<boundary>` that does not fail also builds its `<fallback>`
     /// once, to be read and thrown away: set by `rux check`, so what a
@@ -1694,38 +1646,6 @@ impl BuiltMark {
             }
         }
     }
-}
-
-/// The local every handler written in a `<boundary>`'s children carries: the
-/// key of that boundary, so a failure of the handler can fail it.
-pub const CAUGHT_LOCAL: &str = "__caught_by";
-
-/// The `<boundary>` whose children a handler was written in, the innermost: a
-/// failure of the handler fails it. `None` for a handler outside every one.
-pub fn catcher_of_handler(src: &str) -> Option<String> {
-    baked_text(src, CAUGHT_LOCAL)
-}
-
-/// The text local `name` that [`bind_locals`] wrote into a handler's source,
-/// the last one written. `None` when the handler has none.
-fn baked_text(src: &str, name: &str) -> Option<String> {
-    let marker = format!("let {name} = \"");
-    let rest = &src[src.rfind(&marker)? + marker.len()..];
-    let mut out = String::new();
-    let mut chars = rest.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return Some(out),
-            '\\' => out.push(match chars.next()? {
-                'n' => '\n',
-                'r' => '\r',
-                't' => '\t',
-                other => other,
-            }),
-            c => out.push(c),
-        }
-    }
-    None
 }
 
 /// A `<boundary>`'s identity: the instance whose template it is in, where it
@@ -1850,6 +1770,8 @@ struct Slot<'a> {
     file: &'a Option<std::path::PathBuf>,
     /// The instance the caller is in, `None` at document level.
     instance: Option<&'a str>,
+    /// What the caller's handlers are in the scope of. See [`RowScope`].
+    scope: &'a row_scope::Current,
 }
 
 /// What a `<router-view />` deeper in a route's view still has to render.
@@ -2818,8 +2740,8 @@ fn build_media(
     row: Option<&str>,
     props: HashMap<String, String>,
     style: Style,
-    on_tap: Option<String>,
-    gestures: Vec<(rux_layout::Gesture, String)>,
+    on_tap: Option<Handler>,
+    gestures: Vec<(rux_layout::Gesture, Handler)>,
     hidden: bool,
     state_path: Option<Vec<usize>>,
     color: Rgba,
@@ -2832,8 +2754,6 @@ fn build_media(
     shadows: Option<Arc<Vec<rux_layout::TextShadow>>>,
     look: Option<Arc<TextLook>>,
 ) -> LayoutNode {
-    let baked = handler_locals(locals, instance, instances).to_vec();
-    let baked = &baked[..];
     let video = el.tag == "video";
     let mut deps: HashSet<String> = HashSet::new();
     let src = match el.attr(":src") {
@@ -2875,7 +2795,7 @@ fn build_media(
         muted: bool_attr(el, "muted", engine, locals, &mut deps),
         lazy,
         video,
-        on: rux_layout::Media::EVENTS.map(|e| el.attr(&format!("@{e}")).map(|h| bind_locals(h, baked))),
+        on: rux_layout::Media::EVENTS.map(|e| el.attr(&format!("@{e}")).map(handler)),
         key: key.clone(),
     };
 
@@ -2994,8 +2914,8 @@ fn build_media(
         bar.children.push(part(1.0 - fraction, SLIDER_REST));
         // Guarded on `event.x` as the slider's is: Space and `tap()` have
         // no pointer to seek to.
-        bar.on_tap = Some(format!("if event?.x != none {{ {seek} }}"));
-        bar.gestures.push((rux_layout::Gesture::Drag, seek));
+        bar.on_tap = Some(format!("if event?.x != none {{ {seek} }}").into());
+        bar.gestures.push((rux_layout::Gesture::Drag, seek.into()));
         bar.focus_path = Some(at(2));
         bar.instance = instance.map(str::to_string);
         bar.access = Access {
@@ -3102,8 +3022,8 @@ fn build_canvas(
     row: Option<&str>,
     props: HashMap<String, String>,
     mut style: Style,
-    on_tap: Option<String>,
-    gestures: Vec<(rux_layout::Gesture, String)>,
+    on_tap: Option<Handler>,
+    gestures: Vec<(rux_layout::Gesture, Handler)>,
     hidden: bool,
     state_path: Option<Vec<usize>>,
 ) -> LayoutNode {
@@ -3362,7 +3282,7 @@ fn media_button(path: &[usize], d: &str, color: Rgba, label: &str, tap: String) 
         ..Default::default()
     });
     button.children.push(icon);
-    button.on_tap = Some(tap);
+    button.on_tap = Some(tap.into());
     button.focus_path = Some(path.to_vec());
     button.access = Access { role: AccessRole::Button, label: Some(label.to_string()), ..Access::default() };
     button
@@ -3516,7 +3436,7 @@ fn resolve_direction(el: &Element, props: &HashMap<String, String>, inherited: r
 /// that input (toggles a checkbox/radio) exactly as tapping the input would. A
 /// build-time link, no shell plumbing, and it survives a reconcile (which rebuilds).
 /// A `for=` target's tap handler (toggles/buttons) or bound model (text inputs).
-type LabelTarget = (Option<String>, Option<String>);
+type LabelTarget = (Option<Handler>, Option<String>);
 
 /// An explicit `role="…"` mapped to an accessibility role. `role=` already drives
 /// selector matching (`[role="heading"]`); this makes it mean something to a
@@ -4036,6 +3956,7 @@ pub fn build_styled_tree_stateful(
     state: &InteractionState,
     env: Environment,
 ) -> Result<(LayoutNode, BindingRegistry), String> {
+    UNKEPT_SCOPES.with(|s| s.borrow_mut().clear());
     begin_rows();
     // The document's own `<style>` knows where it is in its file, so its
     // warnings get a line. So does a component's, read in its own file (see
@@ -8783,6 +8704,7 @@ fn build_node(
                     prev: prev.to_vec(),
                     inherited: inherited.clone(),
                     locals: copy_scope(locals),
+                    scope: row_scope::current(),
                     row: row.map(str::to_string),
                     boundary: OPEN_BOUNDARIES.with(|b| b.borrow().last().cloned()),
                     owner: owner.take().flatten(),
@@ -8802,12 +8724,9 @@ fn build_node(
     // expands in place, so its root may carry its own `@key` already, and the
     // tag's would then be the caller's listener, not this.
     if node.on_key.is_none() && rux_parser::is_element(&el.tag) {
-        if let Some(h) = el.attr("@key") {
-            let baked = handler_locals(locals, instance, instances);
-            node.on_key = Some(bind_locals(h, &baked));
-        }
+        node.on_key = el.attr("@key").map(handler);
     }
-    attach_dnd(&mut node, el, engine, locals, path, reg, instance, instances);
+    attach_dnd(&mut node, el, engine, locals, path, reg);
     node
 }
 
@@ -8823,24 +8742,22 @@ fn attach_dnd(
     locals: &[(String, Value)],
     path: &[usize],
     reg: &mut BindingRegistry,
-    instance: Option<&str>,
-    instances: &Instances,
 ) {
     if node.dnd().is_none() && rux_parser::is_element(&el.tag) {
-        if let Some(dnd) = build_dnd(el, engine, locals, path, reg, handler_locals(locals, instance, instances)) {
+        if let Some(dnd) = build_dnd(el, engine, locals, path, reg) {
             node.style.rare_mut().dnd = Some(dnd);
         }
     }
-    attach_scroll_events(node, el, handler_locals(locals, instance, instances));
+    attach_scroll_events(node, el);
 }
 
 /// `@scroll` and `@scrollend`, kept on the node for the shell to run when the
 /// scroller it is moves and when it rests.
-fn attach_scroll_events(node: &mut LayoutNode, el: &Element, baked: &[(String, Value)]) {
+fn attach_scroll_events(node: &mut LayoutNode, el: &Element) {
     if !rux_parser::is_element(&el.tag) {
         return;
     }
-    let read = |name: &str| el.attr(name).map(|h| bind_locals(h, baked));
+    let read = |name: &str| el.attr(name).map(handler);
     let events = rux_layout::ScrollEvents { scroll: read("@scroll"), end: read("@scrollend") };
     if events != rux_layout::ScrollEvents::default() {
         node.style.rare_mut().scroll_events = Some(Box::new(events));
@@ -8885,7 +8802,6 @@ fn build_dnd(
     locals: &[(String, Value)],
     path: &[usize],
     reg: &mut BindingRegistry,
-    baked: &[(String, Value)],
 ) -> Option<Box<rux_layout::Dnd>> {
     use rux_layout::{DragEvent, Dnd};
     let mut deps: HashSet<String> = HashSet::new();
@@ -8903,9 +8819,9 @@ fn build_dnd(
     let group = read("drag-group").map(|v| v.to_display());
     let accepts = read("drop-group").map(|v| v.to_display());
     let handle = el.attr("drag-handle").is_some();
-    let handlers: Vec<(DragEvent, String)> = DragEvent::ALL
+    let handlers: Vec<(DragEvent, Handler)> = DragEvent::ALL
         .into_iter()
-        .filter_map(|e| el.attr(&format!("@{}", e.name())).map(|h| (e, bind_locals(h, baked))))
+        .filter_map(|e| el.attr(&format!("@{}", e.name())).map(|h| (e, handler(h))))
         .collect();
     if !deps.is_empty() {
         match reg.styled.iter_mut().find(|b| b.path == path) {
@@ -9185,7 +9101,7 @@ fn build_text(
     row: Option<&str>,
     style: Style,
     desc: ElemDesc,
-    on_tap: Option<String>,
+    on_tap: Option<Handler>,
     to: Option<String>,
     hidden: bool,
     state_path: Option<Vec<usize>>,
@@ -9332,6 +9248,7 @@ fn build_text(
                 ancestors: ancestors.clone(),
                 inherited: child_inherited.clone(),
                 locals: copy_scope(locals),
+                scope: row_scope::current(),
                 row: row.map(str::to_string),
                 shape: children_shape(&element_children(el), engine, locals),
             })
@@ -9426,8 +9343,8 @@ fn build_icon(
     engine: &mut Engine,
     locals: &Locals,
     reg: &mut BindingRegistry,
-    on_tap: Option<String>,
-    gestures: Vec<(rux_layout::Gesture, String)>,
+    on_tap: Option<Handler>,
+    gestures: Vec<(rux_layout::Gesture, Handler)>,
     hidden: bool,
     instance: Option<&str>,
 ) -> LayoutNode {
@@ -9688,8 +9605,6 @@ fn build_node_inner(
     // inherit the visual effect through the cascade, not through this.
     swap: Option<SwapSide>,
 ) -> LayoutNode {
-    // What a handler written here carries with it. See `handler_locals`.
-    let baked = handler_locals(locals, instance, instances);
     // A tag that is neither one of Rux's own elements nor anything this file
     // imported can never render anything, so it is an error and not a warning.
     //
@@ -10060,10 +9975,8 @@ fn build_node_inner(
             style.rare_mut().animations = Some(list);
         }
     }
-    // A `@tap` handler runs later, in global scope, where the `r-for` loop
-    // variable no longer exists, so `@tap="picked = item"` would see `item`
-    // undefined and silently do nothing. Bake the current loop bindings into the
-    // handler as a `let` prelude so it reproduces them when it runs.
+    // A `@tap` handler runs later, where the `r-for` loop variable no longer
+    // exists, so it holds the scope of its row. See `row_scope`.
     // `to="/path"` is a navigation intent, which is a tap like any other once it
     // is written as a handler: it then travels the one route a tap already
     // takes, through the hit region and `apply_handler`. An explicit `@tap`
@@ -10072,8 +9985,8 @@ fn build_node_inner(
     // A disabled control answers nothing: no tap, no link, no gesture. Taken
     // away here rather than refused later, so that nothing downstream (the hit
     // regions, the keyboard's Enter, a label's `for=`) has a handler to find.
-    let on_tap = el.attr("@tap").map(|h| bind_locals(h, baked)).or_else(|| {
-        to.as_ref().map(|p| format!("navigate({})", Value::Text(p.clone()).to_rhai_literal()))
+    let on_tap = el.attr("@tap").map(handler).or_else(|| {
+        to.as_ref().map(|p| handler(format!("navigate({})", Value::Text(p.clone()).to_rhai_literal())))
     }).filter(|_| !disabled);
     // `<button type="submit">` submits the form around it, after its own `@tap`
     // has run. Written onto the tap itself, so a finger, Enter on a focused
@@ -10081,19 +9994,18 @@ fn build_node_inner(
     // runs the tap.
     let on_tap = match submit_target(el, ancestors) {
         Some(form) if !disabled => {
-            let form: Vec<String> = form.iter().map(usize::to_string).collect();
-            let submit = format!("{}(\"{}\")", rux_script::SUBMIT_FN, form.join("."));
-            Some(match on_tap {
-                Some(tap) => format!("{{ {tap} }} {submit}"),
+            let submit = submit_call(&form);
+            Some(handler(match on_tap {
+                Some(tap) => format!("{{ {} }} {submit}", tap.src()),
                 None => submit,
-            })
+            }))
         }
         _ => on_tap,
     };
     // The pointer handlers, in the order the vocabulary lists them rather than
     // the order they happen to be written, so two elements with the same set
     // dispatch in the same order.
-    let gestures: Vec<(rux_layout::Gesture, String)> = [
+    let gestures: Vec<(rux_layout::Gesture, Handler)> = [
         ("press", rux_layout::Gesture::Press),
         ("release", rux_layout::Gesture::Release),
         ("longpress", rux_layout::Gesture::LongPress),
@@ -10109,9 +10021,7 @@ fn build_node_inner(
     ]
     .into_iter()
     .filter_map(|(name, kind)| {
-        // An `r-for` local is baked in the same way a `@tap`'s is: the body runs
-        // long after the build that could still see the row.
-        el.attr(&format!("@{name}")).map(|h| (kind, bind_locals(h, baked)))
+        el.attr(&format!("@{name}")).map(|h| (kind, handler(h)))
     })
     .filter(|_| !disabled)
     .collect();
@@ -10164,7 +10074,7 @@ fn build_node_inner(
         let listeners = el
             .attrs
             .iter()
-            .filter_map(|a| a.name.strip_prefix('@').map(|n| (n.to_string(), bind_locals(&a.value, baked))))
+            .filter_map(|a| a.name.strip_prefix('@').map(|n| (n.to_string(), handler(a.value.as_str()))))
             .collect();
         REMOTE_SPECS.with(|r| {
             r.borrow_mut().insert(
@@ -10351,7 +10261,7 @@ fn build_node_inner(
                 false
             }
         };
-        let on = rux_layout::ImageEvents::EVENTS.map(|e| el.attr(&format!("@{e}")).map(|h| bind_locals(h, baked)));
+        let on = rux_layout::ImageEvents::EVENTS.map(|e| el.attr(&format!("@{e}")).map(handler));
         if on.iter().any(Option::is_some) {
             image.events = Some(Box::new(rux_layout::ImageEvents { key: media_key(instance, tpl_path, row), on }));
         }
@@ -10515,12 +10425,12 @@ fn build_node_inner(
         if !model.is_empty() {
             node.model = Some(model);
         }
-        let mut field = field_of(el, disabled, readonly, baked, form_part.clone().unwrap_or_default());
+        let mut field = field_of(el, disabled, readonly, form_part.clone().unwrap_or_default());
         field.file = Some(Box::new(rux_layout::FileInput {
             accept: el.attr("accept").unwrap_or_default().to_string(),
             multiple,
             capture: el.attr("capture").map(str::to_string),
-            on_cancel: el.attr("@cancel").map(|h| bind_locals(h, baked)),
+            on_cancel: el.attr("@cancel").map(handler),
         }));
         node.field = Some(Box::new(field));
         node.on_tap = on_tap;
@@ -10635,13 +10545,13 @@ fn build_node_inner(
                         });
         }
         node.on_tap = on_tap.or_else(|| {
-            let target = model_target(&model, locals);
+            let target = live_target(&model);
             if model.is_empty() || disabled {
                 None
             } else if radio {
-                Some(format!("{target} = \"{value}\""))
+                Some(handler(format!("{target} = \"{value}\"")))
             } else {
-                Some(format!("{target} = !{target}"))
+                Some(handler(format!("{target} = !{target}")))
             }
         });
         // `@change` runs after the toggle, in the same handler, so it reads the
@@ -10649,8 +10559,10 @@ fn build_node_inner(
         // text field's is.
         if let (Some(tap), Some(change)) = (&mut node.on_tap, el.attr("@change")) {
             if !model.is_empty() {
-                let change = bind_locals(change, baked);
-                *tap = format!("{tap}; let event = #{{ value: {model} }}; {change}");
+                // Through the row's place, since the loop variable is a copy
+                // from before the toggle.
+                let target = live_target(&model);
+                *tap = handler(format!("{}; let event = #{{ value: {target} }}; {change}", tap.src()));
             }
         }
         node.field =
@@ -10747,11 +10659,9 @@ fn build_node_inner(
             // Every write and read below goes through the row's place in its
             // list (`items[2].v`), as a text field's does: the handler runs
             // long after the build that could see the loop variable (MS-021).
-            let target = model_target(&model, locals);
+            let target = live_target(&model);
             let set = range.assignment(&target);
-            let input = el.attr("@input").map(|h| bind_locals(h, baked));
-            let change = el.attr("@change").map(|h| bind_locals(h, baked));
-            let block = |h: &Option<String>| h.as_ref().map(|h| format!("{{ {h} }}")).unwrap_or_default();
+            let block = |name: &str| el.attr(name).map(|h| format!("{{ {h} }}")).unwrap_or_default();
             // `@input` as the value moves, `@change` when the hand lets go,
             // as HTML has them for a range, both handed the number as
             // `event.value`, like every field. A tap that lands on the value
@@ -10759,18 +10669,18 @@ fn build_node_inner(
             //
             // Guarded on `event.x`, because a `@tap` is also what Space and
             // `tap()` run, and neither has a pointer to place the thumb at.
-            let (input, change) = (block(&input), block(&change));
-            node.on_tap = Some(format!(
+            let (input, change) = (block("@input"), block("@change"));
+            node.on_tap = Some(handler(format!(
                 "if event?.x != none {{ let __before = {target}; {set}; \
                  if {target} != __before {{ let event = #{{ value: {target} }}; {input} {change} }} }}"
-            ));
+            )));
             node.gestures.push((
                 rux_layout::Gesture::Drag,
-                format!(
+                handler(format!(
                     "let __before = {target}; let __end = event.phase == \"end\"; {set}; \
                      let event = #{{ value: {target} }}; \
                      if {target} != __before {{ {input} }} if __end {{ {change} }}"
-                ),
+                )),
             ));
         }
         node.field =
@@ -10982,7 +10892,7 @@ fn build_node_inner(
         node.instance = instance.map(str::to_string);
         node.kind = kind;
         node.field =
-            field_of(el, disabled, readonly, baked, form_part.clone().unwrap_or_default()).boxed();
+            field_of(el, disabled, readonly, form_part.clone().unwrap_or_default()).boxed();
         node.options = options;
         node.option_meta = option_meta;
         node.on_tap = on_tap;
@@ -11088,6 +10998,7 @@ fn build_node_inner(
             ancestors: ancestors.clone(),
             inherited: child_inherited.clone(),
             locals: copy_scope(locals),
+            scope: row_scope::current(),
             row: row.map(str::to_string),
             shape: children_shape(&element_children, engine, locals),
         })
@@ -11133,11 +11044,9 @@ fn build_node_inner(
         // Filled in by the `r-for` expansion, which is the only place that knows
         // an element is a row and which item it stands for.
         key: None,
-        // Baked with the row's locals, like a `@tap`: a form inside an `r-for`
-        // submits for its own row.
         form: is_form.then(|| rux_layout::Form {
-            on_submit: el.attr("@submit").map(|h| bind_locals(h, baked)),
-            on_invalid: el.attr("@invalid").map(|h| bind_locals(h, baked)),
+            on_submit: el.attr("@submit").map(handler),
+            on_invalid: el.attr("@invalid").map(handler),
         }),
     };
     if !generated.is_empty() && !shell {
@@ -11216,23 +11125,21 @@ fn component_props(
     component: &Component,
     engine: &mut Engine,
     parent_locals: &Locals,
-    caller: Option<&str>,
-    instances: &Instances,
     extra_props: &Locals,
     // What the instance was given last, already held to what it declares: a
     // prop given the same is not held to it again.
     known: Option<&Locals>,
-) -> (Locals, HashSet<String>, Vec<(String, String)>) {
+) -> (Locals, HashSet<String>, Vec<(String, Handler)>) {
     let mut props: Locals = Vec::new();
     let mut prop_deps: HashSet<String> = HashSet::new();
-    let mut listeners: Vec<(String, String)> = Vec::new();
+    let mut listeners: Vec<(String, Handler)> = Vec::new();
     for rux_parser::Attr { name: key, value: expr, has_value, .. } in &el.attrs {
         // `@event="body"` is a listener, not a prop: the body is the caller's
         // code to run *later*, so it is carried as text and never evaluated
         // here. Evaluating it would run the caller's statements at build time,
         // once per build, which is the opposite of an event.
         if let Some(name) = key.strip_prefix('@') {
-            listeners.push((name.to_string(), bind_locals(expr, handler_locals(parent_locals, caller, instances))));
+            listeners.push((name.to_string(), handler(expr.as_str())));
             continue;
         }
         if let Some(name) = key.strip_prefix(':') {
@@ -11416,7 +11323,7 @@ fn expand_component(
 ) -> LayoutNode {
     let known = instances.get(&instance_key(tpl_path, row)).map(|i| &i.props);
     let (props, prop_deps, listeners) =
-        component_props(el, component, engine, parent_locals, caller, instances, extra_props, known);
+        component_props(el, component, engine, parent_locals, extra_props, known);
     // Reconcile this component instance in place when a prop's signals change.
     // What it was expanded from is filled in below, once it is known.
     // Recorded whatever its props read, signals or not: a hover inside it
@@ -11432,7 +11339,9 @@ fn expand_component(
     let supplied = element_children(el);
     let caller_namespace = CURRENT_FILE.with(|c| c.borrow().clone());
     let caller_file = IN_FILE.with(|c| c.borrow().clone());
+    let caller_scope = row_scope::current();
     let slot = Slot {
+        scope: &caller_scope,
         children: &supplied,
         locals: parent_locals,
         rules: caller_rules,
@@ -11557,6 +11466,7 @@ fn expand_component(
                 comp_tag: comp_tag.to_string(),
                 tpl_path: tpl_path.to_vec(),
                 parent_locals: copy_scope(parent_locals),
+                scope: row_scope::current(),
                 ancestors: caller_ancestors.to_vec(),
                 inherited: inherited.clone(),
                 caller: caller.map(str::to_string),
@@ -11574,7 +11484,6 @@ fn expand_component(
     if memo {
         let kept = ROWS.with(|r| r.borrow_mut().as_mut().and_then(|b| b.comps_old.remove(&key)));
         if let Some(mut kept) = kept {
-            let moved = kept.row.path != path;
             let lax = EXPANDING.with(|e| e.borrow().clone()).map(|made| {
                 let reads = NAMESPACES.with(|n| {
                     component.props.iter().map(|p| prop_reads::reads_of(&made, &n.borrow(), comp_tag, &p.name)).collect()
@@ -11584,8 +11493,6 @@ fn expand_component(
             });
             let same = if kept.boundary != boundary {
                 Err(Refused::Ancestors)
-            } else if moved && kept.row.baked {
-                Err(Refused::Place)
             } else if !instances_alive(instances, &kept.row.instances) || holds_field(state, &kept.row.instances) {
                 Err(Refused::Inside)
             } else {
@@ -11609,9 +11516,6 @@ fn expand_component(
                 replay_shown(swaps, &kept.row.shown);
                 replay_instances(instances, &kept.row.instances);
                 rux_script::note_reads(kept.row.reads.iter().map(|(n, _)| n.as_str()));
-                if kept.row.baked {
-                    BAKED.with(|b| b.set(b.get() + 1));
-                }
                 ROWS.with(|r| {
                     if let Some(b) = r.borrow_mut().as_mut() {
                         b.comp_hits += 1;
@@ -11627,7 +11531,6 @@ fn expand_component(
     let expanded = instance_mark();
     let warned = WARN_CALLS.with(std::cell::Cell::get);
     let unreplayable = UNREPLAYABLE.with(std::cell::Cell::get);
-    let baked = BAKED.with(std::cell::Cell::get);
     let effects = rux_script::effects();
     if memo {
         rux_script::begin_reads();
@@ -11640,6 +11543,8 @@ fn expand_component(
         }
     });
     TPL_OWNER.with(|o| o.borrow_mut().push(Some((comp_tag.to_string(), tpl_path.len()))));
+    // The caller's rows are not in scope in here.
+    let scope = within(None);
     let node = in_file(component.file.clone(), || {
         in_namespace(comp_tag, || {
         // An `r-if` on the component's own root: there is no list of siblings
@@ -11690,6 +11595,7 @@ fn expand_component(
         )
         })
     });
+    drop(scope);
     TPL_OWNER.with(|o| o.borrow_mut().pop());
     if !memo {
         return node;
@@ -11740,12 +11646,12 @@ fn expand_component(
             frag,
             locals,
             place: None,
-            baked: BAKED.with(std::cell::Cell::get) != baked,
             ancestors: caller_ancestors.to_vec(),
             inherited: inherited.clone(),
             reads,
             handed: None,
             rest_reads: None,
+            scope: None,
         };
         ROWS.with(|r| {
             if let Some(b) = r.borrow_mut().as_mut() {
@@ -12747,15 +12653,15 @@ fn build_children_from(
                 let built = BuiltMark::take(reg, instances);
                 rux_script::push_boundary();
                 OPEN_BOUNDARIES.with(|b| b.borrow_mut().push(key.clone()));
-                // A handler written in the children is baked with the key, so
-                // that its failure, which reaches the runtime as source text
-                // with no place in the tree, still fails this boundary.
-                let mut caught_locals = locals.clone();
-                caught_locals.push((CAUGHT_LOCAL.to_string(), Value::Text(key.clone())));
+                // A handler written in the children holds the key, so that its
+                // failure, which reaches the runtime with no place in the
+                // tree, still fails this boundary.
+                let scope = within(Some(RowScope::children_of(&key)));
                 let (nodes, deps) = build_children_from(
-                    &shown_kids, rules, comps, ancestors, inherited, engine, &caught_locals, path, &bp, reg, state,
+                    &shown_kids, rules, comps, ancestors, inherited, engine, locals, path, &bp, reg, state,
                     instances, swaps, instance, slot, outlet, row, Some((out.len(), &prev)),
                 );
+                drop(scope);
                 OPEN_BOUNDARIES.with(|b| b.borrow_mut().pop());
                 match rux_script::pop_boundary() {
                     None => {
@@ -12789,7 +12695,7 @@ fn build_children_from(
                     ]);
                     let mut fb_locals = locals.clone();
                     fb_locals.push(("error".to_string(), stand_in));
-                    fb_locals.push((BOUNDARY_LOCAL.to_string(), Value::Text(key.clone())));
+                    let _scope = within(Some(RowScope::fallback_of(&key, fb_locals[locals.len()..].to_vec())));
                     let mut fb_tpl = bp.clone();
                     fb_tpl.push(kids.len().saturating_sub(1));
                     let fb_kids = element_children(fallback);
@@ -12814,7 +12720,7 @@ fn build_children_from(
                     if let (Some(fallback), Some(error)) = (fallback, engine.boundary_error(&key).cloned()) {
                         let mut fb_locals = locals.clone();
                         fb_locals.push(("error".to_string(), error));
-                        fb_locals.push((BOUNDARY_LOCAL.to_string(), Value::Text(key.clone())));
+                        let _scope = within(Some(RowScope::fallback_of(&key, fb_locals[locals.len()..].to_vec())));
                         let mut fb_tpl = bp.clone();
                         fb_tpl.push(kids.len().saturating_sub(1));
                         let fb_kids = element_children(fallback);
@@ -12852,6 +12758,7 @@ fn build_children_from(
                     // component's own `<slot>` is not a place to put the outer
                     // one's content.
                     TPL_OWNER.with(|o| o.borrow_mut().push(None));
+                    let _scope = within(s.scope.clone());
                     let (nodes, deps) = in_file(s.file.clone(), || {
                         in_namespace(s.namespace, || {
                             build_children_from(
@@ -13144,6 +13051,9 @@ fn build_children_from(
                     // are being recorded.
                     let mut plan: Vec<(Option<String>, Locals)> = Vec::new();
                     let place = row_place(coll, locals);
+                    if place.as_deref().is_some_and(|p| p != coll.trim()) {
+                        PLACED_THROUGH.with(|p| p.set(p.get() + 1));
+                    }
                     for (index, item) in items.into_iter().enumerate() {
                         let mut child_locals = copy_scope(locals);
                         child_locals.push((var.to_string(), item.clone()));
@@ -13250,6 +13160,16 @@ fn build_children_from(
                             );
                             (id, place_name.clone())
                         });
+                        // What the row's handlers read, the row's own from one
+                        // build to the next where it has an identity.
+                        let _scope = within(Some(scope_of_row(
+                            reuse.as_ref().map(|(id, _)| id),
+                            var,
+                            index_name,
+                            place_name.as_deref(),
+                            key.as_ref(),
+                            &child_locals,
+                        )));
                         let mut node = build_row(
                             el, rules, comps, ancestors, &prev, inherited, engine, &child_locals,
                             &cp, &ctp, reg, state, instances, swaps, instance, slot, outlet,
@@ -13526,10 +13446,10 @@ thread_local! {
     /// instance expanded, a swap of an `r-transition` consulted, a slot or an
     /// outlet filled. A row whose build moved it is never kept.
     static UNREPLAYABLE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// Bumped each time a handler is baked with the locals in scope. A row
-    /// that baked one carries its place in its list inside a string, so it
-    /// can only be reused where it was.
-    static BAKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Bumped for each row whose place is written through the row around it
+    /// (`items[2].tags[0]`): it moves when that row does, which has to be
+    /// built again then.
+    static PLACED_THROUGH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The rows the build now running may reuse and the ones it keeps. `None`
     /// outside [`build_styled_tree_cached`], so every other build is untouched.
     static ROWS: std::cell::RefCell<Option<BuildRows>> = const { std::cell::RefCell::new(None) };
@@ -13686,9 +13606,8 @@ struct Watched {
 ///
 /// **A row may move.** Its registry entries and the paths it carries are
 /// rewritten to where it now is, and so is its place in its list, the hidden
-/// local an `r-model` writes through. Its handlers are the exception: they
-/// were baked with the place inside a string, so a row that has one is reused
-/// only where it was.
+/// local an `r-model` writes through. Its handlers read all of that from the
+/// row's [`RowScope`], which is given what the row holds now.
 ///
 /// Owned by the runtime, like [`Instances`]. Cleared by anything that changes
 /// what a row is built from without a signal saying so: a stylesheet, a
@@ -13718,6 +13637,8 @@ pub struct RowCache {
     /// [`prop_reads::named_beyond_own_style`], by element and name: asked of
     /// every row of a list on each restyle of it.
     named_beyond: HashMap<(usize, String), bool>,
+    /// The scope of each keyed row in the tree, kept or not.
+    scopes: ScopeMap,
     /// How many rows the last build reused.
     pub hits: usize,
     /// How many component instances the last whole build reused, and how
@@ -13749,6 +13670,7 @@ impl RowCache {
         self.rules = None;
         self.comps_made = None;
         self.named_beyond.clear();
+        self.scopes.clear();
     }
 
     /// Take what the whole build just finished, with no rows kept, found
@@ -13762,12 +13684,33 @@ impl RowCache {
             self.env = Some(env);
         }
         self.shape = Some((KEEP_SIBLINGS.with(std::cell::Cell::get), SIBLING_STEP.with(std::cell::Cell::get)));
+        // The rows themselves are built again by the next build, into these,
+        // so a handler held from this one goes on with its row.
+        self.scopes = UNKEPT_SCOPES.with(|s| s.take());
     }
 }
 
 /// A row's identity: its template element by address, the instance and the
 /// outer row it is in, and its `r-key`.
 type RowId = (usize, Option<String>, Option<String>, String);
+
+/// Held by the row's handlers, so gone when they are.
+type ScopeMap = HashMap<RowId, std::rc::Weak<RowScope>>;
+
+thread_local! {
+    /// The scopes of the last build that kept no rows, for
+    /// [`RowCache::after_whole_build`].
+    static UNKEPT_SCOPES: std::cell::RefCell<ScopeMap> = std::cell::RefCell::default();
+}
+
+/// The scopes to find rows by in the next build: this build's, and those of
+/// the rows it did not come to that are still in the tree.
+fn scopes_after(old: ScopeMap, new: ScopeMap) -> ScopeMap {
+    let mut all = old;
+    all.extend(new);
+    all.retain(|_, s| s.strong_count() > 0);
+    all
+}
 
 /// The rows a build keeps, boxed: a row holds its node and registry
 /// fragment, several kilobytes, and a map of them inline moved every one each
@@ -13849,7 +13792,6 @@ struct CachedRow {
     /// The locals, without the place.
     locals: Locals,
     place: Option<Value>,
-    baked: bool,
     ancestors: Vec<AncNode>,
     inherited: Inherited,
     /// Every signal the row read, with its value then.
@@ -13866,6 +13808,8 @@ struct CachedRow {
     /// The fields of the loop variable that everything but the element's own
     /// `:style` reads, once it has been asked. `Some(None)`: read whole.
     rest_reads: Option<Option<Rc<HashSet<String>>>>,
+    /// What its handlers read. `None` for a component.
+    scope: row_scope::Current,
 }
 
 struct BuildRows {
@@ -13874,6 +13818,9 @@ struct BuildRows {
     /// The component instances the last whole build kept, and this one's.
     comps_old: CompMap,
     comps_kept: CompMap,
+    /// The keyed rows' scopes, those of the last builds and this one's.
+    scopes_old: ScopeMap,
+    scopes: ScopeMap,
     /// Each signal's value, read once per build however many rows ask.
     values: HashMap<String, Option<Value>>,
     off: bool,
@@ -13930,6 +13877,8 @@ pub fn build_styled_tree_cached(
             comps_kept: HashMap::with_capacity(comps_old.len()),
             comps_old,
             values: HashMap::new(),
+            scopes_old: std::mem::take(&mut cache.scopes),
+            scopes: HashMap::new(),
             // A tried submission marks fields by their form's path, which
             // the rows do not compare. Rare, and short-lived.
             off: !state.attempted.is_empty(),
@@ -13955,6 +13904,7 @@ pub fn build_styled_tree_cached(
         let mut rows = built.kept;
         rows.extend(built.old.into_iter().filter(|(id, _)| stays(id.1.as_deref())));
         cache.rows = rows;
+        cache.scopes = scopes_after(built.scopes_old, built.scopes);
         let mut comps = built.comps_kept;
         comps.extend(built.comps_old.into_iter().filter(|(k, _)| instances.contains_key(k)));
         cache.comps = comps;
@@ -14225,6 +14175,8 @@ pub fn rebuild_components(
             comps_old,
             comps_kept: HashMap::new(),
             values: HashMap::new(),
+            scopes_old: std::mem::take(&mut cache.scopes),
+            scopes: HashMap::new(),
             off: sibling_step || !state.attempted.is_empty(),
             hits: 0,
             misses: 0,
@@ -14266,6 +14218,7 @@ pub fn rebuild_components(
         let mut rows = made.kept;
         rows.extend(made.old.into_iter().filter(|(id, _)| stays(id.1.as_deref())));
         cache.rows = rows;
+        cache.scopes = scopes_after(made.scopes_old, made.scopes);
         let mut kept = made.comps_kept;
         kept.extend(made.comps_old.into_iter().filter(|(k, _)| instances.contains_key(k)));
         cache.comps = kept;
@@ -14296,6 +14249,7 @@ fn rebuild_one(
     if let Some(key) = &ctx.boundary {
         OPEN_BOUNDARIES.with(|b| b.borrow_mut().push(key.clone()));
     }
+    let _scope = within(ctx.scope.clone());
     // The caller's scope as it is now: a tag written in a component reads
     // that instance's state, which its own handlers and effects move without
     // anything around it being built.
@@ -14316,8 +14270,6 @@ fn rebuild_one(
                 component,
                 engine,
                 &parent_locals,
-                ctx.caller.as_deref(),
-                instances,
                 &Locals::new(),
                 instances.get(&ctx.key).map(|i| &i.props),
             );
@@ -14561,6 +14513,7 @@ fn build_styled(
     if let Some(key) = &ctx.boundary {
         OPEN_BOUNDARIES.with(|b| b.borrow_mut().push(key.clone()));
     }
+    let _scope = within(ctx.scope.clone());
     let node = match (target, &ctx.owner) {
         (Target::Document(el), _) => Some(build_node(
             el, rules, &comps, &mut ancestors, &ctx.prev, &ctx.inherited, engine, &ctx.locals,
@@ -15021,6 +14974,8 @@ pub fn rebuild_children(
             comps_old,
             comps_kept: HashMap::new(),
             values: HashMap::new(),
+            scopes_old: std::mem::take(&mut cache.scopes),
+            scopes: HashMap::new(),
             off: sibling_step || !state.attempted.is_empty(),
             hits: 0,
             misses: 0,
@@ -15045,6 +15000,7 @@ pub fn rebuild_children(
     if let Some(key) = &inside {
         OPEN_BOUNDARIES.with(|b| b.borrow_mut().push(key.clone()));
     }
+    let scope = within(ctx.scope.clone());
     let (mut children, deps) = build_children(
         &element_children(el),
         &rules,
@@ -15064,6 +15020,7 @@ pub fn rebuild_children(
         None,
         ctx.row.as_deref(),
     );
+    drop(scope);
     if inside.is_some() {
         OPEN_BOUNDARIES.with(|b| b.borrow_mut().pop());
     }
@@ -15081,6 +15038,7 @@ pub fn rebuild_children(
         };
         rows.extend(built.old.into_iter().filter(|(id, row)| !under(&row.path) || held(id.1.as_deref())));
         cache.rows = rows;
+        cache.scopes = scopes_after(built.scopes_old, built.scopes);
         cache.hits = built.hits;
         cache.misses = built.misses;
         cache.restyled = built.restyled;
@@ -15540,6 +15498,48 @@ pub fn registry_digest(reg: &BindingRegistry) -> String {
     out
 }
 
+/// The scope of a row whose locals are `locals`: the one it had, given what it
+/// holds now, or a new one. A handler still held from the last tree, in the
+/// middle of a gesture, then reads the row as it is.
+fn scope_of_row(
+    id: Option<&RowId>,
+    var: &str,
+    index_name: Option<&str>,
+    place_name: Option<&str>,
+    key: Option<&String>,
+    locals: &Locals,
+) -> Rc<RowScope> {
+    let last = |name: &str| locals.iter().rev().find(|(n, _)| n == name);
+    let names: Locals = [Some(var), index_name].into_iter().flatten().filter_map(last).cloned().collect();
+    let place = match place_name.and_then(last) {
+        Some((_, Value::Text(place))) => Some((var.to_string(), place.clone())),
+        _ => None,
+    };
+    ROWS.with(|r| {
+        let mut rows = r.borrow_mut();
+        let known = id.zip(rows.as_mut());
+        // Taken out, so that a second row claiming the same key gets its own.
+        let had = known.and_then(|(id, b)| b.scopes_old.remove(id)).and_then(|s| s.upgrade()).filter(|s| s.is_here());
+        let scope = match had {
+            Some(scope) => {
+                scope.give(names, place);
+                scope
+            }
+            None => RowScope::row(key.cloned(), names, place),
+        };
+        match (id, rows.as_mut()) {
+            (Some(id), Some(b)) => {
+                b.scopes.insert(id.clone(), Rc::downgrade(&scope));
+            }
+            (Some(id), None) => UNKEPT_SCOPES.with(|s| {
+                s.borrow_mut().insert(id.clone(), Rc::downgrade(&scope));
+            }),
+            _ => {}
+        }
+        scope
+    })
+}
+
 /// Build one keyed row of an `r-for`, or reuse it. `reuse` is its identity and
 /// the name of its place local, `None` for a row that may not be reused.
 #[allow(clippy::too_many_arguments)]
@@ -15593,18 +15593,23 @@ fn build_row(
             } else {
                 why = Refused::Inside;
             }
-            // Or it moved only where its own element's `:style` reads, and
-            // that element alone is styled again.
+            // Or it moved only where its handlers read, which read it when
+            // they run, or its own element's `:style`, and that element alone
+            // is styled again.
             let mut own_box = None;
             if same.is_none() && alive {
-                if let Some(own) = restylable(&mut entry, el, rest) {
+                if let Some(own) = own_reads(&mut entry, el, rest, engine) {
                     let own = Some((own.0, &*own.1));
                     if let Ok(stale) = row_unchanged(&entry, rest, place, ancestors, inherited, engine, lax.as_ref(), own) {
-                        own_box = restyle_row(
-                            &mut entry, el, rules, comps, ancestors, prev, inherited, engine, locals, path,
-                            tpl_path, state, instances, swaps, instance, slot, outlet, row, side,
-                        );
-                        same = own_box.is_some().then_some(stale);
+                        if el.attr(":style").is_none() {
+                            same = Some(stale);
+                        } else if entry.handed.is_some() {
+                            own_box = restyle_row(
+                                &mut entry, el, rules, comps, ancestors, prev, inherited, engine, locals, path,
+                                tpl_path, state, instances, swaps, instance, slot, outlet, row, side,
+                            );
+                            same = own_box.is_some().then_some(stale);
+                        }
                     }
                 }
             }
@@ -15626,12 +15631,20 @@ fn build_row(
                 entry.at = path.to_vec();
                 replay_shown(swaps, &entry.shown);
                 replay_instances(instances, &entry.instances);
-                // Whatever encloses this row read what it read, and baked
-                // what it baked, as surely as if it had just been built.
-                rux_script::note_reads(entry.reads.iter().map(|(n, _)| n.as_str()));
-                if entry.baked {
-                    BAKED.with(|b| b.set(b.get() + 1));
+                // Its handlers read the scope it was built with.
+                if let (Some(kept), Some(now)) = (&entry.scope, row_scope::current()) {
+                    if !Rc::ptr_eq(kept, &now) {
+                        kept.give_from(&now);
+                        ROWS.with(|r| {
+                            if let Some(b) = r.borrow_mut().as_mut() {
+                                b.scopes.insert(id.clone(), Rc::downgrade(kept));
+                            }
+                        });
+                    }
                 }
+                // Whatever encloses this row read what it read, as surely as
+                // if it had just been built.
+                rux_script::note_reads(entry.reads.iter().map(|(n, _)| n.as_str()));
                 count_work(|w| {
                     w.rows_kept += 1;
                     w.rows_restyled += usize::from(restyled);
@@ -15655,7 +15668,7 @@ fn build_row(
     let expanded = instance_mark();
     let warned = WARN_CALLS.with(std::cell::Cell::get);
     let unreplayable = UNREPLAYABLE.with(std::cell::Cell::get);
-    let baked = BAKED.with(std::cell::Cell::get);
+    let placed = PLACED_THROUGH.with(std::cell::Cell::get);
     let effects = rux_script::effects();
     rux_script::begin_reads();
     let mut build = || {
@@ -15695,7 +15708,8 @@ fn build_row(
             })
             .collect();
         let frag = marks.fragment(reg);
-        let other_place = frag_has_other_place(&frag, place_name);
+        let other_place =
+            frag_has_other_place(&frag, place_name) || PLACED_THROUGH.with(std::cell::Cell::get) != placed;
         let entry = CachedRow {
             shown: shown_since(shown),
             instances: instances_since(expanded),
@@ -15707,12 +15721,12 @@ fn build_row(
             frag,
             locals: rest.to_vec(),
             place: place.cloned(),
-            baked: BAKED.with(std::cell::Cell::get) != baked,
             ancestors: ancestors.clone(),
             inherited: inherited.clone(),
             reads,
             handed,
             rest_reads: None,
+            scope: row_scope::current(),
         };
         ROWS.with(|r| {
             if let Some(b) = r.borrow_mut().as_mut() {
@@ -16031,17 +16045,20 @@ fn held_values(kept: &CachedRow, now: &[(String, Value)], stale: &[usize]) -> Ve
     stale.iter().map(|&i| (now[i].0.clone(), kept.locals[i].1.clone(), now[i].1.clone())).collect()
 }
 
-/// Whether `kept` is a row that may be restyled alone, and then where its loop
-/// variable is in `rest` and which of its fields everything but the element's
-/// own `:style` reads.
-fn restylable(kept: &mut CachedRow, el: &Element, rest: &[(String, Value)]) -> Option<(usize, Rc<HashSet<String>>)> {
-    // A handler carries the loop's values in a string, which no style changes.
-    if kept.baked || kept.handed.is_none() || el.attr(":style").is_none() {
-        return None;
-    }
+/// Where the loop variable of the row of `el` is in `rest`, and which of its
+/// fields everything reads but the handlers and the element's own `:style`.
+/// `None` when it is read whole, or a `fn` finds it by its name.
+fn own_reads(
+    kept: &mut CachedRow,
+    el: &Element,
+    rest: &[(String, Value)],
+    engine: &Engine,
+) -> Option<(usize, Rc<HashSet<String>>)> {
     let var = parse_for(el.attr("r-for")?)?.item;
     let at = rest.iter().rposition(|(n, _)| n == var)?;
-    let reads = kept.rest_reads.get_or_insert_with(|| prop_reads::rest_reads(el, var).map(Rc::new));
+    let reads = kept.rest_reads.get_or_insert_with(|| {
+        prop_reads::rest_reads(el, var).filter(|_| !engine.found_by_name(var)).map(Rc::new)
+    });
     reads.clone().map(|reads| (at, reads))
 }
 
@@ -16184,9 +16201,8 @@ fn row_unchanged(
     own: Option<(usize, &HashSet<String>)>,
 ) -> Result<Vec<usize>, Refused> {
     let moved = entry.place.as_ref() != place;
-    // A handler carries the place in a string.
     // A list nested in the row has its places built from its own.
-    if moved && (entry.baked || entry.other_place) {
+    if moved && entry.other_place {
         return Err(Refused::Place);
     }
     if !same_ancestors(&entry.ancestors, ancestors) {
@@ -16507,8 +16523,30 @@ fn rebase_node(node: &mut LayoutNode, from: &[usize], to: &[usize]) {
     if let Some(form) = node.field.as_mut().and_then(|f| f.form.as_mut()) {
         rebase(form, from, to);
     }
+    if let Some(tap) = &mut node.on_tap {
+        rebase_submit(tap, from, to);
+    }
     for child in &mut node.children {
         rebase_node(child, from, to);
+    }
+}
+
+/// The call a submit button's tap ends with, for the form at `form`.
+fn submit_call(form: &[usize]) -> String {
+    let form: Vec<String> = form.iter().map(usize::to_string).collect();
+    format!("{}(\"{}\")", rux_script::SUBMIT_FN, form.join("."))
+}
+
+/// A submit button's tap names its form by path ([`submit_call`]), which
+/// moves with a row that holds the form.
+fn rebase_submit(tap: &mut Handler, from: &[usize], to: &[usize]) {
+    let src = tap.src();
+    let Some(at) = src.rfind(rux_script::SUBMIT_FN) else { return };
+    let Some(path) = src[at + rux_script::SUBMIT_FN.len()..].strip_prefix("(\"").and_then(|p| p.strip_suffix("\")")) else { return };
+    let Ok(mut form) = path.split('.').filter(|s| !s.is_empty()).map(str::parse).collect::<Result<Vec<usize>, _>>() else { return };
+    if form.starts_with(from) {
+        rebase(&mut form, from, to);
+        *tap = tap.with_src(format!("{}{}", &src[..at], submit_call(&form)));
     }
 }
 
@@ -20907,8 +20945,8 @@ mod tests {
     }
 
     /// The pointer attributes reach the node, in the vocabulary's order rather
-    /// than the order they happen to be written, and an `r-for` local is baked
-    /// into the body the way a `@tap`'s is.
+    /// than the order they happen to be written, and an `r-for` local is in
+    /// scope of the body the way it is of a `@tap`'s.
     #[test]
     fn gesture_attributes_reach_the_node() {
         use rux_layout::Gesture;
@@ -21758,19 +21796,17 @@ mod tests {
         let mut engine = Builder::new().build(&sfc.script).unwrap();
         let root = build_styled_tree(&sfc, &HashMap::new(), &HashMap::new(), &mut engine).unwrap();
 
-        // The second row's handler must carry its own loop value baked in, not a
-        // bare `item` that resolves to nothing when it runs in global scope.
+        // The second row's handler has its own row's value, not a bare `item`
+        // that resolves to nothing when it runs in global scope.
         let handler = root.children[1].on_tap.clone().expect("row has @tap");
-        assert!(
-            handler.contains("let item = \"Bravo\""),
-            "loop value not baked into handler: {handler}"
-        );
+        assert_eq!(handler.src(), "picked = item");
+        assert_eq!(crate::handler_names(&handler), vec![("item".to_string(), rux_reactive::Value::Text("Bravo".into()))]);
 
         // End to end: picked starts empty, running the third row's handler sets
         // it to that row's item (the bug was that it stayed empty forever).
         assert_eq!(engine.get_string("picked"), "");
         let third = root.children[2].on_tap.clone().unwrap();
-        assert!(engine.run_handler(&third), "handler ran");
+        engine.run_handler_tracked_in(third.src(), &crate::handler_names(&third));
         assert_eq!(engine.get_string("picked"), "Charlie");
     }
 

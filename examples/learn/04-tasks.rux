@@ -23,7 +23,7 @@
     <text class="empty" r-if="items.length == 0">Nothing yet. Add your first task.</text>
 
     <view class="list">
-      <!-- `t` is a SNAPSHOT of the item, baked into the handler as a literal.
+      <!-- `t` in the handler is a COPY of the item, as the row holds it.
            Writing `t.done = !t.done` would mutate that copy and change nothing;
            the write has to go through `items` itself, by index. -->
       <view

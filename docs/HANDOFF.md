@@ -5,6 +5,16 @@ Last updated 2026-12-31 (redo only what changed, first section below). The `r-re
 
 **2026-12-29: Mava measured every typing case at `3886589`** and found four limits, none fixed or looked into: MS-066 to MS-069 in `docs/field-reports/mava-studio-2.md`.
 
+## 2026-12-31 (last): handlers read their row when they run, `perf/live-handlers`, not pushed
+
+Off `perf/after-restyle` `a8dff53`, in the worktree `C:\Users\USER\Mobile\rux-finish`. Every `@name` is a `rux_layout::Handler`: its code and the scope of its `r-for` rows and `<boundary>` (`rux-style/src/row_scope.rs`), shared by the row's handlers and updated in place. `baked_text`, `BAKED` and `CachedRow::baked` are gone. What was added to the design is in `docs/14-fine-updates.md`, Progress.
+
+Rules not to break: handlers are compared by the identity of their scope, never by equal values; `Handler` has no `Deref` to its text, so a rewrite of the code must go through `with_src`, which keeps the scope; own state is written back by place, not by name.
+
+Verified: the whole workspace with `RUX_SELF_CHECK=1`, 2338 pass, 1 fails (the `lsp.rs` session test, as before), 31 ignored as before; `rux check examples`, the docs sync; `rux-web` for wasm and `rux-shell` for Android compile. Not run on a phone or in a browser, not measured in Mava's window.
+
+**Next:** Mava's checks and window measurements on this branch.
+
 ## 2026-12-31 (night): the first list change after a restyle (MS-076), `perf/after-restyle`, not pushed
 
 Off `perf/pane-copies` `cd06300`, in the worktree `C:\Users\USER\Mobile\rux-finish`. Styling a box alone brings its kept row up to date (`keep_restyled` in `rux-style`): the style and each value that moved, all or nothing, and nothing when anything else in the row reads one of them. `update_cost.rs`: 100 rows built on the next list change before, 1 now.

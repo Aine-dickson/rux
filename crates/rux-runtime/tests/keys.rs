@@ -23,7 +23,7 @@ fn shown(doc: &Document) -> String {
 }
 
 /// The `@key` bodies on the way from the root to the first node that has one.
-fn first_key(node: &Node) -> Option<(String, Option<String>)> {
+fn first_key(node: &Node) -> Option<(rux_layout::Handler, Option<String>)> {
     if let Some(k) = &node.on_key {
         return Some((k.clone(), node.instance.clone()));
     }

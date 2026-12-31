@@ -49,7 +49,7 @@ pub use source::read_text as read_source;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use rux_layout::{Node as LayoutNode, Offset};
+use rux_layout::{Handler, Node as LayoutNode, Offset};
 use rux_parser::{Sfc, StyleInclude};
 use rux_reactive::Value;
 use rux_script::{Builder, Engine};
@@ -307,6 +307,9 @@ pub struct Document {
     /// so a failure after an `await` reaches the same boundary the handler's
     /// own would have.
     task_catchers: HashMap<u64, String>,
+    /// The loop variables of the handler that started each waiting task, as
+    /// they were then: it goes on with them.
+    task_rows: HashMap<u64, Vec<(String, rux_reactive::Value)>>,
     /// What this document runs under, `None` for an app's own: the terms it was
     /// loaded with, kept so that a process holding more than one can say which
     /// is current. See [`Document::make_current`].
@@ -324,6 +327,8 @@ pub struct Document {
     /// The catcher of the run that was dispatched last, for the tasks it
     /// started: they are registered when the caller finishes up.
     last_catcher: Option<String>,
+    /// The loop variables of the same run.
+    last_rows: Vec<(String, rux_reactive::Value)>,
     /// The document's own `mounted` / `unmounted` bodies.
     hooks: Hooks,
     /// Each component's `mounted` / `unmounted` bodies, by tag. Shared by every
@@ -3763,11 +3768,13 @@ impl Document {
             boundary_dirty: false,
             fault_attributed: 0,
             task_catchers: HashMap::new(),
+            task_rows: HashMap::new(),
             terms: CURRENT_SANDBOX.with(|s| s.borrow().clone()),
             bundle_source: None,
             base_url: None,
             media_prefix: String::new(),
             last_catcher: None,
+            last_rows: Vec::new(),
             hooks,
             component_hooks,
             component_computeds,
@@ -4008,11 +4015,13 @@ impl Document {
             boundary_dirty: false,
             fault_attributed: 0,
             task_catchers: HashMap::new(),
+            task_rows: HashMap::new(),
             terms: CURRENT_SANDBOX.with(|s| s.borrow().clone()),
             bundle_source: None,
             base_url: None,
             media_prefix: String::new(),
             last_catcher: None,
+            last_rows: Vec::new(),
             hooks,
             // No imports were resolved here, so there are no components and
             // nothing can declare a component hook, computed or effect.
@@ -5948,8 +5957,8 @@ impl Document {
     /// patch the changed bindings in place, falling back to a full rebuild only
     /// when the change is structural. Returns whether anything changed, so the
     /// shell knows whether to repaint.
-    pub fn apply_handler(&mut self, src: &str) -> bool {
-        self.apply_handler_in(src, None)
+    pub fn apply_handler(&mut self, handler: impl Into<Handler>) -> bool {
+        self.apply_handler_in(handler, None)
     }
 
     /// Run a handler that was written inside a component instance.
@@ -5975,26 +5984,26 @@ impl Document {
     /// without changing what any existing handler is handed.
     pub fn apply_handler_with_event(
         &mut self,
-        src: &str,
+        handler: impl Into<Handler>,
         instance: Option<&str>,
         event: &rux_reactive::Value,
     ) -> bool {
-        self.apply_handler_event_in(src, instance, Some(event))
+        self.apply_handler_event_in(&handler.into(), instance, Some(event))
     }
 
-    pub fn apply_handler_in(&mut self, src: &str, instance: Option<&str>) -> bool {
-        self.apply_handler_event_in(src, instance, None)
+    pub fn apply_handler_in(&mut self, handler: impl Into<Handler>, instance: Option<&str>) -> bool {
+        self.apply_handler_event_in(&handler.into(), instance, None)
     }
 
     fn apply_handler_event_in(
         &mut self,
-        src: &str,
+        handler: &Handler,
         instance: Option<&str>,
         event: Option<&rux_reactive::Value>,
     ) -> bool {
         // A handler a remote view's document wrote runs in that document.
-        if let Some((key, inner, inner_instance)) = Self::remote_route(src, instance) {
-            let (key, inner) = (key.to_string(), inner.to_string());
+        if let Some((key, inner, inner_instance)) = Self::remote_route(handler.src(), instance) {
+            let (key, inner) = (key.to_string(), handler.with_src(inner));
             // The group a drag carries is named the way the page's tree has
             // it, with the tag; the document knows it as it wrote it.
             let mut owned = event.cloned();
@@ -6031,7 +6040,7 @@ impl Document {
         // build inside the tap (a write the run made before it failed) can
         // take it for the build's own.
         self.tapping = Some(Vec::new());
-        let ran = self.dispatch_handler(src, instance, 0, event);
+        let ran = self.dispatch_handler(handler, instance, 0, event);
         // Whatever the handler printed. Collected here as well as in `rebuild`
         // because a handler usually *patches* rather than rebuilds, so the
         // rebuild path is not on the way out of a tap, and printf-debugging that
@@ -7129,12 +7138,12 @@ impl Document {
     /// different events reach it.
     fn dispatch_handler(
         &mut self,
-        src: &str,
+        handler: &Handler,
         instance: Option<&str>,
         depth: usize,
         event: Option<&rux_reactive::Value>,
     ) -> bool {
-        self.dispatch(Run::Handler(src), instance, depth, event)
+        self.dispatch(Run::Handler(handler), instance, depth, event)
     }
 
     /// [`Document::dispatch_handler`] for a handler or for a waiting task
@@ -7143,19 +7152,29 @@ impl Document {
     fn dispatch(&mut self, run: Run<'_>, instance: Option<&str>, depth: usize, event: Option<&rux_reactive::Value>) -> bool {
         let resolver = self.element_resolver();
         let before = rux_script::faults();
-        // A `retry()` is told which boundary by the handler's own source, where
-        // the build wrote it.
-        let (boundary, catcher) = match &run {
-            Run::Handler(src) => (rux_style::boundary_of_handler(src), rux_style::catcher_of_handler(src)),
-            // Going on after an `await`: the boundary the handler that started
-            // the task was written in.
-            Run::Task(id) => (None, self.task_catchers.get(id).cloned()),
-            _ => (None, None),
+        // A `retry()` is told which boundary by the handler's scope, where the
+        // build put it. The rows' values are copied out here: the run may
+        // build again and move the row on.
+        let (boundary, catcher, rows) = match &run {
+            Run::Handler(h) => {
+                (rux_style::boundary_of_handler(h), rux_style::catcher_of_handler(h), rux_style::handler_names(h))
+            }
+            // Going on after an `await`: the boundary and the rows of the
+            // handler that started the task.
+            Run::Task(id) => {
+                (None, self.task_catchers.get(id).cloned(), self.task_rows.get(id).cloned().unwrap_or_default())
+            }
+            _ => (None, None, Vec::new()),
         };
         let _ = rux_script::take_retries();
-        let ran = rux_script::with_elements(resolver, || self.dispatch_handler_inner(run, instance, depth, event));
+        // For the tasks it starts, which are claimed while it runs when it
+        // also emits, and after it when not.
+        self.last_catcher = catcher.clone();
+        self.last_rows = rows.clone();
+        let ran = rux_script::with_elements(resolver, || self.dispatch_handler_inner(run, instance, depth, event, &rows));
         self.attribute_fault(instance, catcher.as_deref(), before);
         self.last_catcher = catcher;
+        self.last_rows = rows;
         if rux_script::take_retries() > 0 {
             if let Some(key) = boundary {
                 if self.engine.retry_boundary(&key) {
@@ -7213,9 +7232,13 @@ impl Document {
         instance: Option<&str>,
         depth: usize,
         event: Option<&rux_reactive::Value>,
+        rows: &[(String, rux_reactive::Value)],
     ) -> bool {
-        let event: Vec<(String, rux_reactive::Value)> =
+        // What the handler is handed besides its component's own names. A row
+        // may call its variable `event`, and means that.
+        let mut handed: Vec<(String, rux_reactive::Value)> =
             event.map(|v| ("event".to_string(), v.clone())).into_iter().collect();
+        handed.extend(rows.iter().cloned());
         const MAX_EVENT_DEPTH: usize = 8;
         if depth > MAX_EVENT_DEPTH {
             rux_script::warn_script(format!(
@@ -7238,8 +7261,8 @@ impl Document {
         }
         let Some(key) = instance.filter(|k| self.instances.contains_key(*k)) else {
             let changed = match run {
-                Run::Handler(src) => self.engine.run_handler_tracked_in(src, &event),
-                Run::Task(id) => self.engine.resume_task(id),
+                Run::Handler(h) => self.engine.run_handler_tracked_in(&rux_style::handler_code(h), &handed),
+                Run::Task(id) => self.engine.resume_task(id, &handed),
                 Run::Callback(id) => self.engine.run_callback(id).unwrap_or_default(),
             };
             // An `emit` outside a component has nobody to tell: the document is
@@ -7268,8 +7291,8 @@ impl Document {
         // Held, a prop is as the tree last had it. A handler that reads one
         // that has moved since would write back something worked out from the
         // old one, and the key before it would be lost.
-        if let Run::Handler(src) = &run {
-            if self.held.is_some() && self.reads_stale_prop(key, src) {
+        if let Run::Handler(h) = &run {
+            if self.held.is_some() && self.reads_stale_prop(key, h.src()) {
                 // The rest of this key is not held either, so that what was
                 // typed gets past an effect the update ran.
                 self.flush_held();
@@ -7283,10 +7306,11 @@ impl Document {
         let before = entry.state.clone();
         let mut locals = entry.state.clone();
         locals.extend(entry.props.iter().cloned());
-        locals.extend(event);
-        let (after, mut changed) = match run {
-            Run::Handler(src) => self.engine.run_scoped_handler(src, &locals),
-            Run::Task(id) => self.engine.resume_scoped_task(id, &locals),
+        let own = locals.len();
+        locals.extend(handed);
+        let (mut after, mut changed) = match run {
+            Run::Handler(h) => self.engine.run_scoped_handler_with(&rux_style::handler_code(h), &locals, own),
+            Run::Task(id) => self.engine.resume_scoped_task(id, &locals, own),
             // A callback has no component to run in: it is document-level.
             Run::Callback(id) => (locals.clone(), self.engine.run_callback(id).unwrap_or_default()),
         };
@@ -7295,6 +7319,8 @@ impl Document {
         // Only the component's own names are written back. A prop belongs to the
         // caller: assigning to one inside a component would look like it worked
         // and be forgotten on the next build, which is worse than not allowing it.
+        // By place: a row's variable named like the state is not the state.
+        after.truncate(before.len());
         let mut own = self.write_back_instance(key, after);
         let moved = !own.is_empty();
 
@@ -7338,9 +7364,9 @@ impl Document {
                 listeners.iter().find(|(name, _)| *name == event).map(|(_, body)| body.clone())
             };
             let mut listener = heard_by(self);
-            // One written in an `r-for` has its row written into it, as the
-            // tree last had it.
-            if self.held.is_some() && listener.as_ref().is_some_and(|b| b.starts_with("let ")) {
+            // One written in an `r-for` reads its row, which is as the tree
+            // last had it.
+            if self.held.is_some() && listener.as_ref().is_some_and(rux_style::handler_in_row) {
                 self.flush_held();
                 self.holding = false;
                 listener = heard_by(self);
@@ -7843,6 +7869,7 @@ impl Document {
     fn own_tasks(&mut self, started: Vec<u64>, instance: Option<&str>) {
         let gone = self.is_gone(instance);
         let catcher = self.last_catcher.take();
+        let rows = std::mem::take(&mut self.last_rows);
         let mut orphans = Vec::new();
         for id in started {
             // A module's function writes only the module's state, which lives
@@ -7857,6 +7884,9 @@ impl Document {
             }
             if let Some(catcher) = &catcher {
                 self.task_catchers.insert(id, catcher.clone());
+            }
+            if !rows.is_empty() {
+                self.task_rows.insert(id, rows.clone());
             }
             self.tasks.push((id, owner));
         }
@@ -7883,6 +7913,7 @@ impl Document {
         let engine = &self.engine;
         self.tasks.retain(|(id, _)| engine.has_task(*id));
         self.task_catchers.retain(|id, _| engine.has_task(*id));
+        self.task_rows.retain(|id, _| engine.has_task(*id));
         self.report_task_failures();
         let gone = self.is_gone(instance);
         for request in rux_script::take_timer_requests() {
@@ -8057,6 +8088,7 @@ impl Document {
         let engine = &self.engine;
         self.tasks.retain(|(id, _)| engine.has_task(*id));
         self.task_catchers.retain(|id, _| engine.has_task(*id));
+        self.task_rows.retain(|id, _| engine.has_task(*id));
         self.report_task_failures();
         self.diagnostics.warnings.extend(collect_warnings());
         ran
@@ -8298,7 +8330,7 @@ impl Document {
                     // run in its scope: state written back, emissions delivered
                     // to the caller, changes applied. A hook is only special in
                     // *when* it runs.
-                    self.dispatch_handler(&body, Some(&fresh.key), depth + 1, None);
+                    self.dispatch_handler(&body.into(), Some(&fresh.key), depth + 1, None);
                     // `mounted` is where an interval is most naturally started,
                     // and it belongs to the instance that started it.
                     self.apply_timer_requests(Some(&fresh.key));
@@ -8407,15 +8439,16 @@ impl Document {
     /// stops the key there: no handler further out, and none of the shell's
     /// own handling. Everything else it does is a tap's: writes applied,
     /// emits delivered, navigations and `close()` taken.
-    pub fn dispatch_key(&mut self, body: &str, instance: Option<&str>, event: &Value) -> bool {
-        if let Some((key, inner, inner_instance)) = Self::remote_route(body, instance) {
-            let (key, inner) = (key.to_string(), inner.to_string());
+    pub fn dispatch_key(&mut self, body: impl Into<Handler>, instance: Option<&str>, event: &Value) -> bool {
+        let body = body.into();
+        if let Some((key, inner, inner_instance)) = Self::remote_route(body.src(), instance) {
+            let (key, inner) = (key.to_string(), body.with_src(inner));
             return self
-                .in_remote_with(&key, |child| child.dispatch_key(&inner, inner_instance, event))
+                .in_remote_with(&key, |child| child.dispatch_key(inner, inner_instance, event))
                 .is_some_and(|(answered_false, _)| answered_false);
         }
         let _ = rux_script::take_answered_false();
-        let wrapped = format!("{}({{ {body} }})", rux_script::ANSWER_FN);
+        let wrapped = body.with_src(format!("{}({{ {} }})", rux_script::ANSWER_FN, body.src()));
         let changes = |doc: &Self| doc.held.as_ref().map_or(0, |h| h.changes);
         let before = changes(self);
         let _ = self.apply_handler_event_in(&wrapped, instance, Some(event));
@@ -8619,7 +8652,7 @@ impl Document {
         model: &str,
         row: Option<&str>,
         instance: Option<&str>,
-        on_input: Option<&str>,
+        on_input: Option<&Handler>,
     ) -> bool {
         self.holding = self.holds_typing_in(model, row, instance);
         if !self.holding {
@@ -8627,7 +8660,7 @@ impl Document {
             return false;
         }
         if let (Some(key), Some(body)) = (instance, on_input) {
-            if self.held.is_some() && self.input_reads_stale(key, body, 0) {
+            if self.held.is_some() && self.input_reads_stale(key, body.src(), 0) {
                 self.flush_held();
             }
         }
@@ -8642,13 +8675,13 @@ impl Document {
             return true;
         }
         let Some(entry) = self.instances.get(key) else { return false };
-        let bodies: Vec<String> = entry.listeners.iter().map(|(_, body)| body.clone()).collect();
-        if bodies.iter().any(|b| b.starts_with("let ")) {
+        let bodies: Vec<Handler> = entry.listeners.iter().map(|(_, body)| body.clone()).collect();
+        if bodies.iter().any(rux_style::handler_in_row) {
             return true;
         }
         // The document has no props, and its signals are never behind.
         let Some(caller) = entry.caller.clone() else { return false };
-        bodies.iter().any(|b| self.input_reads_stale(&caller, b, depth + 1))
+        bodies.iter().any(|b| self.input_reads_stale(&caller, b.src(), depth + 1))
     }
 
     /// Whether typing in this field may be held. Not in a field written in an
@@ -9526,11 +9559,11 @@ impl Hooks {
     }
 }
 
-/// What a dispatch runs: a handler's text, a waiting task going on, or a
+/// What a dispatch runs: a handler, a waiting task going on, or a
 /// script `fn` that native code was given and is now calling back.
 #[derive(Clone, Copy)]
 enum Run<'a> {
-    Handler(&'a str),
+    Handler(&'a Handler),
     Task(u64),
     Callback(u64),
 }
@@ -15535,7 +15568,7 @@ async fn go() {
         .expect("load");
         // The label (child 1) picks up the checkbox's auto-generated toggle handler.
         assert_eq!(
-            doc.root.children[1].on_tap.as_deref(),
+            doc.root.children[1].on_tap.as_ref().map(|h| h.src()),
             Some("on = !on"),
             "label with for= inherits the checkbox's @tap"
         );
@@ -15548,7 +15581,7 @@ async fn go() {
              <script>let on = signal(false);</script>",
         )
         .expect("load");
-        assert_eq!(doc2.root.children[1].on_tap.as_deref(), Some("on = true"));
+        assert_eq!(doc2.root.children[1].on_tap.as_ref().map(|h| h.src()), Some("on = true"));
     }
 
     /// A label whose `for=` targets a *text* input (no `@tap`) gets a `focus_model`

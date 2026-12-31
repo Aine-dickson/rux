@@ -55,7 +55,7 @@ fn log(doc: &Document) -> String {
 
 /// The first tap handler in the tree, with the instance it runs in.
 fn tap(doc: &mut Document) {
-    fn find(n: &Node, inside: Option<&str>) -> Option<(String, Option<String>)> {
+    fn find(n: &Node, inside: Option<&str>) -> Option<(rux_layout::Handler, Option<String>)> {
         let inside = n.instance.as_deref().or(inside);
         if let Some(h) = &n.on_tap {
             return Some((h.clone(), inside.map(str::to_string)));

@@ -348,7 +348,7 @@ fn a_hit_in_a_scrolled_element_is_measured_from_the_element() {
     let mut measure = |_: &rux_layout::TextContent, _: Option<f32>| (0.0, 0.0);
     let out = layout_scrolled(&screen, 400.0, 600.0, &[Offset { x: 0.0, y: 1000.0 }], &mut measure);
     let hit = tap_at(&out.hits, 10.0, 50.0).expect("the tall element takes the tap");
-    assert_eq!(hit.on_tap.as_deref(), Some("log(event.y)"));
+    assert_eq!(hit.on_tap.as_ref().map(|h| h.src()), Some("log(event.y)"));
     assert!(hit.height <= 200.0, "the region is cut to what shows: {}", hit.height);
     assert_eq!(hit.frame.3, 3000.0, "the frame is the whole element");
     assert_eq!(50.0 - hit.frame.1, 1050.0, "the tap is 1050px down the element");

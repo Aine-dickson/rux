@@ -44,15 +44,16 @@ pub(crate) fn rewrite(
     terms: Option<&rux_script::Sandbox>,
     from: Option<&str>,
 ) {
-    let own = |h: &mut Option<String>| {
+    let tagged = |h: &rux_layout::Handler| h.with_src(format!("{tag}{}", h.src()));
+    let own = |h: &mut Option<rux_layout::Handler>| {
         if let Some(h) = h {
-            *h = format!("{tag}{h}");
+            *h = tagged(h);
         }
     };
     own(&mut node.on_tap);
     own(&mut node.on_key);
     for (_, h) in &mut node.gestures {
-        *h = format!("{tag}{h}");
+        *h = tagged(h);
     }
     if let Some(form) = node.form.as_mut() {
         own(&mut form.on_submit);
@@ -129,7 +130,7 @@ pub(crate) fn rewrite(
         if let Some(dnd) = rare.dnd.as_mut() {
             let (source, target) = (dnd.is_source(), dnd.is_target());
             for (_, h) in &mut dnd.handlers {
-                *h = format!("{tag}{h}");
+                *h = tagged(h);
             }
             if let Some(data) = dnd.data.as_mut() {
                 *data = format!("{tag}{data}");

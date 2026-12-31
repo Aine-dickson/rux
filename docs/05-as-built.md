@@ -326,6 +326,24 @@ every signal it read. A row that has moved is reused at its new place, with
 its bindings rewritten to where it now is, including the place in its list
 that an `r-model` writes through.
 
+A handler (`@tap`, `@drag` and every other `@name`) does not carry its row's
+values. It is a `rux_layout::Handler`: the code, and the scope it was written
+in, which every handler of the row shares (`RowScope`, in `rux-style`). The
+code reads the values when it runs, after the component's state and props and
+`event`, so the innermost name wins. Keeping a row gives its scope the new
+values and place, which reaches every copy of its handlers: the tree's, the hit
+regions' and one held through a drag. A row in which only fields read by
+handlers moved is therefore kept, and one in which only those and its own
+`:style` moved is styled again. A row whose variable a `fn` finds by name is
+built, because what the `fn` reads is not known.
+
+Two handlers are equal when their code is and their scope is the same one, not
+when the values are: a tree must not keep a handler whose scope nothing updates
+any more. A loop variable named like the component's state is a separate name:
+the handler sees the row's, a `fn` the state's, and only the state is written
+back. A task goes on after an `await` with the row as it was when the handler
+started it.
+
 Some rows are always built, because reusing them would skip something:
 
 - a row that expands a component, fills a `<slot>` or a `<router-view>`, or
@@ -333,8 +351,6 @@ Some rows are always built, because reusing them would skip something:
 - a row whose build raised a warning, printed, emitted or failed a binding;
 - a row the pointer is over or pressing, or that holds focus or a touched
   field;
-- a row with a handler, once it has moved, since the handler carries the old
-  place inside it;
 - every row, when any rule has a `+` or `~` in it, or a form submission has
   been tried.
 
@@ -3584,9 +3600,9 @@ after an `await` reaches it, a page's included. A run that fails its own
 instance away leaves nothing behind: `apply_timer_requests` and `own_tasks`
 skip a timer and drop a task of an instance that is no longer in the tree
 (`Document::is_gone`). `retry()` counts in a sink the runtime takes after a handler;
-the boundary is read back from the `__boundary` local the build baked into the
-fallback's handler (`rux_style::boundary_of_handler`). A handler written in a
-boundary's children is baked with `__caught_by`, the boundary's key
+the boundary is read from the scope the fallback's handler carries
+(`rux_style::boundary_of_handler`). The scope of a handler written in a
+boundary's children has that boundary's key
 (`rux_style::catcher_of_handler`), which wins over its instance's boundary, so
 a page's own handler fails the boundary around it. `rux check` builds each
 fallback once with a stand-in error (`rux_style::check_hidden_fallbacks`) and

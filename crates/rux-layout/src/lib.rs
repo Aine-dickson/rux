@@ -40,6 +40,9 @@ pub mod clip;
 /// `filter` and `backdrop-filter`: the steps, and the colour matrices.
 pub mod filter;
 
+mod handler;
+pub use handler::{Handler, Scope};
+
 mod inline;
 pub mod rich;
 pub mod white_space;
@@ -1301,8 +1304,8 @@ pub enum Rad {
 /// node's path, through [`ScrollRegion::path`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScrollEvents {
-    pub scroll: Option<String>,
-    pub end: Option<String>,
+    pub scroll: Option<Handler>,
+    pub end: Option<Handler>,
 }
 
 /// The style properties hardly any box sets, kept behind one pointer on
@@ -1966,7 +1969,7 @@ pub const LAZY_MARGIN: f32 = 1250.0;
 pub struct ImageEvents {
     pub key: String,
     /// `@load`, `@error`, in that order.
-    pub on: [Option<String>; 2],
+    pub on: [Option<Handler>; 2],
 }
 
 impl ImageEvents {
@@ -2965,16 +2968,16 @@ pub struct Field {
     /// `autofocus`: takes focus when it first appears, if nothing has it.
     pub autofocus: bool,
     /// `@input`: after every change to the text, however it was made.
-    pub on_input: Option<String>,
+    pub on_input: Option<Handler>,
     /// `@change`: when a changed value is committed, by leaving the field or
     /// by Enter in a one-line field.
-    pub on_change: Option<String>,
+    pub on_change: Option<Handler>,
     /// `@focus`.
-    pub on_focus: Option<String>,
+    pub on_focus: Option<Handler>,
     /// `@blur`.
-    pub on_blur: Option<String>,
+    pub on_blur: Option<Handler>,
     /// `@select`: the caret moved or the selection changed, by any means.
-    pub on_select: Option<String>,
+    pub on_select: Option<Handler>,
     /// A date, date-time or time field's earliest and latest value, in the
     /// field's own format. One outside them is not offered by the picker and
     /// does not reach the signal.
@@ -3024,7 +3027,7 @@ pub struct Media {
     pub video: bool,
     /// `@play`, `@pause`, `@ended`, `@timeupdate`, `@error`,
     /// `@loadedmetadata`, in that order.
-    pub on: [Option<String>; 6],
+    pub on: [Option<Handler>; 6],
 }
 
 impl Media {
@@ -3044,7 +3047,7 @@ pub struct FileInput {
     /// `capture=`: on a phone, the camera or recorder instead of the picker.
     pub capture: Option<String>,
     /// `@cancel`: the picker closed with nothing chosen.
-    pub on_cancel: Option<String>,
+    pub on_cancel: Option<Handler>,
 }
 
 /// HTML's `autocomplete` field names Rux passes on, with the Android autofill
@@ -3096,8 +3099,11 @@ impl Node {
     /// This element's control attributes, the defaults for anything that is
     /// not a control.
     pub fn field(&self) -> &Field {
-        static NONE: std::sync::LazyLock<Field> = std::sync::LazyLock::new(Field::default);
-        self.field.as_deref().unwrap_or(&NONE)
+        // One for each thread, since a field's handlers belong to theirs.
+        thread_local! {
+            static NONE: &'static Field = Box::leak(Box::default());
+        }
+        self.field.as_deref().unwrap_or_else(|| NONE.with(|none| *none))
     }
 }
 
@@ -3181,13 +3187,13 @@ pub struct Node {
     /// ship, which is not a control mark.
     pub tick: Option<Rgba>,
     pub children: Vec<Node>,
-    pub on_tap: Option<String>,
+    pub on_tap: Option<Handler>,
     /// `@press`, `@release`, `@longpress`, `@swipe`, `@drag`. Empty for almost
     /// every node, so a `Vec` rather than five more `Option<String>` fields.
-    pub gestures: Vec<(Gesture, String)>,
+    pub gestures: Vec<(Gesture, Handler)>,
     /// `@key`: runs on a key press while focus is on this element or inside
     /// it. See the shell's `dispatch_key`.
-    pub on_key: Option<String>,
+    pub on_key: Option<Handler>,
     /// `r-model` signal name for `<input>` nodes (focus target + edit binding).
     pub model: Option<String>,
     /// Which text field an `<input>` is. See [`InputKind`].
@@ -3255,9 +3261,9 @@ pub struct Node {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Form {
     /// `@submit`, handed `event.values`.
-    pub on_submit: Option<String>,
+    pub on_submit: Option<Handler>,
     /// `@invalid`, handed `event.errors` and `event.values`.
-    pub on_invalid: Option<String>,
+    pub on_invalid: Option<Handler>,
 }
 
 impl Node {
@@ -4042,7 +4048,7 @@ pub struct Dnd {
     /// source with no group.
     pub accepts: Option<String>,
     /// `@dragstart` and the rest, by event.
-    pub handlers: Vec<(DragEvent, String)>,
+    pub handlers: Vec<(DragEvent, Handler)>,
 }
 
 impl Dnd {
@@ -4060,12 +4066,12 @@ impl Dnd {
             })
     }
 
-    pub fn handler(&self, event: DragEvent) -> Option<&str> {
-        self.handlers.iter().find(|(e, _)| *e == event).map(|(_, h)| h.as_str())
+    pub fn handler(&self, event: DragEvent) -> Option<&Handler> {
+        self.handlers.iter().find(|(e, _)| *e == event).map(|(_, h)| h)
     }
 }
 
-/// An absolutely-positioned tappable region, carrying its `@tap` handler source.
+/// An absolutely-positioned tappable region, carrying its `@tap` handler.
 #[derive(Clone, Debug)]
 pub struct HitRegion {
     /// The `transform` in force where this box sits.
@@ -4088,9 +4094,9 @@ pub struct HitRegion {
     pub frame: (f32, f32, f32, f32),
     /// The `@tap` body, if the element has one. A region may exist without it:
     /// an element with only `@drag` still has to be found by a hit test.
-    pub on_tap: Option<String>,
+    pub on_tap: Option<Handler>,
     /// The pointer handlers this element declared, by gesture.
-    pub gestures: Vec<(Gesture, String)>,
+    pub gestures: Vec<(Gesture, Handler)>,
     /// The `cursor` for this region, so the shell can set the pointer shape when
     /// it hovers here. Carried on the hit region because that is the geometry the
     /// shell already hit-tests. Every box has one, tappable or not.
@@ -4559,7 +4565,7 @@ pub enum FocusKind {
         text: Option<PaintText>,
     },
     /// A button / checkbox / radio: Space or Enter runs its handler.
-    Activate { on_tap: String, instance: Option<String> },
+    Activate { on_tap: Handler, instance: Option<String> },
     /// A file input: Space or Enter opens its picker.
     File { model: String, row: Option<String>, instance: Option<String> },
     /// A select: Space or Enter opens its dropdown.
@@ -5467,10 +5473,10 @@ fn to_inset(l: Option<Len>, vp: (f32, f32)) -> LengthPercentageAuto {
 /// `FocusRegion` (text/textarea) or a `SelectRegion` (select) in `collect`.
 /// A node a pointer can reach: its `@tap`, its gestures, its cursor, its
 /// `touch-action`, its component instance, and its [`Node::focus_path`].
-type Handler = (
+type Reach = (
     NodeId,
-    Option<String>,
-    Vec<(Gesture, String)>,
+    Option<Handler>,
+    Vec<(Gesture, Handler)>,
     Cursor,
     TouchAction,
     Option<String>,
@@ -5566,7 +5572,7 @@ struct At {
 /// `collect` reads about a node besides its box.
 struct Built {
     paint: Vec<(NodeId, PaintKind)>,
-    handlers: Vec<Handler>,
+    handlers: Vec<Reach>,
     models: Vec<Bound>,
     focus_labels: Vec<(NodeId, String, Option<String>)>,
     transforms: Vec<(NodeId, Transform, [Len; 2], Option<[Len; 2]>)>,
@@ -5649,7 +5655,7 @@ impl Built {
 #[allow(clippy::too_many_arguments)]
 fn index(
     paint: &[(NodeId, PaintKind)],
-    handlers: &[Handler],
+    handlers: &[Reach],
     models: &[Bound],
     focus_labels: &[(NodeId, String, Option<String>)],
     hidden: &[(NodeId, bool)],
@@ -5831,7 +5837,7 @@ struct Lists {
     /// How many subtrees were taken whole.
     taken: usize,
     paint: Given<(NodeId, PaintKind)>,
-    handlers: Given<Handler>,
+    handlers: Given<Reach>,
     models: Given<Bound>,
     focus_labels: Given<(NodeId, String, Option<String>)>,
     hidden: Given<(NodeId, bool)>,
@@ -5995,7 +6001,7 @@ fn build(
     tree: &mut TaffyTree<TextContent>,
     node: &Node,
     paint: &mut Vec<(NodeId, PaintKind)>,
-    handlers: &mut Vec<Handler>,
+    handlers: &mut Vec<Reach>,
     models: &mut Vec<Bound>,
     focus_labels: &mut Vec<(NodeId, String, Option<String>)>,
     // `r-show="false"` and `display: none` as `(id, true)`, the whole subtree

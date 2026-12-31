@@ -234,7 +234,7 @@ fn the_box_drawn_on_top_is_the_one_a_tap_finds() {
     root.children.push(over);
     root.children.push(under);
     let hits = lay(&root).hits;
-    assert_eq!(hits.last().and_then(|h| h.on_tap.as_deref()), Some("over"));
+    assert_eq!(hits.last().and_then(|h| h.on_tap.as_ref().map(|h| h.src())), Some("over"));
 }
 
 /// Tab follows the document, not the picture.
@@ -246,14 +246,14 @@ fn tab_order_stays_in_document_order() {
         .enumerate()
     {
         let mut b = tagged(0.1 * (i + 1) as f32, style);
-        b.on_tap = Some(format!("b{i}"));
+        b.on_tap = Some(format!("b{i}").into());
         root.children.push(b);
     }
     let order: Vec<String> = lay(&root)
         .focusables
         .into_iter()
         .map(|f| match f.kind {
-            FocusKind::Activate { on_tap, .. } => on_tap,
+            FocusKind::Activate { on_tap, .. } => on_tap.src().to_string(),
             _ => unreachable!(),
         })
         .collect();

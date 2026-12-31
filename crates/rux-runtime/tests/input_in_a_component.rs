@@ -63,14 +63,13 @@ fn shown(node: &rux_layout::Node, model: &str) -> Option<String> {
     node.children.iter().find_map(|c| shown(c, model))
 }
 
-/// The `@input` body the last build baked into the input bound to `model`,
-/// which is what the shell runs: it holds the frame that was on screen when
-/// the key arrived, not one built after it.
-fn baked_input(node: &rux_layout::Node, model: &str) -> Option<String> {
+/// The `@input` the last build gave the input bound to `model`, which is what
+/// the shell runs.
+fn input_handler(node: &rux_layout::Node, model: &str) -> Option<rux_layout::Handler> {
     if node.model.as_deref() == Some(model) {
         return node.field().on_input.clone();
     }
-    node.children.iter().find_map(|c| baked_input(c, model))
+    node.children.iter().find_map(|c| input_handler(c, model))
 }
 
 const FIELD: &str = "<template><view><input r-model=\"mine\" /></view></template>\
@@ -192,7 +191,7 @@ fn an_input_handler_in_a_component_keeps_the_typing() {
     );
     let instance = inputs(&doc)[0].0.clone();
     for text in ["a", "ab", "abc"] {
-        let body = baked_input(&doc.root, "mine").expect("an @input");
+        let body = input_handler(&doc.root, "mine").expect("an @input");
         doc.apply_edit_in("mine", None, instance.as_deref(), text);
         let event = rux_reactive::Value::Text(text.into());
         doc.apply_handler_with_event(&body, instance.as_deref(), &event);
@@ -212,7 +211,7 @@ fn an_input_handler_on_a_routed_page_keeps_the_typing() {
     );
     let instance = inputs(&doc)[0].0.clone();
     for text in ["a", "ab", "abc"] {
-        let body = baked_input(&doc.root, "mine").expect("an @input");
+        let body = input_handler(&doc.root, "mine").expect("an @input");
         doc.apply_edit_in("mine", None, instance.as_deref(), text);
         let event = rux_reactive::Value::Text(text.into());
         doc.apply_handler_with_event(&body, instance.as_deref(), &event);

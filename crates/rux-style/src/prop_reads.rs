@@ -53,7 +53,10 @@ fn walk(el: &Element, props: &[String], uses: &mut [PropUse]) {
                 continue;
             }
             scan(&a.value, props, uses, false);
-        } else if name.starts_with('@') || name.starts_with("r-") || name.starts_with("v-") || name.starts_with('#') {
+        } else if name.starts_with('@') {
+            // A handler reads when it runs, from the instance and its row as
+            // they are then: nothing built depends on it.
+        } else if name.starts_with("r-") || name.starts_with("v-") || name.starts_with('#') {
             scan(&a.value, props, uses, false);
         } else if a.value.contains("{{") {
             braces(&a.value, props, uses);
@@ -298,7 +301,7 @@ fn resolve(
 }
 
 /// The fields of the loop variable `var` that the row of `el` reads anywhere
-/// but in the element's own `:style`. `None` when it is read whole, or handed
+/// but in handlers and the element's own `:style`. `None` when it is read whole, or handed
 /// on whole to a tag.
 pub(crate) fn rest_reads(el: &Element, var: &str) -> Option<HashSet<String>> {
     let mut row = el.clone();
@@ -308,8 +311,7 @@ pub(crate) fn rest_reads(el: &Element, var: &str) -> Option<HashSet<String>> {
 }
 
 /// Whether anything in `el` but its own `:class` and `:style` names `name`,
-/// itself or through a `fn` of `script`. Handlers count, though they read when
-/// they run: saying too many only builds a row that could have been kept.
+/// itself or through a `fn` of `script`.
 pub(crate) fn named_beyond_own_style(el: &Element, script: &str, name: &str) -> bool {
     let mut row = el.clone();
     row.attrs.retain(|a| a.name != "r-for" && a.name != ":class" && a.name != ":style");

@@ -307,8 +307,8 @@ pub(crate) struct PendingFile {
     pub model: String,
     pub row: Option<String>,
     pub instance: Option<String>,
-    pub on_change: Option<String>,
-    pub on_cancel: Option<String>,
+    pub on_change: Option<rux_layout::Handler>,
+    pub on_cancel: Option<rux_layout::Handler>,
     pub multiple: bool,
 }
 

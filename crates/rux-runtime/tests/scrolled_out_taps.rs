@@ -28,7 +28,7 @@ fn a_row_scrolled_up_under_the_header_does_not_take_its_tap() {
     // row two now lies over the bottom of the header.
     let layout = rux_layout::layout_scrolled(&doc.root, 400.0, 600.0, &[rux_layout::Offset { x: 0.0, y: 60.0 }], &mut m);
     let tap = rux_layout::tap_at(&layout.hits, 10.0, 20.0).and_then(|h| h.on_tap.clone());
-    assert_eq!(tap.as_deref(), Some("a = 1"), "the header is what is under the pointer");
+    assert_eq!(tap.as_ref().map(|h| h.src()), Some("a = 1"), "the header is what is under the pointer");
 }
 
 #[test]

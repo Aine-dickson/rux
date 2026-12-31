@@ -132,8 +132,8 @@ fn scroll_and_scrollend_are_kept_on_the_node_with_a_typed_event() {
     .expect("loads");
     let list = &doc.root.children[0];
     let events = list.scroll_events().expect("the list's handlers are kept");
-    assert_eq!(events.scroll.as_deref(), Some("n = event.scrollTop"));
-    assert_eq!(events.end.as_deref(), Some("done = event.maxTop"));
+    assert_eq!(events.scroll.as_ref().map(|h| h.src()), Some("n = event.scrollTop"));
+    assert_eq!(events.end.as_ref().map(|h| h.src()), Some("done = event.maxTop"));
     assert!(rux_runtime::take_warnings().is_empty(), "no complaint about the new events");
 }
 
