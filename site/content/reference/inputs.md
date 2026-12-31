@@ -72,7 +72,8 @@ document order, and the focused one shows the ring; tapping one also moves focus
 there, and only a text field shows the ring after a tap (see `:focus-visible`
 above). A focused text input edits;
 a focused **button/checkbox/radio** activates on **Space/Enter** (running the same
-handler as a tap); a focused **select** opens on Space/Enter.
+handler as a tap, with the `event` of a tap in the middle of the element and the
+modifiers held); a focused **select** opens on Space/Enter.
 
 `<input type="checkbox" r-model="flag">` and
 `<input type="radio" r-model="choice" value="pro">` toggle on a tap, or on

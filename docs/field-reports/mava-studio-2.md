@@ -842,4 +842,4 @@ Correction (2026-12-31): the list is component state set by an effect, not a sig
 A pointer tap runs `@tap` with an `event`. Enter or Space on a focused element runs it through `activate_focused` (`rux-shell`), which calls `apply_handler_in` and hands over none, so a handler that names `event` fails with "`event` is not defined" and does nothing. An element that works with the mouse is then dead from the keyboard, and `rux check` does not say so.
 
 - **Wanted:** the same `event` shape from the keyboard, with the element's own box for the place and the modifiers held.
-- **Status:** open.
+- **Status:** fixed on `perf/live-handlers`: Enter and Space hand the handler the `event` of a tap in the middle of the element, with the modifiers held. A screen reader's own click request is still not acted on (`docs/05-as-built.md`, Not built).

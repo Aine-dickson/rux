@@ -11,9 +11,9 @@ Off `perf/after-restyle` `a8dff53`, in the worktree `C:\Users\USER\Mobile\rux-fi
 
 Rules not to break: handlers are compared by the identity of their scope, never by equal values; `Handler` has no `Deref` to its text, so a rewrite of the code must go through `with_src`, which keeps the scope; own state is written back by place, not by name.
 
-Verified: the whole workspace with `RUX_SELF_CHECK=1`, 2338 pass, 1 fails (the `lsp.rs` session test, as before), 31 ignored as before; `rux check examples`, the docs sync; `rux-web` for wasm and `rux-shell` for Android compile. Not run on a phone or in a browser. Mava passes on it (798 tests), and its window is no slower: figures in `docs/14-fine-updates.md`, Progress.
+Verified: the whole workspace with `RUX_SELF_CHECK=1`, 2340 pass, 0 fail, 31 ignored as before; `rux check examples`, the docs sync; `rux-web` for wasm and `rux-shell` for Android compile. Not run on a phone or in a browser. Mava passes on it (798 tests), and its window is no slower: figures in `docs/14-fine-updates.md`, Progress.
 
-Found on the way, not fixed: MS-077, a `@tap` run by Enter has no `event`.
+Fixed on the way: MS-077, a `@tap` run by Enter or Space had no `event`; and the `lsp.rs` session test, which on Windows sent a verbatim path (`file:////?/C:/...`) that no editor sends. The server was not at fault.
 
 **Next:** nothing left of the fine-grained updates. Pushing and moving `build/v0.10` wait for the owner.
 

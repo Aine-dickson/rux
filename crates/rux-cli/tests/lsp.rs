@@ -104,7 +104,10 @@ impl Client {
 
 fn uri_of(path: &Path) -> String {
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut s = path.to_string_lossy().replace('\\', "/");
+    let s = path.to_string_lossy();
+    // Windows answers with a verbatim path, `\\?\C:\...`. An editor never sends
+    // one, and in a URI its `?` would start a query.
+    let mut s = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
     if !s.starts_with('/') {
         s.insert(0, '/');
     }
@@ -179,6 +182,31 @@ fn a_session_from_initialize_to_exit() {
     client.notify("exit", Value::Null);
     let status = client.child.wait().expect("the server exits");
     assert!(status.success(), "{status:?}");
+}
+
+/// VS Code writes the drive in lower case and its colon escaped. The imports
+/// still resolve, and the answer carries the address as it was sent.
+#[cfg(windows)]
+#[test]
+fn an_editors_spelling_of_a_drive_is_understood() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/slots.rux");
+    let plain = uri_of(&path);
+    let (drive, rest) = plain.strip_prefix("file:///").unwrap().split_once(':').unwrap();
+    let uri = format!("file:///{}%3A{rest}", drive.to_lowercase());
+    let text = std::fs::read_to_string(&path).unwrap();
+
+    let mut client = Client::start();
+    client.request("initialize", json!({ "capabilities": {}, "processId": null, "rootUri": null }));
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": uri, "languageId": "rux", "version": 1, "text": text } }),
+    );
+    let found = client.diagnostics_for(&uri);
+    assert!(found.is_empty(), "the imports resolve: {found:#?}");
+    client.request("shutdown", Value::Null);
+    client.notify("exit", Value::Null);
+    let _ = client.child.wait();
 }
 
 #[test]

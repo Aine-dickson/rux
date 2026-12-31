@@ -6837,17 +6837,24 @@ impl App {
     /// Activate the focused element by keyboard: run a button/toggle's handler, or
     /// open a select's dropdown.
     fn activate_focused(&mut self, index: usize) {
-        match self.focusables.get(index).map(|f| f.kind.clone()) {
-            Some(FocusKind::Activate { on_tap, instance }) => {
-                self.document.apply_handler_in(&on_tap, instance.as_deref());
+        let Some(item) = self.focusables.get(index).cloned() else { return };
+        match item.kind {
+            FocusKind::Activate { on_tap, instance } => {
+                // The handler is the one a tap runs, so it is handed what a
+                // tap hands it: a tap in the middle of the element, with the
+                // modifiers held (Mava's MS-077).
+                let (origin, size) = ((item.x, item.y), (item.width, item.height));
+                let (x, y) = (item.x + item.width / 2.0, item.y + item.height / 2.0);
+                let event = self.pointer_event(x, y, origin, size, 0);
+                self.document.apply_handler_with_event(&on_tap, instance.as_deref(), &event);
                 self.adopt_element_requests();
                 self.request_redraw();
             }
-            Some(FocusKind::Select { model, row, instance, .. }) => {
+            FocusKind::Select { model, row, instance, .. } => {
                 self.open_dropdown((model, row, instance));
                 self.request_redraw();
             }
-            Some(FocusKind::File { model, row, instance }) => {
+            FocusKind::File { model, row, instance } => {
                 let file = self.files.iter().find(|f| f.model == model && f.row == row && f.instance == instance);
                 if let Some(file) = file.cloned() {
                     self.open_file_picker(file);
