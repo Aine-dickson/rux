@@ -11,7 +11,7 @@ The goal is that the obvious code is fast. Work is branched from `fix/stale-rest
 | Step | State |
 |---|---|
 | 1 | Done, `perf/speed-tests` |
-| 3a | Done, `perf/own-style`, not yet measured in Mava's window |
+| 3a | Done, `perf/own-style`; in Mava's window a scrubbed frame went from 150 to 350 ms at the 95th percentile to 38 to 40 |
 | 2, 3b, 4, 5 | Not started, except the reasons a row or component was built again (step 5), which came with step 1 |
 
 Step 3a was built before step 2 and differently from the text below. The tests showed that a row holding a component never reached the row cache on its own: `styled_target` refused it, the whole document was built, and the cache refused every row there. So the fix is in the path before the cache (`restyle_alone`): an element's box is styled again without its contents, and it needs neither the handlers of step 2 nor a scan of the source. What the design below adds to `restylable` is still useful for one case: after such a restyle, the first change to the list builds each row once.
