@@ -899,3 +899,13 @@ An input with no width is given `100%`, which the margin is added to.
 
 - **Wanted:** `:alt`, read as `:class` is.
 - **Status:** open.
+
+## MS-084 `rux check` reports an operator error on a computed value
+
+- **Found:** 2026-12-31, Mava: a zoom percentage made from a computed zoom.
+- **Mava record:** L-094.
+
+`computed zoom: float = fitZoom(...)`, then `computed p: float = Math.round(zoom * 100.0)`: `rux check` says there is no function `*` taking 2 arguments. The running app computes it. At check time the first computed has no value (its arguments come from a store and a prop), and arithmetic on it is reported.
+
+- **Wanted:** no error for a value the check cannot evaluate, given its declared type.
+- **Status:** open.
