@@ -879,3 +879,13 @@ The input's text is a block child at the top of the box. A browser centres a sin
 An input with no width is given `100%`, which the margin is added to.
 
 - **Status:** fixed on `fix/text-fields`: the default width takes the field's own side margins off (`calc(100% - Npx)`). A margin in percent is not counted.
+
+## MS-082 `rux check` passes an expression the runtime cannot compile
+
+- **Found:** 2026-12-31, Mava: `:note="noScripts() ? '' : 'No script selected'"` on a component.
+- **Mava record:** L-092.
+
+`rux check` reported no errors over the whole project. The running app showed "`?` is not an operator" for that attribute.
+
+- **Wanted:** the same error from `rux check`, at the line of the attribute.
+- **Status:** open.
