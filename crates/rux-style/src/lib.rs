@@ -11570,6 +11570,7 @@ fn expand_component(
     }
     let memo = replayable && !fresh && ROWS.with(|r| r.borrow().as_ref().is_some_and(|b| !b.off));
     let mut why = if state_in_instance(state, path, &key) { Refused::Touched } else { Refused::NotKept };
+    let mut worth = Worth::NEW;
     if memo {
         let kept = ROWS.with(|r| r.borrow_mut().as_mut().and_then(|b| b.comps_old.remove(&key)));
         if let Some(mut kept) = kept {
@@ -11590,10 +11591,16 @@ fn expand_component(
             } else {
                 row_unchanged(&kept.row, &locals, None, caller_ancestors, inherited, engine, lax.as_ref(), None)
             };
-            if let Err(refused) = &same {
-                why = refused.clone();
-            }
-            if let Ok(stale) = same {
+            worth = match &same {
+                Err(refused) => {
+                    why = refused.clone();
+                    kept.worth.refused()
+                }
+                Ok(_) if kept.hollow => kept.worth.missed(),
+                Ok(_) => kept.worth.taken(),
+            };
+            if let Some(stale) = same.ok().filter(|_| !kept.hollow) {
+                kept.worth = worth;
                 bring_up_to_date(&mut kept.row, &locals, stale, instances);
                 // Its node and entries stay at the path they were built at,
                 // and every replay rebases them from there, as a row's do.
@@ -11715,12 +11722,18 @@ fn expand_component(
                 (n, value)
             })
             .collect();
-        let frag = marks.fragment(reg);
+        let copy = worth.copy();
+        let (node, frag) = if copy {
+            count_work(|w| w.copied += 1);
+            (node.clone(), marks.fragment(reg))
+        } else {
+            (LayoutNode::new(Style::default()), BindingRegistry::default())
+        };
         let row = CachedRow {
             shown: shown_since(shown),
             instances: instances_since(expanded),
             other_place: false,
-            node: node.clone(),
+            node,
             path: path.to_vec(),
             at: path.to_vec(),
             live: None,
@@ -11736,7 +11749,7 @@ fn expand_component(
         };
         ROWS.with(|r| {
             if let Some(b) = r.borrow_mut().as_mut() {
-                b.comps_kept.insert(key, Box::new(CachedComp { row, boundary }));
+                b.comps_kept.insert(key, Box::new(CachedComp { row, boundary, hollow: !copy, worth }));
             }
         });
     }
@@ -13528,6 +13541,7 @@ thread_local! {
         elements_built: 0,
         elements_restyled: 0,
         expanded: 0,
+        copied: 0,
     }) };
     /// Whether the last whole build's rules had a sibling combinator.
     static SIBLING_STEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -13561,6 +13575,9 @@ pub struct Work {
     pub elements_restyled: usize,
     /// Component instances expanded.
     pub expanded: usize,
+    /// Those of them copied, tree and bindings, for a later build to take.
+    /// See [`Worth`].
+    pub copied: usize,
 }
 
 /// The work done since the last call, and none from here on.
@@ -13762,6 +13779,47 @@ type CompMap = HashMap<String, Box<CachedComp>>;
 struct CachedComp {
     row: CachedRow,
     boundary: Option<String>,
+    /// Whether `row` has no node and no bindings, only what a build would
+    /// compare: nothing to take, but enough to see that there would have been.
+    hollow: bool,
+    worth: Worth,
+}
+
+/// Whether copying an instance's tree and bindings each time it is expanded
+/// has been worth it.
+///
+/// A pane whose value changes on every key typed was copied on every key, and
+/// the copy refused on the next. After `patience` copies in a row that nothing took, only what they are compared
+/// on is kept. When that comes out unchanged a copy would have been taken: the
+/// instance is built, copied, and given twice the patience, so one that is
+/// changed now and then between builds that leave it alone keeps its copy.
+#[derive(Clone, Copy)]
+struct Worth {
+    /// Copies in a row that were refused without having been taken once.
+    wasted: u8,
+    patience: u8,
+}
+
+impl Worth {
+    const NEW: Self = Self { wasted: 0, patience: 2 };
+
+    fn taken(self) -> Self {
+        Self { wasted: 0, ..self }
+    }
+
+    /// What was kept was refused, a copy or not.
+    fn refused(self) -> Self {
+        Self { wasted: self.wasted.saturating_add(1), ..self }
+    }
+
+    /// There was no copy, and it would have been taken.
+    fn missed(self) -> Self {
+        Self { wasted: 0, patience: self.patience.saturating_mul(2).min(16) }
+    }
+
+    fn copy(self) -> bool {
+        self.wasted < self.patience
+    }
 }
 
 /// One row as it was built, and everything that built it.
@@ -14035,9 +14093,15 @@ pub fn refresh_held_all(reg: &mut BindingRegistry, instances: &mut Instances, he
     let stale = |i: usize, locals: &Locals| {
         locals.iter().any(|(n, v)| moved_by(i).iter().any(|m| m.names.contains(n) && v.same(&m.was)))
     };
-    // Every held instance `path` is inside, or at.
+    // Every held instance `path` is inside, or at. Asked once for each entry
+    // of each kept row with only the row held, so one is compared, not looked
+    // up under every path above it.
     let holders = |path: &[usize], below: bool| {
         let end = if below { path.len() } else { path.len() + 1 };
+        if let [one] = held {
+            let holds = one.under.len() < end && path.starts_with(one.under);
+            return if holds { vec![0] } else { Vec::new() };
+        }
         (0..end).filter_map(|l| at.get(&path[..l])).flatten().copied().collect::<Vec<usize>>()
     };
     macro_rules! plain {

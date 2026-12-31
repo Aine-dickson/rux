@@ -5,7 +5,15 @@ Last updated 2026-12-31 (redo only what changed, first section below). The `r-re
 
 **2026-12-29: Mava measured every typing case at `3886589`** and found four limits, none fixed or looked into: MS-066 to MS-069 in `docs/field-reports/mava-studio-2.md`.
 
-## 2026-12-31 (later): member paths (MS-073), `perf/member-paths`, not pushed
+## 2026-12-31 (evening): unused copies (MS-073), `perf/pane-copies`, not pushed
+
+Off `perf/member-paths` `c411bec`. An expanded component is copied into the cache only while such copies are taken (`Worth` in `rux-style`): after two in a row that were not, only what a build compares is kept, and a copy is made again once one would have been taken. `Work::copied` counts them, and `a_copy_nothing_takes_is_not_made` in `update_cost.rs` holds it. One rename key in Mava's window: 85 to 80-82 ms. The 12 ms this was expected to save was an estimate by subtraction, and wrong.
+
+Verified: the whole workspace with `RUX_SELF_CHECK=1`, 2325 pass, 1 fails (the `lsp.rs` session test, as before).
+
+**Next:** the first list change after a box is styled alone builds each row once (kept rows still hold the values from before the restyle).
+
+## 2026-12-31 (later): member paths (MS-073), `perf/member-paths`, pushed, pinned by Mava
 
 Off `perf/own-style` `168718e`. A row is compared on the fields it reads of its component's own values (`prop_reads::row_state_reads`), and an instance's computeds follow a new prop as it is taken (`computeds_follow` in `rux-style`), so the instance is expanded once. One rename key in Mava's window: 114-119 to 85 ms. `rux-runtime/tests/member_paths.rs` has each way a member can be read and must be followed; a new way to write a read needs a line there.
 
@@ -13,7 +21,7 @@ Rules not to break: anything the scan cannot follow counts as reading the whole 
 
 Verified: the whole workspace with `RUX_SELF_CHECK=1`, 2324 pass, 1 fails (the `lsp.rs` session test, as before).
 
-**Next:** the copy of itself that each expanded component leaves in the cache (`expand_component`, `marks.fragment(reg)` and `node.clone()`): about 12 of a rename key's 51 ms of patching, and a component inside another is copied twice. Then the rest of the list in `docs/14-fine-updates.md`.
+**Next:** see the section above.
 
 ## 2026-12-31: redo only what changed (MS-076), pushed, pinned by Mava
 

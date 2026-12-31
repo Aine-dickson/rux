@@ -19,7 +19,9 @@ Step 3a was built before step 2 and differently from the text below. The tests s
 
 Step 3b was also narrowed by measuring first. Bindings patched in place still match a change by name: all of them together take 0.5 ms of a rename, so paths there would gain nothing. Paths deeper than one field were not needed either. What a rename still spends is on rows and components that are kept, not on ones built for nothing: see MS-073 in the field report.
 
-**Next, by size:** the copy each expanded component leaves in the cache (about 12 ms of a rename key in Mava), then the cost of a kept row (about 13), then the first list change after a restyle.
+A component whose copies in the cache go unused is no longer copied (`perf/pane-copies`, `Worth` in `rux-style`): 85 to 80-82 ms with a shorter way to bring a kept row up to date.
+
+**Next:** the first list change after a restyle. After that, moving kept rows over from the live tree when a component is expanded alone, instead of copying them: at most about 10 ms of a rename key in Mava.
 
 ## Decisions
 

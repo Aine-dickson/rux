@@ -26,7 +26,7 @@ fn load(files: &[(&str, &str)]) -> Document {
     d
 }
 
-const NOTHING: Work = Work { rows_built: 0, rows_kept: 0, rows_restyled: 0, elements_built: 0, elements_restyled: 0, expanded: 0 };
+const NOTHING: Work = Work { rows_built: 0, rows_kept: 0, rows_restyled: 0, elements_built: 0, elements_restyled: 0, expanded: 0, copied: 0 };
 
 /// What one update did.
 #[derive(Debug, PartialEq)]
@@ -214,4 +214,33 @@ fn dragBar(b: int, x: float) { log = `${tab.name} ${b} ${x}`; }
     // The row and the bar in it, and the pane once, not once for the prop and
     // again for the computed.
     assert_eq!((got.work.rows_built, got.work.expanded, got.whole), (2, 1, 0), "{got:?}");
+}
+
+/// A pane that changes on every update is not copied for a next build that
+/// will not take the copy, and is copied again once one would have.
+#[test]
+fn a_copy_nothing_takes_is_not_made() {
+    // The list reads `pick` with an `r-if` beside its `r-for`, so a pick
+    // builds the whole document.
+    let app = "<template><screen><text r-for=\"p in [pick]\" r-if=\"p >= 0\">{{ p }}</text><pane :n=\"n\" /></screen></template>\n\
+        <script>\nuse pane;\nlet n: int = signal(0);\nlet pick: int = signal(0);\n</script>";
+    let pane = "<template><view><text>{{ n }}</text></view></template>\n<script>\nprop n: int;\n</script>";
+    let mut d = load(&[("app.rux", app), ("pane.rux", pane)]);
+    let mut did = |change: &str| {
+        let _ = d.take_work();
+        assert!(d.apply_handler(change));
+        let work = d.take_work().0;
+        (work.expanded, work.copied)
+    };
+    for _ in 0..4 {
+        did("n += 1");
+    }
+    assert_eq!(did("n += 1"), (1, 0), "changed every time, so not copied");
+    assert_eq!(did("pick += 1"), (1, 1), "a copy would have been taken here, so one is made");
+    assert_eq!(did("pick += 1"), (0, 0), "and is taken");
+    // Changed now and then between builds that leave it alone: copied.
+    for _ in 0..3 {
+        assert_eq!(did("n += 1"), (1, 1));
+        assert_eq!(did("pick += 1"), (0, 0));
+    }
 }
