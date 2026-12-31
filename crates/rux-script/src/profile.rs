@@ -74,6 +74,13 @@ thread_local! {
     /// counted again as loose.
     static TREE: Cell<u32> = const { Cell::new(0) };
     static RUN_SCOPES: RefCell<BTreeMap<String, (u64, u64)>> = RefCell::new(BTreeMap::new());
+    static BUILT_AGAIN: RefCell<BTreeMap<String, u64>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Count a row or a component that was built rather than kept, by a line
+/// saying which and why. For a caller that has checked [`active`].
+pub fn built_again(what: String) {
+    BUILT_AGAIN.with(|b| *b.borrow_mut().entry(what).or_default() += 1);
 }
 
 /// Whether profiling is on: `RUX_PROFILE` set in the environment, or set when
@@ -185,6 +192,9 @@ pub struct Taken {
     pub calls: [u32; PHASES],
     pub loose: u64,
     pub run_scopes: Vec<(String, u64, u64)>,
+    /// What was built rather than kept and why, with how many times. See
+    /// [`built_again`].
+    pub built_again: Vec<(String, u64)>,
 }
 
 /// What was charged since the last take, and zero the counters.
@@ -207,7 +217,8 @@ pub fn take() -> Taken {
             .map(|(scope, (nanos, calls))| (scope, nanos, calls))
             .collect()
     });
-    Taken { spent, calls, loose: LOOSE.with(|l| l.replace(0)), run_scopes }
+    let built_again = BUILT_AGAIN.with(|b| std::mem::take(&mut *b.borrow_mut()).into_iter().collect());
+    Taken { spent, calls, loose: LOOSE.with(|l| l.replace(0)), run_scopes, built_again }
 }
 
 /// Whether profiling is on, for callers that need to skip their own setup.
@@ -226,12 +237,13 @@ pub struct Report {
     total: u64,
     loose: u64,
     run_scopes: BTreeMap<String, (u64, u64)>,
+    built_again: BTreeMap<String, u64>,
 }
 
 impl Report {
     /// Fold one frame's counters in.
     pub fn frame(&mut self, taken: Taken) {
-        let Taken { spent, calls, loose, run_scopes } = taken;
+        let Taken { spent, calls, loose, run_scopes, built_again } = taken;
         self.frames += 1;
         let mut total = loose;
         for i in 0..PHASES {
@@ -251,6 +263,9 @@ impl Report {
             let entry = self.run_scopes.entry(scope).or_default();
             entry.0 += nanos;
             entry.1 += calls;
+        }
+        for (what, times) in built_again {
+            *self.built_again.entry(what).or_default() += times;
         }
     }
 
@@ -292,6 +307,14 @@ impl Report {
                 out += &format!("    {scope}: {:.3} ms, {calls} runs\n", ms(*nanos) / n);
             }
         }
+        if !self.built_again.is_empty() {
+            out.push_str("  built again, and why:\n");
+            let mut lines: Vec<_> = self.built_again.iter().collect();
+            lines.sort_by_key(|(_, times)| std::cmp::Reverse(**times));
+            for (what, times) in lines.into_iter().take(12) {
+                out += &format!("    {times} x {what}\n");
+            }
+        }
         *self = Report::default();
         out
     }
@@ -309,10 +332,12 @@ mod tests {
             calls: [0; PHASES],
             loose: 1_500_000,
             run_scopes: vec![("stage".to_string(), 1_200_000, 3)],
+            built_again: vec![("<view r-for=\"it in items\">: `moved` changed".to_string(), 84)],
         });
 
         let output = report.flush();
         assert!(output.contains("script scopes (time, calls):"));
         assert!(output.contains("stage: 1.200 ms, 3 runs"));
+        assert!(output.contains("84 x <view r-for=\"it in items\">: `moved` changed"));
     }
 }

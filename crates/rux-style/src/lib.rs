@@ -11544,6 +11544,7 @@ fn expand_component(
         }
     }
     let memo = replayable && !fresh && ROWS.with(|r| r.borrow().as_ref().is_some_and(|b| !b.off));
+    let mut why = if state_in_instance(state, path, &key) { Refused::Touched } else { Refused::NotKept };
     if memo {
         let kept = ROWS.with(|r| r.borrow_mut().as_mut().and_then(|b| b.comps_old.remove(&key)));
         if let Some(mut kept) = kept {
@@ -11555,13 +11556,19 @@ fn expand_component(
                 let start = locals.len() - prop_count;
                 Lax { start, reads, named: vec![true; start].into() }
             });
-            let same = (kept.boundary == boundary
-                && !(moved && kept.row.baked)
-                && instances_alive(instances, &kept.row.instances)
-                && !holds_field(state, &kept.row.instances))
-            .then(|| row_unchanged(&kept.row, &locals, None, caller_ancestors, inherited, engine, lax.as_ref(), None))
-            .flatten();
-            if let Some(stale) = same {
+            let same = if kept.boundary != boundary {
+                Err(Refused::Ancestors)
+            } else if moved && kept.row.baked {
+                Err(Refused::Place)
+            } else if !instances_alive(instances, &kept.row.instances) || holds_field(state, &kept.row.instances) {
+                Err(Refused::Inside)
+            } else {
+                row_unchanged(&kept.row, &locals, None, caller_ancestors, inherited, engine, lax.as_ref(), None)
+            };
+            if let Err(refused) = &same {
+                why = refused.clone();
+            }
+            if let Ok(stale) = same {
                 bring_up_to_date(&mut kept.row, &locals, stale, instances);
                 // Its node and entries stay at the path they were built at,
                 // and every replay rebases them from there, as a row's do.
@@ -11596,6 +11603,8 @@ fn expand_component(
     ROWS.with(|r| {
         if let Some(b) = r.borrow_mut().as_mut() {
             b.expanded.insert(key.clone());
+            count_work(|w| w.expanded += 1);
+            say_expanded(comp_tag, &why);
         }
     });
     TPL_OWNER.with(|o| o.borrow_mut().push(Some((comp_tag.to_string(), tpl_path.len()))));
@@ -13486,6 +13495,14 @@ thread_local! {
     /// The rows the build now running may reuse and the ones it keeps. `None`
     /// outside [`build_styled_tree_cached`], so every other build is untouched.
     static ROWS: std::cell::RefCell<Option<BuildRows>> = const { std::cell::RefCell::new(None) };
+    /// See [`Work`].
+    static WORK: std::cell::Cell<Work> = const { std::cell::Cell::new(Work {
+        rows_built: 0,
+        rows_kept: 0,
+        rows_restyled: 0,
+        elements_built: 0,
+        expanded: 0,
+    }) };
     /// Whether the last whole build's rules had a sibling combinator.
     static SIBLING_STEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The element [`build_row`] is watching, by address and depth in the
@@ -13497,6 +13514,90 @@ thread_local! {
     /// found for.
     static GATES: std::cell::RefCell<(Option<Rc<Components>>, Vec<Gate>)> =
         const { std::cell::RefCell::new((None, Vec::new())) };
+}
+
+/// What bringing the tree up to date took, counted rather than timed, so a
+/// test of it does not depend on the machine. Counted over every build since
+/// it was last taken, a debug build's proofs left out. See [`take_work`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Keyed rows built, contents and all.
+    pub rows_built: usize,
+    /// Keyed rows kept as they were, those restyled included.
+    pub rows_kept: usize,
+    /// Kept rows whose own element was styled again.
+    pub rows_restyled: usize,
+    /// Elements built on their own, contents and all, for a `:class` or
+    /// `:style` that read what changed. See [`rebuild_styled`].
+    pub elements_built: usize,
+    /// Component instances expanded.
+    pub expanded: usize,
+}
+
+/// The work done since the last call, and none from here on.
+pub fn take_work() -> Work {
+    WORK.with(std::cell::Cell::take)
+}
+
+fn count_work(add: impl FnOnce(&mut Work)) {
+    WORK.with(|w| {
+        let mut work = w.get();
+        add(&mut work);
+        w.set(work);
+    });
+}
+
+/// Why something kept from the last build was built again.
+#[derive(Clone, Debug, PartialEq)]
+enum Refused {
+    /// Nothing was kept for it: it is new, or its last build could not be.
+    NotKept,
+    /// The pointer, the focus or a press is in it, or a field in it holds them.
+    Touched,
+    /// The state of a component inside it moved.
+    Inside,
+    /// It moved in its list, and a handler or a list in it carries its place.
+    Place,
+    /// Something it is inside of changed: a class, an attribute, a state.
+    Ancestors,
+    /// A value it inherits changed.
+    Inherited,
+    /// What it reads by this name changed.
+    Name(String),
+    /// It is built from other names than it was.
+    Scope,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Refused::NotKept => "nothing was kept for it",
+            Refused::Touched => "the pointer or the focus is in it",
+            Refused::Inside => "a component in it changed its own state",
+            Refused::Place => "it moved in its list, and a handler or a list in it holds its place",
+            Refused::Ancestors => "an element around it changed",
+            Refused::Inherited => "a value it inherits changed",
+            Refused::Name(name) => return write!(f, "`{name}` changed"),
+            Refused::Scope => "the names around it are not the same",
+        })
+    }
+}
+
+/// Tell the profile why a row of `el` was built.
+fn say_row_built(el: &Element, why: &Refused) {
+    if rux_script::profile::active() {
+        let list = el.attr("r-for").unwrap_or_default();
+        rux_script::profile::built_again(format!("<{} r-for=\"{list}\">: {why}", el.tag));
+    }
+}
+
+/// Tell the profile why an instance of the component `tag` was expanded.
+fn say_expanded(tag: &str, why: &dyn std::fmt::Display) {
+    if rux_script::profile::active() {
+        // A component is known by its file.
+        let name = std::path::Path::new(tag).file_stem().map_or(tag.into(), |s| s.to_string_lossy());
+        rux_script::profile::built_again(format!("<{name}>: {why}"));
+    }
 }
 
 /// The row element [`build_row`] is building. The depth tells it apart from
@@ -14320,6 +14421,7 @@ pub fn rebuild_styled(
             OPEN_BOUNDARIES.with(|b| b.borrow_mut().push(key.clone()));
         }
         swaps.begin_part();
+        count_work(|w| w.elements_built += 1);
         let mut ancestors = ctx.ancestors.clone();
         let mut reg = BindingRegistry::default();
         let mut node = match (&target, &ctx.owner) {
@@ -15140,21 +15242,28 @@ fn build_row(
         _ => (&locals[..], None),
     };
     let touched = state_touches(state, path, &id.3);
+    let mut why = if touched { Refused::Touched } else { Refused::NotKept };
     if !touched {
         let entry = ROWS.with(|r| r.borrow_mut().as_mut().and_then(|b| b.old.remove(&id)));
         if let Some(mut entry) = entry {
             let lax = row_lax(el, instance, instances, rest);
             let alive = instances_alive(instances, &entry.instances) && !holds_field(state, &entry.instances);
-            let mut same = alive
-                .then(|| row_unchanged(&entry, rest, place, ancestors, inherited, engine, lax.as_ref(), None))
-                .flatten();
+            let mut same = None;
+            if alive {
+                match row_unchanged(&entry, rest, place, ancestors, inherited, engine, lax.as_ref(), None) {
+                    Ok(stale) => same = Some(stale),
+                    Err(refused) => why = refused,
+                }
+            } else {
+                why = Refused::Inside;
+            }
             // Or it moved only where its own element's `:style` reads, and
             // that element alone is styled again.
             let mut own_box = None;
             if same.is_none() && alive {
                 if let Some(own) = restylable(&mut entry, el, rest) {
                     let own = Some((own.0, &*own.1));
-                    if let Some(stale) = row_unchanged(&entry, rest, place, ancestors, inherited, engine, lax.as_ref(), own) {
+                    if let Ok(stale) = row_unchanged(&entry, rest, place, ancestors, inherited, engine, lax.as_ref(), own) {
                         own_box = restyle_row(
                             &mut entry, el, rules, comps, ancestors, prev, inherited, engine, locals, path,
                             tpl_path, state, instances, swaps, instance, slot, outlet, row, side,
@@ -15187,6 +15296,10 @@ fn build_row(
                 if entry.baked {
                     BAKED.with(|b| b.set(b.get() + 1));
                 }
+                count_work(|w| {
+                    w.rows_kept += 1;
+                    w.rows_restyled += usize::from(restyled);
+                });
                 ROWS.with(|r| {
                     if let Some(b) = r.borrow_mut().as_mut() {
                         b.hits += 1;
@@ -15199,6 +15312,8 @@ fn build_row(
         }
     }
 
+    count_work(|w| w.rows_built += 1);
+    say_row_built(el, &why);
     let marks = Marks::of(reg);
     let shown = shown_mark();
     let expanded = instance_mark();
@@ -15448,14 +15563,14 @@ fn locals_unchanged(
     // The loop variable's place in the scope and the fields of it that must
     // hold, for a row whose element is styled again. See [`restyle_row`].
     own: Option<(usize, &HashSet<String>)>,
-) -> Option<Vec<usize>> {
+) -> Result<Vec<usize>, Refused> {
     if was.len() != now.len() {
-        return None;
+        return Err(Refused::Scope);
     }
     let mut stale = Vec::new();
     for (i, ((wn, wv), (nn, nv))) in was.iter().zip(now).enumerate() {
         if wn != nn {
-            return None;
+            return Err(Refused::Scope);
         }
         // By `same`, which takes a list both share as equal without
         // reading it: every row of a list holds the props of its component,
@@ -15468,15 +15583,15 @@ fn locals_unchanged(
             continue;
         }
         let fields = match own {
-            Some((at, fields)) if at == i => fields,
-            _ => lax.and_then(|l| i.checked_sub(l.start).and_then(|p| l.reads.get(p)))?.fields.as_ref()?,
+            Some((at, fields)) if at == i => Some(fields),
+            _ => lax.and_then(|l| i.checked_sub(l.start).and_then(|p| l.reads.get(p))).and_then(|r| r.fields.as_ref()),
         };
-        if !fields_held(wv, nv, fields) {
-            return None;
+        if !fields.is_some_and(|fields| fields_held(wv, nv, fields)) {
+            return Err(Refused::Name(nn.clone()));
         }
         stale.push(i);
     }
-    Some(stale)
+    Ok(stale)
 }
 
 /// Whether `now` holds what `was` held in each of `fields`, which is all that
@@ -15654,15 +15769,23 @@ fn row_unchanged(
     engine: &Engine,
     lax: Option<&Lax>,
     own: Option<(usize, &HashSet<String>)>,
-) -> Option<Vec<usize>> {
+) -> Result<Vec<usize>, Refused> {
     let moved = entry.place.as_ref() != place;
     // A handler carries the place in a string.
     // A list nested in the row has its places built from its own.
-    let same = !(moved && (entry.baked || entry.other_place))
-        && same_ancestors(&entry.ancestors, ancestors)
-        && same_inherited(&entry.inherited, inherited)
-        && entry.reads.iter().all(|(n, v)| signal_still(engine, n, v));
-    same.then(|| locals_unchanged(&entry.locals, rest, lax, own)).flatten()
+    if moved && (entry.baked || entry.other_place) {
+        return Err(Refused::Place);
+    }
+    if !same_ancestors(&entry.ancestors, ancestors) {
+        return Err(Refused::Ancestors);
+    }
+    if !same_inherited(&entry.inherited, inherited) {
+        return Err(Refused::Inherited);
+    }
+    if let Some((name, _)) = entry.reads.iter().find(|(n, v)| !signal_still(engine, n, v)) {
+        return Err(Refused::Name(name.clone()));
+    }
+    locals_unchanged(&entry.locals, rest, lax, own)
 }
 
 /// Whether any locals the row captured hold a place other than its own.

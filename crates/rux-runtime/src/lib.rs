@@ -270,6 +270,8 @@ pub struct Document {
     /// How many reconciles built a `:class` or `:style` element on its own.
     /// See [`Document::styled_built_alone`].
     styled_alone: usize,
+    /// Bindings read again in place. See [`Document::take_work`].
+    values_run: usize,
     /// How many hover and press changes built only the boxes they reached.
     /// See [`Document::restyled_alone`].
     restyled_alone: usize,
@@ -3780,6 +3782,7 @@ impl Document {
             spliced: 0,
             components_alone: 0,
             styled_alone: 0,
+            values_run: 0,
             restyled_alone: 0,
             whole: 0,
             mounted_instances: HashSet::new(),
@@ -4026,6 +4029,7 @@ impl Document {
             spliced: 0,
             components_alone: 0,
             styled_alone: 0,
+            values_run: 0,
             restyled_alone: 0,
             whole: 0,
             mounted_instances: HashSet::new(),
@@ -4080,6 +4084,12 @@ impl Document {
     /// again. See [`rux_style::RowCache`].
     pub fn component_reuse(&self) -> (usize, usize) {
         (self.rows.comp_hits, self.rows.comp_misses)
+    }
+
+    /// What updates have done since the last call, counted: rows and
+    /// components built, and how many bindings were read again in place.
+    pub fn take_work(&mut self) -> (rux_style::Work, usize) {
+        (rux_style::take_work(), std::mem::take(&mut self.values_run))
     }
 
     /// How many times the whole document has been built so far, a load
@@ -4808,6 +4818,7 @@ impl Document {
             if binding.deps.is_disjoint(changed) {
                 continue;
             }
+            self.values_run += 1;
             // What it reads now, which a branch may have changed: a sound
             // loaded since is read through from here on.
             let frame = self.engine.boundary_open(binding.boundary.as_deref());
@@ -4830,6 +4841,7 @@ impl Document {
             if binding.deps.is_disjoint(changed) {
                 continue;
             }
+            self.values_run += 1;
             let frame = self.engine.boundary_open(binding.boundary.as_deref());
             let (mut text, color) = rux_style::eval_value_binding(binding, &mut self.engine);
             // What a screen reader is told it holds, as the build words it.
@@ -4887,6 +4899,7 @@ impl Document {
             if binding.deps.is_disjoint(changed) {
                 continue;
             }
+            self.values_run += 1;
             let frame = self.engine.boundary_open(binding.boundary.as_deref());
             let visible = self.engine.eval_bool(&binding.cond, &binding.locals);
             caught.extend(frame_end(frame, binding.boundary.as_deref()));
@@ -4906,6 +4919,7 @@ impl Document {
             if binding.deps.is_disjoint(changed) {
                 continue;
             }
+            self.values_run += 1;
             let frame = self.engine.boundary_open(binding.boundary.as_deref());
             let raw = rux_style::eval_src_binding(binding, &mut self.engine);
             caught.extend(frame_end(frame, binding.boundary.as_deref()));
@@ -4925,6 +4939,7 @@ impl Document {
             if binding.deps.is_disjoint(changed) {
                 continue;
             }
+            self.values_run += 1;
             let frame = self.engine.boundary_open(binding.boundary.as_deref());
             let (opts, meta) = rux_style::eval_options_binding(binding, &mut self.engine);
             caught.extend(frame_end(frame, binding.boundary.as_deref()));
