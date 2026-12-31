@@ -5404,6 +5404,17 @@ impl Document {
             };
             alone
         };
+        // Nor are those of `restyled`: what was just expanded holds the class it
+        // has now, and the element may have left with what it was in.
+        let forced_built: Vec<&[usize]> = forced
+            .iter()
+            .zip(&forced_alone)
+            .filter(|(_, a)| matches!(a, rux_style::Alone::Built { .. }))
+            .map(|(c, _)| c.path.as_slice())
+            .collect();
+        restyled.retain(|s| {
+            !hit_built.iter().map(Vec::as_slice).chain(forced_built.iter().copied()).any(|b| s.path.starts_with(b))
+        });
         let nodes = if restyled.is_empty() {
             Vec::new()
         } else {

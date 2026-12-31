@@ -810,3 +810,12 @@ The frame is 39 to 43 ms in all, over the 33 ms of 30 frames a second.
 - **Status:** done (branch `perf/restyle-rows`). A kept row that differs only in fields of its loop variable that nothing but its own element's `:style` reads has that one element styled again, and keeps everything under it (`restyle_row` in `rux-style`; `Document::rows_restyled` counts them; tests in `rux-runtime/tests/row_restyle.rs`). A kept row also takes the list its signal holds now where it equals the one it read: 84 rows were each comparing a list of 84 item by item against an older copy, 8 ms of a frame.
 - **Measured:** the same page, release, two runs each back to back: 29.7 ms a frame against 38.8 and 39.7; patch 14.5 ms against 23.6 and 24.5.
 - **Builds the row as before when:** the loop variable is read or passed whole, a changed field is read elsewhere in the row, the row has its own handler that reads the loop variable, a value the element hands its children would differ, the style warns, the element's role changes, the row element is not a plain box, or a `::before`/`::after` rule applies to it.
+
+## MS-075 A `:class` inside an instance expanded in the same update stops the app
+
+- **Found:** 2026-12-31, Mava's Timeline tab: switching to the text view with a bar chosen. Release build at `2f8e108`.
+- **Mava record:** L-085.
+
+One change both expands a component instance again and reaches a `:class` inside it that reads a store, not the instance's own names. `reconcile_components` rebuilt that element afterwards from the context of the build before. Where the element had left with the change (here inside a nested component behind an `r-if`), the rebuild was refused and the runtime stopped at `unreachable!("elements that could be built alone were refused")`.
+
+- **Status:** fixed on `fix/stale-restyle`: elements inside anything just expanded are not restyled again. Test in `rux-runtime/tests/restyle_inside_expanded.rs`; without the fix it stops with the same panic.
