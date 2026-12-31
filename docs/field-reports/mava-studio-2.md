@@ -889,3 +889,13 @@ An input with no width is given `100%`, which the margin is added to.
 
 - **Wanted:** the same error from `rux check`, at the line of the attribute.
 - **Status:** open.
+
+## MS-083 `alt` on `<icon>` cannot be bound
+
+- **Found:** 2026-12-31, Mava: a segmented control and a field that take their icon's name as a prop.
+- **Mava record:** L-093.
+
+`<icon :name="icon" :alt="label" />` is an error: `alt` has no bound form. An icon chosen at run time cannot be described to the accessibility tree.
+
+- **Wanted:** `:alt`, read as `:class` is.
+- **Status:** open.
