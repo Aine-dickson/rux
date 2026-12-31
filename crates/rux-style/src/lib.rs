@@ -10735,8 +10735,24 @@ fn build_node_inner(
         // Inputs are form controls: they fill their slot rather than hug their
         // text (else the box would shrink as you type). A single line clips; a
         // textarea scrolls, so text past the bottom stays reachable.
+        // The slot less the field's own side margins: a plain `100%` put a
+        // field with a margin that much past its container.
         if style.width.is_none() {
-            style.width = Some(Len::Pct(1.0));
+            let sides = style.margin.left + style.margin.right;
+            style.width = (sides != 0.0)
+                .then(|| rux_layout::calc::intern(&format!("calc(100% - {sides}px)")).map(Len::Calc))
+                .flatten()
+                .or(Some(Len::Pct(1.0)));
+        }
+        // What a browser's own sheet gives a text field: the I-beam, and a
+        // single line centred in a field taller than it.
+        if style.cursor == rux_layout::Cursor::Auto && !disabled {
+            style.cursor = rux_layout::Cursor::Text;
+        }
+        if !multiline && style.display == Display::Block && style.justify.is_none() {
+            style.display = Display::Flex;
+            style.axis = rux_layout::Axis::Column;
+            style.justify = Some(rux_layout::Justify::Center);
         }
         if style.overflow == Overflow::Visible {
             style.overflow = if multiline { Overflow::Scroll } else { Overflow::Clip };
@@ -10843,7 +10859,7 @@ fn build_node_inner(
             (label.unwrap_or(value), color)
         };
         let text_child = LayoutNode::text(
-            Style::default(),
+            Style { cursor: style.cursor, ..Style::default() },
             TextContent {
                 text: shown,
                 font_size,
@@ -23509,6 +23525,25 @@ mod direction_tests {
         assert_eq!(card.children[1].style.cursor, rux_layout::Cursor::NotAllowed);
         assert_eq!(card.children[2].style.cursor, rux_layout::Cursor::Grab);
         assert_eq!(root.style.cursor, rux_layout::Cursor::Auto, "and nothing outside");
+    }
+
+    /// A text field has what a browser's own sheet gives it: the I-beam, its
+    /// line centred, and a width that leaves room for its side margins.
+    #[test]
+    fn a_text_field_has_a_browsers_defaults() {
+        let root = built(
+            r#"<template><screen><input r-model="a" /><input class="m" r-model="b" /><input type="textarea" class="d" r-model="c" /></screen></template>
+               <style>.m { margin: 0 4px; } .d { cursor: default; }</style>
+               <script>let a = signal(""); let b = signal(""); let c = signal("");</script>"#,
+        );
+        let [plain, margined, area] = &root.children[..] else { panic!("three fields") };
+        assert_eq!(plain.style.cursor, rux_layout::Cursor::Text);
+        assert_eq!(plain.children[0].style.cursor, rux_layout::Cursor::Text);
+        assert_eq!(plain.style.justify, Some(rux_layout::Justify::Center));
+        assert_eq!(plain.style.width, Some(rux_layout::Len::Pct(1.0)));
+        assert!(matches!(margined.style.width, Some(rux_layout::Len::Calc(_))));
+        assert_eq!(area.style.cursor, rux_layout::Cursor::Default, "a rule wins");
+        assert_eq!(area.style.justify, None, "a textarea starts at its top");
     }
 
     /// `underline` on a box is drawn under the text inside it, through boxes

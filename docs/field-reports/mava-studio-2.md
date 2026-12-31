@@ -843,3 +843,39 @@ A pointer tap runs `@tap` with an `event`. Enter or Space on a focused element r
 
 - **Wanted:** the same `event` shape from the keyboard, with the element's own box for the place and the modifiers held.
 - **Status:** fixed on `perf/live-handlers`: Enter and Space hand the handler the `event` of a tap in the middle of the element, with the modifiers held. A screen reader's own click request is still not acted on (`docs/05-as-built.md`, Not built).
+
+## MS-078 The caret stays a letter behind while typing
+
+- **Found:** 2026-12-31, tuning Mava's Studio. Typing at the end of the title, course or any other field: the caret sits before the last letter typed.
+- **Mava record:** L-088.
+
+`type_key` holds the tree while keys are waiting (`hold_typing_in`), so the text on screen is still the old one when `set_focus` places the caret, and the caret is cut to the old length. `flush_held` patched the text and did not place the caret again.
+
+- **Status:** fixed on `fix/text-fields`: `flush_held` applies the focus again. Test `a_held_key_leaves_the_caret_after_it`.
+
+## MS-079 A text field shows the arrow, not the I-beam
+
+- **Found:** 2026-12-31, tuning Mava's Studio. Pointing at an `<input>` or textarea with no `cursor` rule.
+- **Mava record:** L-089.
+
+`cursor: auto` is the arrow everywhere in Rux, fields included. A browser shows the I-beam over a text field.
+
+- **Status:** fixed on `fix/text-fields`: a text field with no `cursor` of its own or inherited gets `text`, disabled ones excepted.
+
+## MS-080 A field taller than its line holds the text at the top
+
+- **Found:** 2026-12-31, tuning Mava's Studio. An `<input>` with `height: 20px` (Mava's rename fields): more room under the text than over it.
+- **Mava record:** L-090.
+
+The input's text is a block child at the top of the box. A browser centres a single line.
+
+- **Status:** fixed on `fix/text-fields`: a single-line input centres its text unless its own `display` or `justify-content` says otherwise.
+
+## MS-081 A field with a side margin sticks out of its container
+
+- **Found:** 2026-12-31, tuning Mava's Studio. `<input class="mx-1">` in a column: it runs past the right edge.
+- **Mava record:** L-091.
+
+An input with no width is given `100%`, which the margin is added to.
+
+- **Status:** fixed on `fix/text-fields`: the default width takes the field's own side margins off (`calc(100% - Npx)`). A margin in percent is not counted.

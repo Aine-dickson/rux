@@ -8719,6 +8719,10 @@ impl Document {
         self.instance_effect_writers.clear();
         self.show_change(&held.changed, &held.computeds, &held.before, false, 0);
         self.holding = holding;
+        // The caret was placed while the field still showed the text from
+        // before the held keys, so it was cut to that length.
+        let real = self.focused_shown();
+        apply_focus(self.root.get_mut(), self.focus.as_ref(), real.as_ref());
         true
     }
 
@@ -15858,6 +15862,23 @@ async fn go() {
 
         assert!(doc.apply_handler("found = query(\".card\")[0].width ?? \"unlaid\""));
         assert_eq!(text_of(&doc.root)[0], "unlaid");
+    }
+
+    /// A key typed while the tree is held places the caret against the text
+    /// from before it, so the flush has to place it again (Mava MS-078).
+    #[test]
+    fn a_held_key_leaves_the_caret_after_it() {
+        let mut doc = Document::from_source(
+            r#"<template><screen><input r-model="name" /></screen></template>
+            <script>let name = signal("ab");</script>"#,
+        )
+        .unwrap();
+        doc.set_focus(Some(Focus::at("name", 2)));
+        assert!(doc.hold_typing_in("name", None, None, None));
+        doc.apply_edit("name", "abc");
+        doc.set_focus(Some(Focus::at("name", 3)));
+        assert!(doc.flush_held());
+        assert_eq!(caret_of(&doc.root, "name"), Some(3));
     }
 
     /// `focus()` puts the caret in an input, with the caret at the end of what
