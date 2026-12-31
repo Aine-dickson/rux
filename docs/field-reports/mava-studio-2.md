@@ -832,3 +832,14 @@ A canvas row is a keyed `r-for` row with `@tap` and `@drag` naming the loop vari
 Correction (2026-12-31): the list is component state set by an effect, not a signal. It makes no difference to the cause. The step that cost most was one before the row cache: an element with a component inside it could not be styled on its own, so the whole document was built and each row refused in it.
 
 - **Status:** fixed on `perf/own-style` and measured in Mava's window. 84 elements, release, the same drag along the ruler, two starts of each build and two drags a start: 95th percentile frame 150 to 350 ms before and 38 to 40 ms after, patching 115 to 290 ms before and 15 ms after, and about 175 frames painted where there were 53 to 108 (that drag moved faster than the one the 64 ms came from). Scrubbing, tapping, dragging to reorder and renaming ended in the same picture in both builds. The row's own box is styled again and its contents stay (`rux_style::restyle_alone`). In `rux-runtime/tests/update_cost.rs`, 100 such rows went from 100 built and one whole build to none of either. The first change to the list after that built each row once, since the kept rows still held what they read before. Fixed on `perf/after-restyle`: styling a box alone brings the kept row's values and style up to date, when nothing else in the row reads what moved (`keep_restyled` in `rux-style`).
+- **Status, later:** a handler reads its row when it runs (`perf/live-handlers`), so a row with a handler is also kept when only a field its handlers read moves. 84 elements, release, two starts of each build, alternated, against `cd06300`: scrubbing 95th percentile 37.6 to 38.4 ms before and 36.6 to 38.0 after, one rename key 75 to 76 ms in both. The press that starts a drag straight after a scrub took 123 ms before and 110 after, its drop 152 and 141 (one run each).
+
+## MS-077 A `@tap` run from the keyboard has no `event`
+
+- **Found:** 2026-12-31, pressing Enter on a focused row of Mava's outline, whose handler is `ui.pickNode(l.id, event.shift, event.primary)`. The same at `cd06300` and on `perf/live-handlers`.
+- **Mava record:** L-087.
+
+A pointer tap runs `@tap` with an `event`. Enter or Space on a focused element runs it through `activate_focused` (`rux-shell`), which calls `apply_handler_in` and hands over none, so a handler that names `event` fails with "`event` is not defined" and does nothing. An element that works with the mouse is then dead from the keyboard, and `rux check` does not say so.
+
+- **Wanted:** the same `event` shape from the keyboard, with the element's own box for the place and the modifiers held.
+- **Status:** open.

@@ -13,7 +13,7 @@ The goal is that the obvious code is fast. Work is branched from `fix/stale-rest
 | 1 | Done, `perf/speed-tests` |
 | 3a | Done, `perf/own-style`; in Mava's window a scrubbed frame went from 150 to 350 ms at the 95th percentile to 38 to 40 |
 | 3b | Done where a measurement asked for it, `perf/member-paths`: rows by the fields of their component's own values, computeds by the fields of a prop. One rename key in Mava's window went from 114-119 to 85 ms |
-| 2 | Done, `perf/live-handlers`; not yet measured in Mava's window |
+| 2 | Done, `perf/live-handlers`; no slower in Mava's window, which it does not make faster either: see below |
 | 4 | Closed, not built: its gate is not met. Handing the whole view to Rux takes about 2 ms of a 76 ms rename key in Mava |
 | 5 | The reasons a row or component was built again came with step 1 |
 
@@ -37,7 +37,9 @@ Step 2 was built as designed, with these additions the code asked for:
 
 No layout node crosses a thread: `Handler` is not `Send`, and the native, web and Android targets compile. `rux-runtime/tests/live_handlers.rs` has a test for each item under "What can break", and `refind_focus` one in `rux-shell`.
 
-**Next:** measuring in Mava's window. Moving kept rows over from the live tree instead of copying them (at most about 10 ms of a rename key in Mava) is not needed now.
+Measured in Mava's window, 84 elements, release, two starts of each build, alternated, against `cd06300`: scrubbing 95th percentile 37.6 to 38.4 ms before and 36.6 to 38.0 after, one rename key 75 to 76 ms in both. The press that starts a drag straight after a scrub took 123 ms before and 110 after, its drop 152 and 141 (one run each). Tapping, dragging to reorder, scrubbing and typing in a field of a list ended in the same picture in both builds. What it buys there is correctness and fewer reasons to build a row, not time: 3a had already taken the rows with handlers out of a scrub.
+
+All steps are done or closed. Moving kept rows over from the live tree instead of copying them (at most about 10 ms of a rename key in Mava) is not needed now.
 
 ## Decisions
 
