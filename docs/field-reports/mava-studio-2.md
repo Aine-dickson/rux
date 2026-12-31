@@ -819,3 +819,14 @@ The frame is 39 to 43 ms in all, over the 33 ms of 30 frames a second.
 One change both expands a component instance again and reaches a `:class` inside it that reads a store, not the instance's own names. `reconcile_components` rebuilt that element afterwards from the context of the build before. Where the element had left with the change (here inside a nested component behind an `r-if`), the rebuild was refused and the runtime stopped at `unreachable!("elements that could be built alone were refused")`.
 
 - **Status:** fixed on `fix/stale-restyle`: elements inside anything just expanded are not restyled again. Test in `rux-runtime/tests/restyle_inside_expanded.rs`; without the fix it stops with the same panic.
+
+## MS-076 A row with a handler is built again when an outer signal its `:style` reads changes
+
+- **Found:** 2026-12-31, scrubbing Mava's timeline on a page of 84 elements, release build at `3d3dfdc`.
+- **Mava record:** L-086.
+
+A canvas row is a keyed `r-for` row with `@tap` and `@drag` naming the loop variable, and its `:style` reads a list held outside the row by its place (`${movedBy(at)}`). When only that list changes, no local of the row moves. The row is still built whole: `row_unchanged` fails on the signal read, and `restylable` refuses a baked row and considers only fields of the loop variable. About 43 ms of patching in a 64 ms frame.
+
+What would lift it: knowing which signals only the element's own `:style` reads, and keeping the handlers of a baked row whose locals are all unchanged.
+
+- **Status:** open.
