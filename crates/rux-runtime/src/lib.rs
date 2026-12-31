@@ -5326,7 +5326,7 @@ impl Document {
             &mut self.swaps,
             &self.state,
             self.environment,
-            &self.rows,
+            &mut self.rows,
             &self.root,
             &self.registry.elements,
             &reached,

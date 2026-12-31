@@ -176,9 +176,9 @@ fn an_item_after_the_list_beside_it() {
         let _ = d.take_work();
         d.apply_handler_in("shift()", key.as_deref());
         let (work, _) = d.take_work();
-// The rows kept what they read before the boxes were styled again, so
-        // the first change to the list builds them all, and the next one row.
-        assert_eq!((work.rows_built, work.rows_kept), (100, 0), "component {component}");
+        // Styling the boxes again brings what each row kept up to date, so the
+        // change to the list builds only the row it changed.
+        assert_eq!((work.rows_built, work.rows_kept, work.rows_restyled), (1, 99, 0), "component {component}");
         d.apply_handler_in("shift()", key.as_deref());
         let (work, _) = d.take_work();
         assert_eq!((work.rows_built, work.rows_kept), (1, 99), "component {component}");

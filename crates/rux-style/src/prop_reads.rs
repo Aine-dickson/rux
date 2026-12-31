@@ -307,6 +307,19 @@ pub(crate) fn rest_reads(el: &Element, var: &str) -> Option<HashSet<String>> {
     (!used.whole && used.passes.is_empty()).then_some(used.fields)
 }
 
+/// Whether anything in `el` but its own `:class` and `:style` names `name`,
+/// itself or through a `fn` of `script`. Handlers count, though they read when
+/// they run: saying too many only builds a row that could have been kept.
+pub(crate) fn named_beyond_own_style(el: &Element, script: &str, name: &str) -> bool {
+    let mut row = el.clone();
+    row.attrs.retain(|a| a.name != "r-for" && a.name != ":class" && a.name != ":style");
+    let mut names = vec![name.to_string()];
+    names.extend(fn_reads(script, name).into_iter().map(|(n, _)| n));
+    let mut uses = vec![PropUse::default(); names.len()];
+    walk(&row, &names, &mut uses);
+    uses.iter().any(|u| u.whole || !u.fields.is_empty() || !u.passes.is_empty())
+}
+
 /// The names in a component's script that stand for one of its props: the
 /// props themselves, each computed built on one, and each `fn` that reads one,
 /// itself or through another `fn`. A name spelled the same as one counts, so

@@ -5,7 +5,17 @@ Last updated 2026-12-31 (redo only what changed, first section below). The `r-re
 
 **2026-12-29: Mava measured every typing case at `3886589`** and found four limits, none fixed or looked into: MS-066 to MS-069 in `docs/field-reports/mava-studio-2.md`.
 
-## 2026-12-31 (evening): unused copies (MS-073), `perf/pane-copies`, not pushed
+## 2026-12-31 (night): the first list change after a restyle (MS-076), `perf/after-restyle`, not pushed
+
+Off `perf/pane-copies` `cd06300`, in the worktree `C:\Users\USER\Mobile\rux-finish`. Styling a box alone brings its kept row up to date (`keep_restyled` in `rux-style`): the style and each value that moved, all or nothing, and nothing when anything else in the row reads one of them. `update_cost.rs`: 100 rows built on the next list change before, 1 now.
+
+Rules not to break: a kept row is never left with a new style beside an old value. `kept_restyled.rs` compares the finished screen with a whole build, with the debug proofs off: `prove_components` runs before the bindings inside a restyled box are patched and reports them as differences.
+
+Verified: the whole workspace with `RUX_SELF_CHECK=1`, 2327 pass, 1 fails (the `lsp.rs` session test, as before); docs, examples, links and vocabulary checks. The wasm check passes. Not measured or driven in Mava's window.
+
+**Next:** piece 2 of Mava's `docs/briefs/rux-finish-fine-updates.md` (`perf/live-handlers`, step 2 of `docs/14-fine-updates.md`).
+
+## 2026-12-31 (evening): unused copies (MS-073), `perf/pane-copies`, pushed, pinned by Mava
 
 Off `perf/member-paths` `c411bec`. An expanded component is copied into the cache only while such copies are taken (`Worth` in `rux-style`): after two in a row that were not, only what a build compares is kept, and a copy is made again once one would have been taken. `Work::copied` counts them, and `a_copy_nothing_takes_is_not_made` in `update_cost.rs` holds it. One rename key in Mava's window: 85 to 80-82 ms. The 12 ms this was expected to save was an estimate by subtraction, and wrong.
 

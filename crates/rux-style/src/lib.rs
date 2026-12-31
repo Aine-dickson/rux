@@ -13715,6 +13715,9 @@ pub struct RowCache {
     /// them is cached already, but finding the cached set compares every
     /// component's whole template, 1 ms of each of Mava Studio's updates.
     comps_made: Option<Rc<Components>>,
+    /// [`prop_reads::named_beyond_own_style`], by element and name: asked of
+    /// every row of a list on each restyle of it.
+    named_beyond: HashMap<(usize, String), bool>,
     /// How many rows the last build reused.
     pub hits: usize,
     /// How many component instances the last whole build reused, and how
@@ -13745,6 +13748,7 @@ impl RowCache {
         self.shape = None;
         self.rules = None;
         self.comps_made = None;
+        self.named_beyond.clear();
     }
 
     /// Take what the whole build just finished, with no rows kept, found
@@ -14617,13 +14621,14 @@ pub fn restyle_alone(
     swaps: &mut Swaps,
     state: &InteractionState,
     env: Environment,
-    cache: &RowCache,
+    cache: &mut RowCache,
     root: &LayoutNode,
     elements: &ElementIndex,
     bindings: &[&StyledBinding],
 ) -> Vec<Option<(LayoutNode, HashSet<String>)>> {
     let Some(shape) = cache.shape else { return bindings.iter().map(|_| None).collect() };
     let mut rules = None;
+    let mut boxes_of_rows = Vec::new();
     let mut one = |binding: &StyledBinding| {
         let ctx = binding.ctx.as_ref()?;
         let handed = binding.handed.as_ref()?;
@@ -14641,8 +14646,10 @@ pub fn restyle_alone(
             Target::Document(el) => Watched { el: *el as *const Element as usize, ..watched },
             Target::Component(_) => watched,
         };
+        rux_script::begin_reads();
         let (node, now) =
             watching(watched, || build_styled(rules, engine, instances, swaps, state, binding, ctx, &target, &mut reg));
+        let read = rux_script::end_reads();
         let (mut node, now) = (node?, now?);
         let [own] = &reg.styled[..] else { return None };
         let same = WARN_CALLS.with(std::cell::Cell::get) == warned
@@ -14655,6 +14662,17 @@ pub fn restyle_alone(
         if !same {
             return None;
         }
+        // What a kept row of this box takes, before anything a whole tree
+        // has done to it after its rows are kept.
+        boxes_of_rows.push(RestyledBox {
+            path: binding.path.clone(),
+            el: ctx.el,
+            owner: ctx.owner.as_ref().map(|o| (o.key.clone(), Rc::clone(&o.made), o.comp_tag.clone())),
+            style: node.style.clone(),
+            hidden: node.hidden,
+            deps: own.deps.clone(),
+            read,
+        });
         if env.reduced_motion {
             still_the_motion(&mut node);
         }
@@ -14663,7 +14681,122 @@ pub fn restyle_alone(
         count_work(|w| w.elements_restyled += 1);
         Some((node, own.deps.clone()))
     };
-    bindings.iter().map(|b| one(b)).collect()
+    let out = bindings.iter().map(|b| one(b)).collect();
+    keep_restyled(cache, sfc, engine, instances, &boxes_of_rows);
+    out
+}
+
+/// One box [`restyle_alone`] styled again.
+struct RestyledBox {
+    path: Vec<usize>,
+    /// Its template element.
+    el: usize,
+    /// The instance it is in, with that component and what it was made from.
+    owner: Option<(String, Rc<Components>, String)>,
+    style: Style,
+    hidden: bool,
+    /// The signals its binding reads now, and every name styling it read.
+    deps: HashSet<String>,
+    read: HashSet<String>,
+}
+
+/// Bring the kept rows whose own boxes were just styled again up to date, so
+/// the next build of their list keeps them. A kept row holds the values it was
+/// built from, and one that still held what moved was built again, every row
+/// of the list on the first change after a scrub (MS-076).
+///
+/// A row is updated whole or not at all: its style and each value that moved.
+/// One that reads such a value anywhere but its own `:class` and `:style` is
+/// left as it was, and the next build finds the value moved.
+fn keep_restyled(cache: &mut RowCache, sfc: &Sfc, engine: &Engine, instances: &mut Instances, boxes: &[RestyledBox]) {
+    if boxes.is_empty() {
+        return;
+    }
+    let by_path: HashMap<&[usize], &RestyledBox> = boxes.iter().map(|b| (b.path.as_slice(), b)).collect();
+    let RowCache { rows, named_beyond, .. } = cache;
+    for (id, kept) in rows.iter_mut() {
+        let Some(restyled) = by_path.get(kept.at.as_slice()) else { continue };
+        if id.0 != restyled.el || id.1.as_deref() != restyled.owner.as_ref().map(|(key, ..)| key.as_str()) {
+            continue;
+        }
+        // The script its `:style` calls into, and its element.
+        let Some((script, el)) = row_source(sfc, restyled) else { continue };
+        let owner: Locals = match &restyled.owner {
+            Some((key, ..)) => {
+                let Some(i) = instances.get(key) else { continue };
+                i.state.iter().chain(&i.props).cloned().collect()
+            }
+            None => Vec::new(),
+        };
+        if kept.locals.len() < owner.len() || !kept.locals.iter().zip(&owner).all(|((a, _), (b, _))| a == b) {
+            continue;
+        }
+        let stale: Vec<usize> = (0..owner.len()).filter(|&i| !kept.locals[i].1.same(&owner[i].1)).collect();
+        let moved: Vec<(usize, Option<Value>)> = kept
+            .reads
+            .iter()
+            .enumerate()
+            .filter_map(|(k, (name, then))| {
+                let now = engine.signal_value(name);
+                let held = match (&now, then) {
+                    (Some(now), Some(then)) => now.same(then),
+                    (None, None) => true,
+                    _ => false,
+                };
+                (!held).then_some((k, now))
+            })
+            .collect();
+        let mut elsewhere = |name: &str| {
+            // A binding of the row's that is not its own box reads it: a
+            // child component's, of a store's signal, is not in the markup.
+            kept.frag.text.iter().any(|b| b.deps.contains(name))
+                || kept.frag.styled.iter().any(|b| b.path != kept.path && b.deps.contains(name))
+                || *named_beyond
+                    .entry((restyled.el, name.to_string()))
+                    .or_insert_with(|| prop_reads::named_beyond_own_style(el, script, name))
+        };
+        if stale.iter().any(|&i| elsewhere(&owner[i].0)) || moved.iter().any(|&(k, _)| elsewhere(&kept.reads[k].0)) {
+            continue;
+        }
+        for (k, now) in moved {
+            kept.reads[k].1 = now;
+        }
+        for name in &restyled.read {
+            if engine.declares(name) && !kept.locals.iter().any(|(l, _)| l == name) && !kept.reads.iter().any(|(n, _)| n == name) {
+                kept.reads.push((name.clone(), engine.signal_value(name)));
+            }
+        }
+        if !stale.is_empty() {
+            let mut now = kept.locals.clone();
+            for &i in &stale {
+                now[i].1 = owner[i].1.clone();
+            }
+            bring_up_to_date(kept, &now, stale, instances);
+        }
+        kept.node.style = restyled.style.clone();
+        kept.node.hidden = restyled.hidden;
+        for b in kept.frag.styled.iter_mut().filter(|b| b.path == kept.path) {
+            b.deps.clone_from(&restyled.deps);
+        }
+    }
+}
+
+/// The script and template element of the row whose box is `restyled`.
+fn row_source<'a>(sfc: &'a Sfc, restyled: &'a RestyledBox) -> Option<(&'a str, &'a Element)> {
+    let (script, template) = match &restyled.owner {
+        None => (sfc.script.as_str(), &sfc.template),
+        Some((_, made, tag)) => {
+            let component = made.get(tag)?;
+            (component.source.as_str(), &component.template)
+        }
+    };
+    fn find(el: &Element, at: usize) -> Option<&Element> {
+        if el as *const Element as usize == at {
+            return Some(el);
+        }
+        element_children(el).into_iter().find_map(|c| find(c, at))
+    }
+    Some((script, find(template, restyled.el)?))
 }
 
 /// Whether [`rebuild_styled`] can build `binding`'s element on its own,

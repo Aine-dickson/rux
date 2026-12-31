@@ -13,7 +13,9 @@ The goal is that the obvious code is fast. Work is branched from `fix/stale-rest
 | 1 | Done, `perf/speed-tests` |
 | 3a | Done, `perf/own-style`; in Mava's window a scrubbed frame went from 150 to 350 ms at the 95th percentile to 38 to 40 |
 | 3b | Done where a measurement asked for it, `perf/member-paths`: rows by the fields of their component's own values, computeds by the fields of a prop. One rename key in Mava's window went from 114-119 to 85 ms |
-| 2, 4, 5 | Not started, except the reasons a row or component was built again (step 5), which came with step 1 |
+| 2 | Not started |
+| 4 | Closed, not built: its gate is not met. Handing the whole view to Rux takes about 2 ms of a 76 ms rename key in Mava |
+| 5 | The reasons a row or component was built again came with step 1 |
 
 Step 3a was built before step 2 and differently from the text below. The tests showed that a row holding a component never reached the row cache on its own: `styled_target` refused it, the whole document was built, and the cache refused every row there. So the fix is in the path before the cache (`restyle_alone`): an element's box is styled again without its contents, and it needs neither the handlers of step 2 nor a scan of the source. What the design below adds to `restylable` is still useful for one case: after such a restyle, the first change to the list builds each row once.
 
@@ -21,7 +23,11 @@ Step 3b was also narrowed by measuring first. Bindings patched in place still ma
 
 A component whose copies in the cache go unused is no longer copied (`perf/pane-copies`, `Worth` in `rux-style`): 85 to 80-82 ms with a shorter way to bring a kept row up to date.
 
-**Next:** the first list change after a restyle. After that, moving kept rows over from the live tree when a component is expanded alone, instead of copying them: at most about 10 ms of a rename key in Mava.
+The first list change after a restyle is done (`perf/after-restyle`). Styling a box alone now updates the kept row whole: its style and each value that moved. A row that reads such a value anywhere but its own `:class` and `:style` is left as it was and built again, as before. `update_cost.rs` went from 100 rows built to 1, and `kept_restyled.rs` checks the finished screen against a whole build.
+
+One debug proof is stricter than the runtime: `prove_components` runs after the boxes are styled and before the bindings inside them are patched, so a row whose words or accessible name follow the same value is reported as different although the finished screen is right. It was so before this change.
+
+**Next:** step 2. Moving kept rows over from the live tree instead of copying them (at most about 10 ms of a rename key in Mava) is not needed now.
 
 ## Decisions
 
