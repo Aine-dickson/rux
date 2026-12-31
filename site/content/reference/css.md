@@ -524,6 +524,19 @@ as in CSS, and `prefers-reduced-motion` stills it the way it stills a
 transition: over before it starts. Not yet: `animation-composition`, scroll
 timelines.
 
+**Keeping what an `r-if` closes:** `r-keep` beside `r-if`, `r-elif` or
+`r-else`.
+```html
+<styles r-if="tab == &quot;styles&quot;" r-keep />
+```
+The component instances inside stay while the branch is closed, with their
+state, and are not mounted or unmounted as it closes and opens. Their effects
+and computeds keep running. Nothing of them is laid out or drawn, and their
+props are not evaluated until the branch opens, when what is unchanged in
+their lists and nested components is taken as it was and the rest is built.
+They are unmounted when what holds the `r-if` goes. A plain element has no
+state to keep. It does nothing beside `r-for`, and says so.
+
 **Enter and leave:** `r-transition` on an element with `r-if` (or on a keyed
 `r-for` row) says that its arrival and departure are animated. What the two
 sides look like is CSS, on `:enter-from` and `:leave-to`; how long the swap

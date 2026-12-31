@@ -37,8 +37,8 @@ written the tag's way or the script's, so `:id-of` and `:id_of` both reach
 the tag.
 
 **What a component tag takes, and nothing else:** its declared props, `@event`
-listeners, and the directives `r-if`, `r-elif`, `r-else`, `r-for`, `r-key` and
-`r-transition`. Any other attribute is an error at the tag, with the props the
+listeners, and the directives `r-if`, `r-elif`, `r-else`, `r-keep`, `r-for`,
+`r-key` and `r-transition`. Any other attribute is an error at the tag, with the props the
 component does declare and the nearest one if it looks like a misspelling. That
 includes `class`, `style`, `id`, `to`, `role` and `r-show`: a component tag is
 not an element, so there is nothing for them to land on. Put them on an element inside the
