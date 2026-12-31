@@ -919,3 +919,13 @@ A colour picker usually has an eyedropper. No script or native call lets the use
 
 - **Wanted:** an async call that starts a pick and returns `#rrggbb`, or nothing when cancelled.
 - **Status:** open.
+
+## MS-086 Local state written beside an `emit` is not drawn
+
+- **Found:** 2026-12-31, Mava: a colour picker component.
+- **Mava record:** L-096.
+
+A handler does `h = ...` (a component signal bound in `:style`), then `emit("pick", ...)`. The parent calls a native method that publishes a new view. The new prop reaches the component (a sibling field bound to it updates), but the boxes bound to `h` are drawn with the old value until the component is mounted again. The tree involved: component inside `r-if`, inside a component under `r-keep`. Not reduced to a small case.
+
+- **Wanted:** a signal written in a handler is drawn whatever else the handler does.
+- **Status:** open.
