@@ -1076,7 +1076,7 @@ struct Component {
     prop_uses: Vec<prop_reads::PropUse>,
     /// The `fn`s of its script that read each prop, in order.
     prop_fns: Vec<Vec<prop_reads::FnRead>>,
-    /// Its script as written, `fn`s and all, for [`prop_reads::row_names`].
+    /// Its script as written, `fn`s and all, for [`prop_reads::row_state_reads`].
     source: String,
     /// `types`, as a number two components with the same types share, for
     /// [`FITTED`].
@@ -11482,8 +11482,9 @@ fn expand_component(
     // What it was handed before, when that moved, for the runtime to wake
     // what reads it. See `take_moved_props`.
     if !fresh && entry.props != props {
-        let was = std::mem::replace(&mut entry.props, props.clone());
-        PROPS_MOVED.with(|m| m.borrow_mut().push((key.clone(), was)));
+        let props = std::mem::replace(&mut entry.props, props.clone());
+        let computeds = computeds_follow(entry, &props, comp_tag, component, engine);
+        PROPS_MOVED.with(|m| m.borrow_mut().push((key.clone(), PropsMoved { props, computeds })));
     } else {
         entry.props = props.clone();
     }
@@ -11578,7 +11579,7 @@ fn expand_component(
                     component.props.iter().map(|p| prop_reads::reads_of(&made, &n.borrow(), comp_tag, &p.name)).collect()
                 });
                 let start = locals.len() - prop_count;
-                Lax { start, reads, named: vec![true; start].into() }
+                Lax { start, reads, state: vec![None; start].into() }
             });
             let same = if kept.boundary != boundary {
                 Err(Refused::Ancestors)
@@ -15565,22 +15566,100 @@ fn replay_instances(instances: &mut Instances, kept: &[(String, Locals)]) {
     INSTANCE_LOG.with(|l| l.borrow_mut().extend(kept.iter().cloned()));
 }
 
+/// What a build handed an instance anew. See [`take_moved_props`].
+pub struct PropsMoved {
+    /// Its props as they were.
+    pub props: Vec<(String, Value)>,
+    /// Its computeds that were worked out again from the new ones.
+    pub computeds: Vec<ComputedRan>,
+}
+
+/// One computed worked out again: what it read, and whether its value moved.
+pub struct ComputedRan {
+    pub name: String,
+    pub deps: HashSet<String>,
+    pub moved: bool,
+}
+
+/// Work out again each computed of `entry` that reads what moved between the
+/// props `was` and those it has now, before anything is built from them.
+///
+/// They used to be worked out after the build, which had made the instance
+/// from the new props and the old computeds, and it was built a second time:
+/// every pane of Mava's with a computed over the view, on every key typed.
+fn computeds_follow(
+    entry: &mut Instance,
+    was: &[(String, Value)],
+    tag: &str,
+    component: &Component,
+    engine: &mut Engine,
+) -> Vec<ComputedRan> {
+    let list = engine.component_computeds(tag).to_vec();
+    if list.is_empty() {
+        return Vec::new();
+    }
+    let comps = EXPANDING.with(|e| e.borrow().clone());
+    let mut stale: HashSet<String> = HashSet::new();
+    for (name, now) in &entry.props {
+        let held = was.iter().find(|(n, _)| n == name).map(|(_, v)| v);
+        if held.is_some_and(|v| v.same(now)) {
+            continue;
+        }
+        let Some(comps) = &comps else {
+            stale.extend(list.iter().map(|(n, _)| n.clone()));
+            break;
+        };
+        for (computed, fields) in prop_reads::computed_reads(comps, tag, component, name, &list).iter() {
+            let unread = matches!((held, fields), (Some(v), Some(f)) if fields_held(v, now, f));
+            if !unread {
+                stale.insert(computed.clone());
+            }
+        }
+    }
+    let mut ran = Vec::new();
+    let mut locals = entry.state.clone();
+    locals.extend(entry.props.iter().cloned());
+    for (name, expr) in list.iter().filter(|(n, _)| stale.contains(n)) {
+        let (value, deps) = engine.eval_value_tracked(expr, &locals);
+        engine.component_computed_ran(&locals, name, expr, &deps);
+        let mut moved = false;
+        if let (Some(value), Some(slot)) = (value, entry.state.iter_mut().find(|(n, _)| n == name)) {
+            if slot.1 != value {
+                moved = true;
+                slot.1 = value.clone();
+                // A later computed may read this one.
+                if let Some(local) = locals.iter_mut().find(|(n, _)| n == name) {
+                    local.1 = value;
+                }
+            }
+        }
+        ran.push(ComputedRan { name: name.clone(), deps, moved });
+    }
+    ran
+}
+
 thread_local! {
     /// Each instance whose props a build changed, with what they were, in
     /// the order it was met. See [`take_moved_props`].
-    static PROPS_MOVED: std::cell::RefCell<Vec<(String, Locals)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static PROPS_MOVED: std::cell::RefCell<Vec<(String, PropsMoved)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The instances whose props the builds since the last call changed, each
-/// with its props from before the first of them. The runtime used to copy
+/// with its props from before the first of them and the computeds that followed
+/// them. The runtime used to copy
 /// every instance's props before each change to find these afterwards: 1 M
 /// instructions a frame on the editor screen in
 /// `rux-runtime/tests/frame_cost.rs`, for the one or two that moved.
-pub fn take_moved_props() -> HashMap<String, Locals> {
+pub fn take_moved_props() -> HashMap<String, PropsMoved> {
     let moved = PROPS_MOVED.with(|m| std::mem::take(&mut *m.borrow_mut()));
-    let mut out: HashMap<String, Locals> = HashMap::with_capacity(moved.len());
-    for (key, was) in moved {
-        out.entry(key).or_insert(was);
+    let mut out: HashMap<String, PropsMoved> = HashMap::with_capacity(moved.len());
+    for (key, again) in moved {
+        match out.entry(key) {
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(again);
+            }
+            std::collections::hash_map::Entry::Occupied(mut e) => e.get_mut().computeds.extend(again.computeds),
+        }
     }
     out
 }
@@ -15668,9 +15747,9 @@ struct Lax {
     /// Where the props start in the scope: after the instance's state.
     start: usize,
     reads: Vec<Rc<prop_reads::Reads>>,
-    /// Which of the instance's state the row names, itself or through a `fn`.
-    /// What it does not name may change under a kept row.
-    named: Rc<[bool]>,
+    /// What the row reads of each of the instance's state, itself or through
+    /// a `fn`. What it does not read may change under a kept row.
+    state: prop_reads::StateReads,
 }
 
 /// [`Lax`] for a row of `el`, in `instance`. `None` for a row of the
@@ -15688,8 +15767,8 @@ fn row_lax(el: &Element, instance: Option<&str>, instances: &Instances, locals: 
     let names: Vec<String> = entry.props.iter().map(|(n, _)| n.clone()).collect();
     let reads = NAMESPACES.with(|n| prop_reads::row_reads(&made, &n.borrow(), &entry.tag, component, el, &names));
     let state: Vec<String> = entry.state.iter().map(|(n, _)| n.clone()).collect();
-    let named = prop_reads::row_names(&made, component, el, &state);
-    Some(Lax { start, reads, named })
+    let state = prop_reads::row_state_reads(&made, component, el, &state);
+    Some(Lax { start, reads, state })
 }
 
 /// Whether a scope holds what `was` held in everything read of it: the props
@@ -15716,13 +15795,12 @@ fn locals_unchanged(
         if wv.same(nv) {
             continue;
         }
-        if lax.is_some_and(|l| i < l.start && !l.named[i]) {
-            stale.push(i);
-            continue;
-        }
         let fields = match own {
             Some((at, fields)) if at == i => Some(fields),
-            _ => lax.and_then(|l| i.checked_sub(l.start).and_then(|p| l.reads.get(p))).and_then(|r| r.fields.as_ref()),
+            _ => lax.and_then(|l| match i.checked_sub(l.start) {
+                Some(p) => l.reads.get(p).and_then(|r| r.fields.as_ref()),
+                None => l.state[i].as_ref(),
+            }),
         };
         if !fields.is_some_and(|fields| fields_held(wv, nv, fields)) {
             return Err(Refused::Name(nn.clone()));

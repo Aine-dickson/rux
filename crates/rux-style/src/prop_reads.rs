@@ -342,9 +342,15 @@ pub(crate) type FnRead = (String, Option<HashSet<String>>);
 /// not the whole prop: Mava's field rows each call a `fn` that names one field
 /// of the view, and every one was built again on every change to it.
 pub(crate) fn fn_reads(script: &str, prop: &str) -> Vec<FnRead> {
-    let readers = names_of_props(script, &[prop.to_string()], &[]);
-    let bodies: Vec<(String, String)> =
-        functions(script).into_iter().filter(|(n, _)| n != prop && readers.contains(n)).collect();
+    part_reads(script, prop, &[])
+}
+
+/// [`fn_reads`], and the same of each of `computeds`, by name.
+fn part_reads(script: &str, prop: &str, computeds: &[(String, String)]) -> Vec<FnRead> {
+    let readers = names_of_props(script, &[prop.to_string()], computeds);
+    let mut bodies: Vec<(String, String)> = functions(script);
+    bodies.extend(computeds.iter().cloned());
+    bodies.retain(|(n, _)| n != prop && readers.contains(n));
     // The prop, then every `fn` that reads it, so one scan of a body finds
     // both what it reads itself and whom it calls.
     let mut names = vec![prop.to_string()];
@@ -387,6 +393,41 @@ pub(crate) fn fn_reads(script: &str, prop: &str) -> Vec<FnRead> {
         }
     }
     bodies.into_iter().map(|(n, _)| n).zip(reads).collect()
+}
+
+/// Which of a component's `computeds` read `prop`, themselves, through a `fn`
+/// or through another computed, with what they read of it.
+pub(crate) fn computed_reads(
+    comps: &Rc<Components>,
+    tag: &str,
+    component: &super::Component,
+    prop: &str,
+    computeds: &[(String, String)],
+) -> Rc<[FnRead]> {
+    COMPUTED_READS.with(|r| {
+        let mut r = r.borrow_mut();
+        if !r.as_ref().is_some_and(|(c, _)| Rc::ptr_eq(c, comps)) {
+            *r = Some((Rc::clone(comps), HashMap::new()));
+        }
+        let (_, memo) = r.as_mut().expect("just set");
+        let found = memo.entry((tag.to_string(), prop.to_string())).or_insert_with(|| {
+            part_reads(&component.source, prop, computeds)
+                .into_iter()
+                .filter(|(n, _)| computeds.iter().any(|(c, _)| c == n))
+                .collect()
+        });
+        Rc::clone(found)
+    })
+}
+
+/// What [`computed_reads`] found, by the component and the prop.
+type ComputedReads = HashMap<(String, String), Rc<[FnRead]>>;
+
+thread_local! {
+    /// What [`computed_reads`] found, for the components it was last asked
+    /// about.
+    static COMPUTED_READS: std::cell::RefCell<Option<(Rc<Components>, ComputedReads)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Whether `code` reads any of `names`, by [`scan`]'s account of what a read is.
@@ -687,11 +728,16 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Which of `state`, a component's own values, the rows of `el` name: in the
-/// element's subtree, or in a `fn` of the script that the subtree names. A
-/// computed is a value of its own, compared where it is named itself.
-pub(crate) fn row_names(comps: &Rc<Components>, component: &super::Component, el: &Element, state: &[String]) -> Rc<[bool]> {
-    ROW_NAMES.with(|r| {
+/// What the rows of `el` read of each of `state`, a component's own values: in
+/// the element's subtree, or through a `fn` of the script that the subtree
+/// names. The fields, none for a value the rows never name, or `None` for all
+/// of it. A computed is a value of its own, compared where it is named itself.
+///
+/// By fields, as a prop is: each row of Mava's timeline calls a `fn` that
+/// reads the name of a computed, and all of them were built again when one of
+/// the rows it also holds was renamed.
+pub(crate) fn row_state_reads(comps: &Rc<Components>, component: &super::Component, el: &Element, state: &[String]) -> StateReads {
+    ROW_STATE_READS.with(|r| {
         let mut r = r.borrow_mut();
         if !r.as_ref().is_some_and(|(c, _)| Rc::ptr_eq(c, comps)) {
             *r = Some((Rc::clone(comps), HashMap::new()));
@@ -703,13 +749,26 @@ pub(crate) fn row_names(comps: &Rc<Components>, component: &super::Component, el
         }
         let mut row = el.clone();
         row.attrs.retain(|a| a.name != "r-for");
-        let found: Rc<[bool]> = state
+        let found: StateReads = state
             .iter()
             .map(|name| {
-                let names: Vec<String> = names_of_props(&component.source, std::slice::from_ref(name), &[]).into_iter().collect();
+                // The value, then every `fn` that reads it.
+                let calls = fn_reads(&component.source, name);
+                let mut names = vec![name.clone()];
+                names.extend(calls.iter().map(|(n, _)| n.clone()));
                 let mut uses = vec![PropUse::default(); names.len()];
                 walk(&row, &names, &mut uses);
-                uses.iter().any(|u| u.whole || !u.fields.is_empty() || !u.passes.is_empty())
+                // Handed on to a tag, it is read whole.
+                if uses[0].whole || !uses[0].passes.is_empty() {
+                    return None;
+                }
+                let mut fields = std::mem::take(&mut uses[0].fields);
+                for (u, (_, theirs)) in uses[1..].iter().zip(&calls) {
+                    if u.whole || !u.fields.is_empty() || !u.passes.is_empty() {
+                        fields.extend(theirs.as_ref()?.iter().cloned());
+                    }
+                }
+                Some(fields)
             })
             .collect();
         memo.insert(key, Rc::clone(&found));
@@ -717,11 +776,14 @@ pub(crate) fn row_names(comps: &Rc<Components>, component: &super::Component, el
     })
 }
 
-/// What [`row_names`] found of each row's element, by where it is.
-type NamedByRow = HashMap<usize, Rc<[bool]>>;
+/// What [`row_state_reads`] answers, in the order it was asked.
+pub(crate) type StateReads = Rc<[Option<HashSet<String>>]>;
+
+/// What [`row_state_reads`] found of each row's element, by where it is.
+type StateByRow = HashMap<usize, StateReads>;
 
 thread_local! {
-    /// What [`row_names`] found, by the row's element, as [`ROW_READS`].
-    static ROW_NAMES: std::cell::RefCell<Option<(Rc<Components>, NamedByRow)>> =
+    /// What [`row_state_reads`] found, by the row's element, as [`ROW_READS`].
+    static ROW_STATE_READS: std::cell::RefCell<Option<(Rc<Components>, StateByRow)>> =
         const { std::cell::RefCell::new(None) };
 }

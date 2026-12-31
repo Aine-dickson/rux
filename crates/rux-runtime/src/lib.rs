@@ -4685,48 +4685,53 @@ impl Document {
         }
     }
 
-    /// A kept instance whose caller handed it a new prop in this build: its
-    /// computeds that read the prop are worked out again (the build made them
-    /// from the old one, so a list over one was a step behind: Mava's
-    /// MS-040), and what moved, props included, is kept in `prop_wake` for
-    /// its effects (MS-041).
-    fn note_moved_props(&mut self, before: &HashMap<String, Vec<(String, rux_reactive::Value)>>) {
-        let mut any_computed = false;
-        let mut computed_in: Vec<String> = Vec::new();
+    /// A kept instance whose caller handed it a new prop in this build: what
+    /// moved, its props and the computeds that followed them, is kept in
+    /// `prop_wake` for its effects (MS-041). The build worked those computeds
+    /// out as it took the props, before it made anything from them, so the
+    /// tree already shows them (Mava's MS-040 was a list over one a step
+    /// behind).
+    fn note_moved_props(&mut self, before: &HashMap<String, rux_style::PropsMoved>) {
         for (key, was) in before {
             let Some(now) = self.instances.get(key).map(|e| e.props.clone()) else { continue };
             let names: HashSet<String> = now
                 .iter()
-                .filter(|(n, v)| was.iter().find(|(m, _)| m == n).is_none_or(|(_, w)| w != v))
+                .filter(|(n, v)| was.props.iter().find(|(m, _)| m == n).is_none_or(|(_, w)| w != v))
                 .map(|(n, _)| n.clone())
                 .collect();
+            if let Some(list) = self.instance_computeds.get_mut(key) {
+                for ran in &was.computeds {
+                    if let Some(slot) = list.iter_mut().find(|c| c.name == ran.name) {
+                        slot.deps = ran.deps.clone();
+                    }
+                }
+            }
             if names.is_empty() {
                 continue;
             }
-            let moved = self.refresh_computeds_of(vec![key.clone()], Some(&names)).remove(key).unwrap_or_default();
-            if !moved.is_empty() {
-                any_computed = true;
-                computed_in.push(key.clone());
-            }
+            #[cfg(debug_assertions)]
+            self.prove_computeds(key, &names);
             let wake = self.prop_wake.entry(key.clone()).or_default();
             wake.extend(names);
-            wake.extend(moved);
+            wake.extend(was.computeds.iter().filter(|c| c.moved).map(|c| c.name.clone()));
         }
-        if any_computed {
-            // The tree still shows the old values: the instances whose computed
-            // moved are expanded again, each on its own where it can be, as a
-            // pointer coming onto one of their boxes would have them.
-            let at: Vec<Vec<usize>> = self
-                .registry
-                .components
-                .iter()
-                .filter(|c| c.ctx.as_ref().is_some_and(|x| computed_in.iter().any(|k| k == x.key())))
-                .map(|c| c.path.clone())
-                .collect();
-            if at.len() == computed_in.len() && self.restyle_alone(&at) {
-                return;
-            }
-            self.rebuild_untimed();
+    }
+
+    /// Debug builds check that each computed of `key` that last read one of
+    /// `names`, the props a build moved, holds what it comes to now: the build
+    /// skips the ones it finds do not read what moved.
+    #[cfg(debug_assertions)]
+    fn prove_computeds(&mut self, key: &str, names: &HashSet<String>) {
+        if !rux_layout::self_checking() {
+            return;
+        }
+        let (Some(list), Some(instance)) = (self.instance_computeds.get(key).cloned(), self.instances.get(key)) else { return };
+        let mut locals = instance.state.clone();
+        locals.extend(instance.props.iter().cloned());
+        for computed in list.iter().filter(|c| !c.deps.is_disjoint(names)) {
+            let Some(value) = rux_script::without_effects(|| self.engine.eval_value(&computed.expr, &locals)) else { continue };
+            let held = locals.iter().find(|(n, _)| *n == computed.name).map(|(_, v)| v);
+            assert_eq!(held, Some(&value), "the computed `{}` was left behind a prop it reads", computed.name);
         }
     }
 

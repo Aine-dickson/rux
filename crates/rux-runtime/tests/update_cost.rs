@@ -184,3 +184,34 @@ fn an_item_after_the_list_beside_it() {
         assert_eq!((work.rows_built, work.rows_kept), (1, 99), "component {component}");
     }
 }
+
+/// Mava's timeline: a computed record of the component's own holds the rows
+/// and a name, and each row's handler goes through a `fn` that reads the
+/// name. Renaming one row builds that row.
+#[test]
+fn one_row_of_a_computed_whose_rows_read_another_field() {
+    let app = "<template><screen><tab-pane :view=\"view\" /></screen></template>\n<script>\nuse tab_pane;\n\
+        type Row = { id: string, name: string, bars: int[] };\n\
+        let view: Row[] = signal(fill());\n\
+        fn fill(): Row[] { let out: Row[] = []; for i in 0..100 { out.push({ id: `n${i}`, name: `row ${i}`, bars: [i] }); } return out; }\n\
+        fn rename() { let next = view; next[3].name = `${next[3].name}'`; view = next; }\n</script>";
+    let pane = r#"<template><view>
+  <view r-for="r in tab?.rows ?? []" r-key="r.id">
+    <view r-for="b in r.bars" r-key="b" @drag="dragBar(b, event.totalX)"><text>{{ r.name }}</text></view>
+  </view>
+  <text>{{ log }}</text>
+</view></template>
+<script>
+type Row = { id: string, name: string, bars: int[] };
+type Tab = { name: string, rows: Row[] };
+prop view: Row[];
+let log = signal("");
+computed tab: Tab = { name: "timeline", rows: view };
+fn dragBar(b: int, x: float) { log = `${tab.name} ${b} ${x}`; }
+</script>"#;
+    let mut d = load(&[("app.rux", app), ("tab-pane.rux", pane)]);
+    let got = cost(&mut d, "d", None, "rename()");
+    // The row and the bar in it, and the pane once, not once for the prop and
+    // again for the computed.
+    assert_eq!((got.work.rows_built, got.work.expanded, got.whole), (2, 1, 0), "{got:?}");
+}

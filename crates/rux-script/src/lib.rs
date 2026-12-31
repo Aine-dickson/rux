@@ -2256,6 +2256,12 @@ impl Engine {
         state
     }
 
+    /// The component `key`'s `computed`s, as [`Engine::set_component_computeds`]
+    /// recorded them.
+    pub fn component_computeds(&self, key: &str) -> &[(String, String)] {
+        self.component_computeds.get(key).map_or(&[], Vec::as_slice)
+    }
+
     /// Run `f` with the load-time checks ([`Engine::check_syntax`],
     /// [`Engine::unknown_calls`]) reading text as the component `key`'s: its
     /// functions by their own names, its imports.
