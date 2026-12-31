@@ -929,3 +929,13 @@ A handler does `h = ...` (a component signal bound in `:style`), then `emit("pic
 
 - **Wanted:** a signal written in a handler is drawn whatever else the handler does.
 - **Status:** open.
+
+## MS-087 No tooltip for a control
+
+- **Found:** 2026-12-31, Mava: hover hints for icon-only controls.
+- **Mava record:** L-097.
+
+There is no `title` attribute, and an icon's `alt` shows nothing on hover. Mava builds one from `:hover`, `animation-delay` and anchor positioning, naming the anchor only on the hovered control. It works, and each control has to carry a component and a class for it.
+
+- **Wanted:** `title` on any element, drawn by the runtime after a delay.
+- **Status:** open.
