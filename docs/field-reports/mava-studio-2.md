@@ -827,6 +827,6 @@ One change both expands a component instance again and reaches a `:class` inside
 
 A canvas row is a keyed `r-for` row with `@tap` and `@drag` naming the loop variable, and its `:style` reads a list held outside the row by its place (`${movedBy(at)}`). When only that list changes, no local of the row moves. The row is still built whole: `row_unchanged` fails on the signal read, and `restylable` refuses a baked row and considers only fields of the loop variable. About 43 ms of patching in a 64 ms frame.
 
-What would lift it: knowing which signals only the element's own `:style` reads, and keeping the handlers of a baked row whose locals are all unchanged.
+Correction (2026-12-31): the list is component state set by an effect, not a signal. It makes no difference to the cause. The step that cost most was one before the row cache: an element with a component inside it could not be styled on its own, so the whole document was built and each row refused in it.
 
-- **Status:** open.
+- **Status:** fixed on `perf/own-style` (local), not yet measured in Mava's window. The row's own box is styled again and its contents stay (`rux_style::restyle_alone`). In `rux-runtime/tests/update_cost.rs`, 100 such rows went from 100 built and one whole build to none of either. Left: the first change to the list after that builds each row once, since the kept rows still hold what they read before.

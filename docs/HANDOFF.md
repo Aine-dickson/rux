@@ -1,9 +1,19 @@
 # Handoff
 
 Read this first. Keep it short; history goes to an archive, not here.
-Last updated 2026-12-29 (typing latency and MS-065, first section below). The `r-remote` line below it (2026-11-29) is unchanged.
+Last updated 2026-12-31 (redo only what changed, first section below). The `r-remote` line below it (2026-11-29) is unchanged.
 
 **2026-12-29: Mava measured every typing case at `3886589`** and found four limits, none fixed or looked into: MS-066 to MS-069 in `docs/field-reports/mava-studio-2.md`.
+
+## 2026-12-31: redo only what changed (MS-076), local, not pushed
+
+Design and progress: `docs/14-fine-updates.md`. `perf/speed-tests` (off `fix/stale-restyle` `7025cb9`) counts what an update does and holds it in `rux-runtime/tests/update_cost.rs`; `RUX_PROFILE` says why a row or component was built again. `perf/own-style` on top styles an element's own box again and leaves its contents (`rux_style::restyle_alone`), which fixes MS-076 headless.
+
+Rules not to break: a box is styled alone only while what it hands down and what a selector sees of it are unchanged, and no `r-if` or `r-for` inside it chooses otherwise; `rux-runtime/tests/own_box.rs` has a test for each, and a seeded run of random changes compared with a whole build.
+
+Run the suite with `CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0`: with debug info two builds filled the disk again (78 GB), and the linker's failure does not show in the exit code of a piped command.
+
+**Next:** measure `perf/own-style` in Mava's window (release, 84 elements, timeline scrub, against `7025cb9`: 64 ms at the 95th percentile, 43 of it patching). Then step 2 of the design, on `perf/live-handlers`.
 
 ## 2026-12-29 (later): Mava MS-066 to MS-069 (pushed, pinned by Mava)
 

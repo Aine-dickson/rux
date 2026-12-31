@@ -10,6 +10,13 @@
 use rux_layout::Node;
 use rux_runtime::Document;
 
+/// A number no other test here has: the clock ticks too slowly for its
+/// nanoseconds to differ between two tests that start together.
+fn unique() -> usize {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 fn doc(template: &str, script: &str) -> Document {
     Document::from_source(&format!(
         "<template><screen>{template}</screen></template>\n<script>\n{script}\n</script>"
@@ -177,7 +184,7 @@ fn a_row_of_components_keeps_its_instances() {
     let dir = std::env::temp_dir().join(format!(
         "rux_row_reuse_{}_{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        unique()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -210,7 +217,7 @@ fn with_component(app: &str, name: &str, component: &str) -> Document {
     let dir = std::env::temp_dir().join(format!(
         "rux_comp_reuse_{}_{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        unique()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("app.rux"), app).unwrap();

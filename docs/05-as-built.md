@@ -218,6 +218,34 @@ matched against elements. The last line says how much of the measured frame
 was script. An idle window paints nothing and prints
 nothing.
 
+**built again, and why** lists the rows and components an update built again
+when they had been kept, with the reason and a count, most first:
+
+```
+100 x <view r-for="(it, at) in items">: `moved` changed
+1 x <pane-b>: `view` changed
+```
+
+A name is a value the row or component read. The other reasons are that its
+place in the list, an element around it, what it inherits, a component inside
+it, or an interaction state moved.
+
+### What a `:class` or `:style` costs when it changes
+
+An element whose own `:class` or `:style` read what changed is styled again on
+its own, and everything in it stays as it was: its components, their state, its
+rows. This holds for a row of a list too, handlers or not, so a list of
+positions held beside the rows can move them all without building one.
+
+It is built with its contents instead when they could tell the difference: what
+they inherit moved (a colour, a font, a custom property), its classes or
+attributes moved (a rule may match below it), it has a `::before` or `::after`,
+or an `r-if` or `r-for` inside it now chooses otherwise. Counts for the common
+cases are held by `rux-runtime/tests/update_cost.rs`.
+
+After such a change the first change to the list itself builds each of its rows
+once.
+
 **gpu** includes waiting for the display: at 60 Hz an idle frame shows about
 16 ms there, which is vsync, not work. Measure with a release build; a debug
 build of Rux itself is several times slower in every phase. (An app's debug

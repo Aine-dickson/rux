@@ -6,11 +6,18 @@
 use rux_layout::Node;
 use rux_runtime::Document;
 
+/// A number no other test here has: the clock ticks too slowly for its
+/// nanoseconds to differ between two tests that start together.
+fn unique() -> usize {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 fn load(files: &[(&str, &str)]) -> Document {
     let dir = std::env::temp_dir().join(format!(
         "rux_row_restyle_{}_{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        unique()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     for (name, source) in files {
@@ -74,8 +81,22 @@ fn a_row_holding_a_component_is_kept_when_nothing_in_it_moved() {
     let mut d = preview();
     let same = "frame = #{ width: frame.width + 1, theme: frame.theme, items: frame.items };";
     assert!(d.apply_handler(same));
+    // The screen and the box around the rows read it: the rows are not
+    // looked at.
+    let _ = d.take_work();
     assert!(d.apply_handler(same));
-    assert_eq!(d.row_reuse(), (2, 0), "{:?}", d.diagnostics().warnings);
+    let (work, _) = d.take_work();
+    assert_eq!((work.elements_restyled, work.rows_built, work.rows_kept), (2, 0, 0), "{:?}", d.diagnostics().warnings);
+    // One more item: every row is looked at, and those there are kept.
+    let more = "let next = []; for i in frame.items { next.push(i); } \
+        next.push(#{ id: `${next.length + 1}`, at: 9, x: 0, extra: \"\" }); \
+        frame = #{ width: frame.width, theme: frame.theme, items: next };";
+    // The first has nothing kept.
+    assert!(d.apply_handler(more));
+    let _ = d.take_work();
+    assert!(d.apply_handler(more));
+    let (work, _) = d.take_work();
+    assert_eq!((work.rows_built, work.rows_kept), (1, 3));
     assert_eq!(all_text(&d), ["a 0", "b 0"]);
 }
 

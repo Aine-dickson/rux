@@ -539,6 +539,10 @@ pub struct StyledBinding {
     /// What the node was built from, when it may be built again on its own.
     /// See [`rebuild_styled`].
     pub ctx: Option<Rc<StyledCtx>>,
+    /// What the node handed its children, when it is a plain box: while that
+    /// holds, the node can be styled again without them. See
+    /// [`restyle_alone`].
+    handed: Option<Rc<Inherited>>,
 }
 
 /// Everything one element of the document's own markup, or of a component's
@@ -580,6 +584,12 @@ thread_local! {
     /// The components the build under way expands, as [`make_components`]
     /// last answered.
     static EXPANDING: std::cell::RefCell<Option<Rc<Components>>> = const { std::cell::RefCell::new(None) };
+}
+
+impl std::fmt::Debug for Inherited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Inherited")
+    }
 }
 
 impl std::fmt::Debug for StyledCtx {
@@ -5108,6 +5118,14 @@ impl ElementIndex {
         std::sync::Arc::make_mut(&mut self.entries).push(ElementEntry { desc, path: path.to_vec() });
     }
 
+    /// The element at `path`, the innermost written there: a component's tag
+    /// and its root share a path. The entries are in document order, which is
+    /// the order of their paths.
+    fn at(&self, path: &[usize]) -> Option<&ElemDesc> {
+        let end = self.entries.partition_point(|e| e.path.as_slice() <= path);
+        self.entries[..end].last().filter(|e| e.path == path).map(|e| &e.desc)
+    }
+
     /// Every node matching `selector`, in document order.
     ///
     /// `None` when the selector does not parse, which the caller reports as a
@@ -8892,7 +8910,7 @@ fn build_dnd(
     if !deps.is_empty() {
         match reg.styled.iter_mut().find(|b| b.path == path) {
             Some(b) => b.deps.extend(deps),
-            None => reg.styled.push(StyledBinding { path: path.to_vec(), deps, ctx: None }),
+            None => reg.styled.push(StyledBinding { path: path.to_vec(), deps, ctx: None, handed: None }),
         }
     }
     let dnd = Dnd { data, group, handle, accepts, handlers };
@@ -9952,7 +9970,7 @@ fn build_node_inner(
     }
     // A `:class`/`:style` that reads a signal reconciles this node on change.
     if !dyn_deps.is_empty() {
-        reg.styled.push(StyledBinding { path: path.to_vec(), deps: dyn_deps, ctx: None });
+        reg.styled.push(StyledBinding { path: path.to_vec(), deps: dyn_deps, ctx: None, handed: None });
     }
 
     // Custom properties: this element's own `--name` declarations (from the
@@ -10878,7 +10896,7 @@ fn build_node_inner(
         let rich = el.attr(":marks").and_then(|expr| {
             let (marks, deps) = located(el.attr_line(":marks"), || engine.eval_value_tracked(expr, locals));
             if !deps.is_empty() {
-                reg.styled.push(StyledBinding { path: path.to_vec(), deps, ctx: None });
+                reg.styled.push(StyledBinding { path: path.to_vec(), deps, ctx: None, handed: None });
             }
             if value.is_empty() || secret || !matches!(kind, InputKind::Text | InputKind::Textarea | InputKind::Search) {
                 return None;
@@ -11029,6 +11047,12 @@ fn build_node_inner(
     // built from its style and sit among its children.
     if watched.is_some() && generated.is_empty() {
         HANDED.with(|h| *h.borrow_mut() = Some(child_inherited.clone()));
+    }
+    // Its own binding is the last one: its children are not built yet.
+    if generated.is_empty() {
+        if let Some(own) = reg.styled.last_mut().filter(|b| b.path == path) {
+            own.handed = Some(Rc::new(child_inherited.clone()));
+        }
     }
     let shell = watched.is_some_and(|w| w.shell);
     let (children, structural_deps) = if shell { (Vec::new(), HashSet::new()) } else { build_children(
@@ -13501,6 +13525,7 @@ thread_local! {
         rows_kept: 0,
         rows_restyled: 0,
         elements_built: 0,
+        elements_restyled: 0,
         expanded: 0,
     }) };
     /// Whether the last whole build's rules had a sibling combinator.
@@ -13530,6 +13555,9 @@ pub struct Work {
     /// Elements built on their own, contents and all, for a `:class` or
     /// `:style` that read what changed. See [`rebuild_styled`].
     pub elements_built: usize,
+    /// Elements styled again for the same, their contents left as they were.
+    /// See [`restyle_alone`].
+    pub elements_restyled: usize,
     /// Component instances expanded.
     pub expanded: usize,
 }
@@ -14400,64 +14428,16 @@ pub fn rebuild_styled(
 ) -> Option<Vec<(LayoutNode, BindingRegistry)>> {
     let mut found = Vec::with_capacity(bindings.len());
     for binding in bindings {
-        let target = styled_target(sfc, components, namespaces, instances, swaps, env, cache, binding)?;
+        let target = styled_target(sfc, components, namespaces, instances, swaps, env, cache, binding, true)?;
         found.push((binding, binding.ctx.as_ref()?, target));
     }
-    let (keep_siblings, sibling_step) = cache.shape?;
-    // The registers a whole build sets up, as it sets them, once for them all.
-    let rules = parsed_once(false, sfc, env, || parse_document_rules(sfc, env));
-    // Nothing under these is a component (see `plain_subtree`).
-    let comps = Components::new();
-    set_build_env(env);
-    register_properties(sfc);
-    ROUTER.with(|r| *r.borrow_mut() = find_router(&sfc.template).cloned());
-    NAMESPACES.with(|n| *n.borrow_mut() = namespaces.clone());
-    CURRENT_FILE.with(|c| *c.borrow_mut() = DOCUMENT_NAMESPACE.to_string());
-    KEEP_SIBLINGS.with(|k| k.set(keep_siblings));
-    SIBLING_STEP.with(|s| s.set(sibling_step));
+    let rules = begin_styled(sfc, namespaces, env, cache.shape?);
     let mut out = Vec::with_capacity(found.len());
     for (binding, ctx, target) in found {
-        if let Some(key) = &ctx.boundary {
-            OPEN_BOUNDARIES.with(|b| b.borrow_mut().push(key.clone()));
-        }
         swaps.begin_part();
         count_work(|w| w.elements_built += 1);
-        let mut ancestors = ctx.ancestors.clone();
         let mut reg = BindingRegistry::default();
-        let mut node = match (&target, &ctx.owner) {
-            (Target::Document(el), _) => build_node(
-                el, &rules, &comps, &mut ancestors, &ctx.prev, &ctx.inherited, engine, &ctx.locals,
-                &binding.path, &ctx.tpl_path, &mut reg, state, instances, swaps, None, None, None,
-                ctx.row.as_deref(), None,
-            ),
-            (Target::Component(_), None) => return None,
-            (Target::Component(made), Some(owner)) => {
-                let component = made.get(&owner.comp_tag)?;
-                let mut el = &component.template;
-                for &i in &owner.rel {
-                    el = *element_children(el).get(i)?;
-                }
-                let locals = owner_locals(instances, owner, &ctx.locals)?;
-                let base = ctx.tpl_path.len() - owner.rel.len();
-                TPL_OWNER.with(|o| o.borrow_mut().push(Some((owner.comp_tag.clone(), base))));
-                let expanding = EXPANDING.with(|e| e.replace(Some(Rc::clone(made))));
-                let node = in_file(component.file.clone(), || {
-                    in_namespace(&owner.comp_tag, || {
-                        build_node(
-                            el, &component.rules, &comps, &mut ancestors, &ctx.prev, &ctx.inherited, engine,
-                            &locals, &binding.path, &ctx.tpl_path, &mut reg, state, instances, swaps,
-                            Some(owner.key.as_str()), None, None, ctx.row.as_deref(), None,
-                        )
-                    })
-                });
-                TPL_OWNER.with(|o| o.borrow_mut().pop());
-                EXPANDING.with(|e| *e.borrow_mut() = expanding);
-                node
-            }
-        };
-        if ctx.boundary.is_some() {
-            OPEN_BOUNDARIES.with(|b| b.borrow_mut().pop());
-        }
+        let mut node = build_styled(&rules, engine, instances, swaps, state, binding, ctx, &target, &mut reg)?;
         // What it shows replaces what this element showed, and only this
         // one: the rows of one `r-for` share a template path.
         let tpl = &ctx.tpl_path;
@@ -14470,6 +14450,155 @@ pub fn rebuild_styled(
         out.push((node, reg));
     }
     Some(out)
+}
+
+/// The registers a whole build sets up, as it sets them, for elements built
+/// from their [`StyledCtx`], and the document's rules.
+fn begin_styled(
+    sfc: &Sfc,
+    namespaces: &HashMap<String, Namespace>,
+    env: Environment,
+    (keep_siblings, sibling_step): (bool, bool),
+) -> Vec<Rule> {
+    let rules = parsed_once(false, sfc, env, || parse_document_rules(sfc, env));
+    set_build_env(env);
+    register_properties(sfc);
+    ROUTER.with(|r| *r.borrow_mut() = find_router(&sfc.template).cloned());
+    NAMESPACES.with(|n| *n.borrow_mut() = namespaces.clone());
+    CURRENT_FILE.with(|c| *c.borrow_mut() = DOCUMENT_NAMESPACE.to_string());
+    KEEP_SIBLINGS.with(|k| k.set(keep_siblings));
+    SIBLING_STEP.with(|s| s.set(sibling_step));
+    rules
+}
+
+/// Build the element `binding` stands for from what it was built from last
+/// time, recording into `reg`. `None` when that is no longer there, which
+/// [`styled_target`] has ruled out.
+#[allow(clippy::too_many_arguments)]
+fn build_styled(
+    rules: &[Rule],
+    engine: &mut Engine,
+    instances: &mut Instances,
+    swaps: &mut Swaps,
+    state: &InteractionState,
+    binding: &StyledBinding,
+    ctx: &StyledCtx,
+    target: &Target,
+    reg: &mut BindingRegistry,
+) -> Option<LayoutNode> {
+    // Nothing built here is a component (see `styled_target`).
+    let comps = Components::new();
+    let mut ancestors = ctx.ancestors.clone();
+    if let Some(key) = &ctx.boundary {
+        OPEN_BOUNDARIES.with(|b| b.borrow_mut().push(key.clone()));
+    }
+    let node = match (target, &ctx.owner) {
+        (Target::Document(el), _) => Some(build_node(
+            el, rules, &comps, &mut ancestors, &ctx.prev, &ctx.inherited, engine, &ctx.locals,
+            &binding.path, &ctx.tpl_path, reg, state, instances, swaps, None, None, None,
+            ctx.row.as_deref(), None,
+        )),
+        (Target::Component(_), None) => None,
+        (Target::Component(made), Some(owner)) => (|| {
+            let component = made.get(&owner.comp_tag)?;
+            let mut el = &component.template;
+            for &i in &owner.rel {
+                el = *element_children(el).get(i)?;
+            }
+            let locals = owner_locals(instances, owner, &ctx.locals)?;
+            let base = ctx.tpl_path.len() - owner.rel.len();
+            TPL_OWNER.with(|o| o.borrow_mut().push(Some((owner.comp_tag.clone(), base))));
+            let expanding = EXPANDING.with(|e| e.replace(Some(Rc::clone(made))));
+            let node = in_file(component.file.clone(), || {
+                in_namespace(&owner.comp_tag, || {
+                    build_node(
+                        el, &component.rules, &comps, &mut ancestors, &ctx.prev, &ctx.inherited, engine,
+                        &locals, &binding.path, &ctx.tpl_path, reg, state, instances, swaps,
+                        Some(owner.key.as_str()), None, None, ctx.row.as_deref(), None,
+                    )
+                })
+            });
+            TPL_OWNER.with(|o| o.borrow_mut().pop());
+            EXPANDING.with(|e| *e.borrow_mut() = expanding);
+            Some(node)
+        })(),
+    };
+    if ctx.boundary.is_some() {
+        OPEN_BOUNDARIES.with(|b| b.borrow_mut().pop());
+    }
+    node
+}
+
+/// Each of `bindings`' elements styled again without its contents, which the
+/// caller keeps from the live tree: the node with no children, and what its
+/// `:class` and `:style` read now. `None` in the place of one whose contents
+/// could come out different, and which has to be built with them.
+///
+/// Its contents cannot tell the difference while the element hands them what
+/// it did (colour, font and the rest that is inherited) and a selector sees it
+/// as it did (classes, attributes, states). Whatever in them reads the change
+/// themselves has a binding of its own. So the contents may be anything, a
+/// component among them, where [`rebuild_styled`] has to build them.
+///
+/// The rows of Mava's stage read a list beside them in their `:style`, and
+/// each was built again with what it held whenever that list moved (MS-076).
+#[allow(clippy::too_many_arguments)]
+pub fn restyle_alone(
+    sfc: &Sfc,
+    components: &HashMap<String, Sfc>,
+    namespaces: &HashMap<String, Namespace>,
+    engine: &mut Engine,
+    instances: &mut Instances,
+    swaps: &mut Swaps,
+    state: &InteractionState,
+    env: Environment,
+    cache: &RowCache,
+    root: &LayoutNode,
+    elements: &ElementIndex,
+    bindings: &[&StyledBinding],
+) -> Vec<Option<(LayoutNode, HashSet<String>)>> {
+    let Some(shape) = cache.shape else { return bindings.iter().map(|_| None).collect() };
+    let mut rules = None;
+    let mut one = |binding: &StyledBinding| {
+        let ctx = binding.ctx.as_ref()?;
+        let handed = binding.handed.as_ref()?;
+        let target = styled_target(sfc, components, namespaces, instances, swaps, env, cache, binding, false)?;
+        let live = binding.path.iter().try_fold(root, |n, &i| n.children.get(i))?;
+        let was = elements.at(&binding.path)?;
+        let rules = rules.get_or_insert_with(|| begin_styled(sfc, namespaces, env, shape));
+        let warned = WARN_CALLS.with(std::cell::Cell::get);
+        let unreplayable = UNREPLAYABLE.with(std::cell::Cell::get);
+        let effects = rux_script::effects();
+        let mut reg = BindingRegistry::default();
+        let watched = Watched { el: ctx.el, depth: binding.path.len(), shell: true };
+        // The document's root element moves with its `Sfc`: see `styled_target`.
+        let watched = match &target {
+            Target::Document(el) => Watched { el: *el as *const Element as usize, ..watched },
+            Target::Component(_) => watched,
+        };
+        let (node, now) =
+            watching(watched, || build_styled(rules, engine, instances, swaps, state, binding, ctx, &target, &mut reg));
+        let (mut node, now) = (node?, now?);
+        let [own] = &reg.styled[..] else { return None };
+        let same = WARN_CALLS.with(std::cell::Cell::get) == warned
+            && UNREPLAYABLE.with(std::cell::Cell::get) == unreplayable
+            && rux_script::effects() == effects
+            && reg.structural.is_empty()
+            && same_inherited(handed, &now)
+            && reg.elements.at(&binding.path) == Some(was)
+            && node.access.role == live.access.role;
+        if !same {
+            return None;
+        }
+        if env.reduced_motion {
+            still_the_motion(&mut node);
+        }
+        // Its name may be taken from the words in it, which are still there.
+        node.access = live.access.clone();
+        count_work(|w| w.elements_restyled += 1);
+        Some((node, own.deps.clone()))
+    };
+    bindings.iter().map(|b| one(b)).collect()
 }
 
 /// Whether [`rebuild_styled`] can build `binding`'s element on its own,
@@ -14485,7 +14614,7 @@ pub fn can_rebuild_styled(
     cache: &RowCache,
     binding: &StyledBinding,
 ) -> bool {
-    styled_target(sfc, components, namespaces, instances, swaps, env, cache, binding).is_some()
+    styled_target(sfc, components, namespaces, instances, swaps, env, cache, binding, true).is_some()
 }
 
 /// The scope an element in a component is built in now: what it was built
@@ -14518,6 +14647,9 @@ fn styled_target<'a>(
     env: Environment,
     cache: &RowCache,
     binding: &StyledBinding,
+    // Whether it is built with what is in it. Its own box alone may hold
+    // anything: see `restyle_alone`.
+    contents: bool,
 ) -> Option<Target<'a>> {
     let ctx = binding.ctx.as_ref()?;
     let (_, sibling_step) = cache.shape?;
@@ -14544,7 +14676,8 @@ fn styled_target<'a>(
             return None;
         }
         owner_locals(instances, owner, &ctx.locals)?;
-        let plain = plain_subtree(el, namespaces.get(&owner.comp_tag));
+        let namespace = namespaces.get(&owner.comp_tag);
+        let plain = if contents { plain_subtree(el, namespace) } else { plain_element(el, namespace) };
         return plain.then_some(Target::Component(made));
     }
     let mut el = &sfc.template;
@@ -14557,7 +14690,8 @@ fn styled_target<'a>(
         return None;
     }
     let document = namespaces.get(DOCUMENT_NAMESPACE);
-    plain_subtree(el, document).then_some(Target::Document(el))
+    let plain = if contents { plain_subtree(el, document) } else { plain_element(el, document) };
+    plain.then_some(Target::Document(el))
 }
 
 /// What [`styled_target`] found: an element of the document's own markup,
@@ -14890,6 +15024,11 @@ fn has_component(el: &Element, namespaces: &HashMap<String, Namespace>) -> bool 
 /// Whether a whole build does nothing for `el` or anything under it that a
 /// build of one parent's children would not. See [`rebuild_children`].
 fn plain_subtree(el: &Element, document: Option<&Namespace>) -> bool {
+    plain_element(el, document) && element_children(el).into_iter().all(|c| plain_subtree(c, document))
+}
+
+/// [`plain_subtree`] of the element itself, whatever is in it.
+fn plain_element(el: &Element, document: Option<&Namespace>) -> bool {
     let tag = el.tag.as_str();
     let component = document.is_some_and(|n| n.contains_key(tag) || n.contains_key(&tag.replace('_', "-")));
     !component
@@ -14898,7 +15037,6 @@ fn plain_subtree(el: &Element, document: Option<&Namespace>) -> bool {
         && !matches!(tag, "slot" | "router" | "route" | "router-view" | "boundary" | "fallback")
         && el.attr("r-transition").is_none()
         && el.attr("for").is_none()
-        && element_children(el).into_iter().all(|c| plain_subtree(c, document))
 }
 
 /// The entries of everything under one parent, taken out of a registry by

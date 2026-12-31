@@ -4448,7 +4448,7 @@ impl Document {
         self.diagnostics.warnings = self.fresh_warnings();
         #[cfg(debug_assertions)]
         if let Some(before) = before {
-            self.prove_components(before, &all);
+            self.prove_components(before, &all, &[]);
         }
         self.sync_remotes();
         self.settle_lifecycle(0);
@@ -5286,10 +5286,10 @@ impl Document {
         // A `:class` or `:style` the change reaches is answered by the instance
         // it is in, when what it read of the change is that instance's own
         // state or props: those are compared whole, so if they held, it did.
-        let mut by_path: HashMap<&[usize], HashSet<&str>> = HashMap::with_capacity(hit.len());
+        let mut by_path: HashMap<&[usize], HashSet<String>> = HashMap::with_capacity(hit.len());
         for c in &hit {
             if let Some(i) = c.ctx.as_ref().and_then(|x| self.instances.get(x.key())) {
-                by_path.insert(&c.path, i.state.iter().chain(&i.props).map(|(n, _)| n.as_str()).collect());
+                by_path.insert(&c.path, i.state.iter().chain(&i.props).map(|(n, _)| n.clone()).collect());
             }
         }
         // The innermost instance the path is in, of those the change reached.
@@ -5303,15 +5303,59 @@ impl Document {
         // Any other `:class` or `:style` it reaches is built again on its own,
         // with everything in it, each once and only the outermost: the
         // bindings of one node share its path.
+        let reached: Vec<&rux_style::StyledBinding> = self
+            .registry
+            .styled
+            .iter()
+            .filter(|s| !s.deps.is_disjoint(changed) && !answered(&s.path, &s.deps))
+            .collect();
+        // First without its contents, which stay as they are when neither what
+        // they inherit nor what a selector sees of it moved.
+        let boxes = rux_style::restyle_alone(
+            &self.sfc,
+            &self.components,
+            &self.namespaces,
+            &mut self.engine,
+            &mut self.instances,
+            &mut self.swaps,
+            &self.state,
+            self.environment,
+            &self.rows,
+            &self.root,
+            &self.registry.elements,
+            &reached,
+        );
+        let mut boxed: Vec<(Vec<usize>, LayoutNode, HashSet<String>)> = Vec::new();
         let mut restyled: Vec<rux_style::StyledBinding> = Vec::new();
-        for s in self.registry.styled.iter().filter(|s| !s.deps.is_disjoint(changed)) {
-            if answered(&s.path, &s.deps) {
+        for (s, own) in reached.into_iter().zip(boxes) {
+            if let Some((node, deps)) = own {
+                boxed.push((s.path.clone(), node, deps));
                 continue;
             }
             let Some(s) = self.registry.styled.iter().find(|b| b.path == s.path && b.ctx.is_some()) else {
                 return false;
             };
             restyled.push(s.clone());
+        }
+        // One holding an `r-if` or `r-for` that chooses otherwise now is built
+        // with it, where it can be: only the box would leave that to a build
+        // of the whole document.
+        for p in self.registry.structural_parents.iter().filter(|p| !p.deps.is_disjoint(changed)) {
+            let around = |path: &[usize]| p.tree_path.starts_with(path);
+            if !boxed.iter().any(|(path, ..)| around(path))
+                || restyled.iter().any(|s| around(&s.path))
+                || answered(&p.tree_path, &p.deps)
+                || rux_style::children_unchanged(&self.sfc, p, &mut self.engine)
+            {
+                continue;
+            }
+            let whole = self.registry.styled.iter().find(|s| {
+                s.ctx.is_some()
+                    && around(&s.path)
+                    && boxed.iter().any(|(path, ..)| *path == s.path)
+                    && rux_style::can_rebuild_styled(&self.sfc, &self.components, &self.namespaces, &self.instances, &self.swaps, self.environment, &self.rows, s)
+            });
+            restyled.extend(whole.cloned());
         }
         restyled.sort_by(|a, b| a.path.cmp(&b.path));
         restyled.dedup_by(|a, b| a.path.starts_with(&b.path));
@@ -5363,7 +5407,7 @@ impl Document {
                 return false;
             }
         }
-        if hit.is_empty() && restyled.is_empty() && forced.is_empty() {
+        if hit.is_empty() && restyled.is_empty() && forced.is_empty() && boxed.is_empty() {
             return false;
         }
         #[cfg(debug_assertions)]
@@ -5449,6 +5493,31 @@ impl Document {
             };
             nodes
         };
+        // Nor is one inside something built above, which came with it.
+        boxed.retain(|(path, ..)| {
+            !hit_built.iter().any(|b| path.starts_with(b))
+                && !forced_built.iter().any(|b| path.starts_with(b))
+                && !restyled.iter().any(|s| path.starts_with(&s.path))
+        });
+        let boxed_any = !boxed.is_empty();
+        let boxed_at: Vec<Vec<usize>> = boxed.iter().map(|(path, ..)| path.clone()).collect();
+        let mut own_deps: HashMap<Vec<usize>, HashSet<String>> = HashMap::with_capacity(boxed.len());
+        for (path, mut node, deps) in boxed {
+            resolve_images(&mut node, &self.base);
+            if let Some(live) = self.root.get_mut_at(&path) {
+                node.key = live.key.take();
+                node.children = std::mem::take(&mut live.children);
+                *live = node;
+            }
+            own_deps.insert(path, deps);
+        }
+        if boxed_any {
+            for b in &mut self.registry.styled {
+                if let Some(deps) = own_deps.remove(&b.path) {
+                    b.deps = deps;
+                }
+            }
+        }
         let mut built_paths: Vec<Vec<usize>> = Vec::new();
         for (s, (mut node, reg)) in restyled.iter().zip(nodes) {
             built += 1;
@@ -5464,7 +5533,7 @@ impl Document {
                 apply_focus_in(live, self.focus.as_ref(), row.as_deref(), real.as_ref());
             }
         }
-        if !restyled.is_empty() {
+        if !restyled.is_empty() || boxed_any {
             self.styled_alone += 1;
         }
         // Brought up to date together, once everything built is in place.
@@ -5521,7 +5590,7 @@ impl Document {
                 .map(|c| c.path.clone())
                 .chain(restyled.iter().map(|s| s.path.clone()))
                 .collect();
-            self.prove_components(before, &paths);
+            self.prove_components(before, &paths, &boxed_at);
         }
         // An instance left as it was mounted and unmounted nothing.
         if built > 0 {
@@ -5536,7 +5605,7 @@ impl Document {
     /// left alone or expanded, must come out as the whole build makes it, and
     /// the registry must too.
     #[cfg(debug_assertions)]
-    fn prove_components(&mut self, before: LayoutNode, hit: &[Vec<usize>]) {
+    fn prove_components(&mut self, before: LayoutNode, hit: &[Vec<usize>], boxed: &[Vec<usize>]) {
         let mut instances = self.instances.clone();
         let mut swaps = self.swaps.clone();
         let whole = rux_script::without_effects(|| {
@@ -5555,6 +5624,16 @@ impl Document {
         let Ok((mut fresh_root, fresh_reg)) = whole else { return };
         resolve_images(&mut fresh_root, &self.base);
         let mut expected = before;
+        // Its box only: what is in it has bindings of its own, and one of
+        // them may be patched after this.
+        for path in boxed {
+            let Some(fresh) = node_at(&fresh_root, path) else { continue };
+            let mut fresh = LayoutNode { children: Vec::new(), ..fresh.clone() };
+            if let Some(live) = node_at_mut(&mut expected, path) {
+                fresh.children = std::mem::take(&mut live.children);
+                *live = fresh;
+            }
+        }
         for path in hit {
             let row = row_at(&fresh_root, path);
             let Some(fresh) = node_at(&fresh_root, path) else { continue };

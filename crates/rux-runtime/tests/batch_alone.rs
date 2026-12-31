@@ -6,12 +6,19 @@
 use rux_layout::{Background, Node};
 use rux_runtime::{Document, InteractionState};
 
+/// A number no other test here has: the clock ticks too slowly for its
+/// nanoseconds to differ between two tests that start together.
+fn unique() -> usize {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A document with a component file beside it, loaded from disk.
 fn with_component(app: &str, name: &str, component: &str) -> Document {
     let dir = std::env::temp_dir().join(format!(
         "rux_batch_alone_{}_{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        unique()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("app.rux"), app).unwrap();

@@ -4,9 +4,19 @@
 
 Ordinary Rux code slows down as a page grows. When a value changes, whole rows and components that read it are built again or compared again (MS-049, 073, 074, 076). The measured case is Mava's stage: 84 rows with `@tap` and `@drag`, whose `:style` reads an outer list. Scrubbing takes 64 ms a frame (95th percentile), 43 ms of it patching.
 
-The goal is that the obvious code is fast. This is the design the brief asks for before any code. Work is in `C:\Users\USER\Mobile\UI research`, branched from `fix/stale-restyle` (`7025cb9`, local only).
+The goal is that the obvious code is fast. Work is branched from `fix/stale-restyle` (`7025cb9`, local only).
 
-## Decisions approval covers
+## Progress
+
+| Step | State |
+|---|---|
+| 1 | Done, `perf/speed-tests` |
+| 3a | Done, `perf/own-style`, not yet measured in Mava's window |
+| 2, 3b, 4, 5 | Not started, except the reasons a row or component was built again (step 5), which came with step 1 |
+
+Step 3a was built before step 2 and differently from the text below. The tests showed that a row holding a component never reached the row cache on its own: `styled_target` refused it, the whole document was built, and the cache refused every row there. So the fix is in the path before the cache (`restyle_alone`): an element's box is styled again without its contents, and it needs neither the handlers of step 2 nor a scan of the source. What the design below adds to `restylable` is still useful for one case: after such a restyle, the first change to the list builds each row once.
+
+## Decisions
 
 1. A row's handler reads its row when it runs, through a typed `Handler` (not a string).
 2. Member paths are worked out from the source, not recorded while scripts run.
@@ -27,8 +37,6 @@ One branch per step, each passing the full tests before the next starts.
 | 5 | with each step | 5, component reasons and docs |
 
 **Step 2 alone does not fix MS-076.** The row is also refused because what moved is not a field of its loop variable. Step 3a removes that.
-
-This session aims for steps 1, 2 and 3a, and stops at about 500k tokens with a handoff and a brief.
 
 ## Step 1: speed tests
 

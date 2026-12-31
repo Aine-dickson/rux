@@ -26,7 +26,7 @@ fn load(files: &[(&str, &str)]) -> Document {
     d
 }
 
-const NOTHING: Work = Work { rows_built: 0, rows_kept: 0, rows_restyled: 0, elements_built: 0, expanded: 0 };
+const NOTHING: Work = Work { rows_built: 0, rows_kept: 0, rows_restyled: 0, elements_built: 0, elements_restyled: 0, expanded: 0 };
 
 /// What one update did.
 #[derive(Debug, PartialEq)]
@@ -110,11 +110,7 @@ fn a_list_beside_the_rows_read_by_each_style() {
         for holding in [false, true] {
             let (mut d, key) = stage(component, holding);
             let name = format!("a, component {component}, holding {holding}");
-            let budget = if holding {
-                Cost { work: Work { rows_built: 100, expanded: usize::from(component), ..NOTHING }, bindings: 0, whole: 1 }
-            } else {
-                Cost { work: Work { elements_built: 100, ..NOTHING }, bindings: 0, whole: 0 }
-            };
+            let budget = Cost { work: Work { elements_restyled: 100, ..NOTHING }, bindings: 0, whole: 0 };
             assert_eq!(cost(&mut d, &name, key.as_deref(), "slide()"), budget, "{name}");
         }
     }
@@ -164,4 +160,27 @@ fn bump() { let next = view; next.b += 1; view = next; }
     let mut d = load(&files);
     let budget = Cost { work: Work { rows_kept: 100, expanded: 1, ..NOTHING }, bindings: 7, whole: 0 };
     assert_eq!(cost(&mut d, "c", None, "bump()"), budget);
+}
+
+/// An item changes just after what is beside the rows moved, as an element is
+/// dragged on a page that was scrubbed.
+#[test]
+fn an_item_after_the_list_beside_it() {
+    for component in [false, true] {
+        let (mut d, key) = stage(component, true);
+        for _ in 0..3 {
+            d.apply_handler_in("slide()", key.as_deref());
+            d.apply_handler_in("shift()", key.as_deref());
+        }
+        d.apply_handler_in("slide()", key.as_deref());
+        let _ = d.take_work();
+        d.apply_handler_in("shift()", key.as_deref());
+        let (work, _) = d.take_work();
+// The rows kept what they read before the boxes were styled again, so
+        // the first change to the list builds them all, and the next one row.
+        assert_eq!((work.rows_built, work.rows_kept), (100, 0), "component {component}");
+        d.apply_handler_in("shift()", key.as_deref());
+        let (work, _) = d.take_work();
+        assert_eq!((work.rows_built, work.rows_kept), (1, 99), "component {component}");
+    }
 }
