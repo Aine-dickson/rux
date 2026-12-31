@@ -949,3 +949,13 @@ A prop bound to a component function, `:current="cornerSize()"`, kept its old an
 
 - **Wanted:** a bound call is drawn again whenever anything it read changes.
 - **Status:** open.
+
+## MS-089 An opacity layer under a scale is clipped to part of the box
+
+- **Found:** 2027-01-01, Mava: hidden elements drawn faintly on the zoomed canvas.
+- **Mava record:** L-099.
+
+A box with `opacity: 0.2` inside a parent with `transform: scale(0.34)` is painted only across about a third of its drawn width; its sibling without `opacity` is whole. Seen on Windows at 150% display scale, with two boxes 1152px wide in parents of the same width. The layer's bounds look scaled twice.
+
+- **Wanted:** the opacity layer covers what the box paints, whatever its ancestors' transforms.
+- **Status:** open.
