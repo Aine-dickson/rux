@@ -129,7 +129,13 @@ the last message.
              picture; and it is what keeps the rows above a new one from being
              rebuilt, so a message you are reading does not flicker when one
              arrives. -->
-        <view class="msg" :class="{ mine: m.mine }" r-for="m in messages" r-key="m.id" r-transition>
+        <view
+          class="msg"
+          :class="{ mine: m.mine }"
+          r-for="m in messages"
+          r-key="m.id"
+          r-transition
+        >
           <text class="who">{{ m.who }}</text>
           <text class="body">{{ m.text }}</text>
         </view>
@@ -158,7 +164,11 @@ the last message.
            does. `enterkeyhint` labels a phone keyboard's action key to match. -->
       <input class="field" r-model="draft" placeholder="say something…"
              enterkeyhint="send" @key='if event.key == "Enter" { send(); }' />
-      <view class="send" :class="{ dead: draft.trim() == &quot;&quot; }" @tap="send()">
+      <view
+        class="send"
+        :class="{ dead: draft.trim() == &quot;&quot; }"
+        @tap="send()"
+      >
         <text class="send-label">send</text>
       </view>
     </view>
