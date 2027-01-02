@@ -1109,3 +1109,14 @@ A column holds a title, `<video style="flex: 1 1 0; min-height: 0; width: 100%">
 - **Reproduction:** as above. Layout tests with plain boxes in place of the video and the text do not show it, so the cause is not known.
 - **Wanted:** the box keeps the height of its content.
 - **Status:** open.
+
+## MS-105 `<image>` ignores the EXIF orientation of a photo
+
+- **Found:** 2027-01-02, Mava: the picture editor.
+- **Mava record:** L-115.
+
+A JPEG with EXIF orientation 6 (stored on its side, to be turned a quarter clockwise) is drawn as stored. A browser applies the tag by default (`image-orientation: from-image`). The size read for layout is the stored one too.
+
+- **Reproduction:** a 600x400 JPEG with orientation 6 in `<image>`: it shows 600 wide and on its side.
+- **Wanted:** decode and measure by the orientation tag, as browsers do. `image` 0.25 gives it through `ImageDecoder::orientation` and `DynamicImage::apply_orientation`.
+- **Status:** open.
