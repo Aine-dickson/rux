@@ -959,3 +959,130 @@ A box with `opacity: 0.2` inside a parent with `transform: scale(0.34)` is paint
 
 - **Wanted:** the opacity layer covers what the box paints, whatever its ancestors' transforms.
 - **Status:** open.
+
+## MS-090 `rux check` passes an expression that fails to compile
+
+- **Found:** 2027-01-01, Mava: guide lines drawn during a canvas drag.
+- **Mava record:** L-100.
+
+`:style="`width: ${l.width > 0 ? l.width : 1}px`"` on an element inside an `r-for` over an empty list passes `rux check`. The running app reports "`?` is not an operator" when the first element is drawn.
+
+- **Wanted:** `rux check` compiles every bound expression and reports what the runtime would.
+- **Status:** open.
+
+## MS-091 `rux check` warns on a style built from computed values
+
+- **Found:** 2027-01-01, Mava: a bar placed over the canvas selection.
+- **Mava record:** L-101.
+
+A component with `computed left: float` over its props and `:style="`left: ${left}px`"` gets the warning "`left: px` is not a value `left` takes, so this declaration is skipped" from `rux check`, which reads the component with no props. The running app applies the declaration.
+
+- **Wanted:** no warning for a value the check cannot know.
+- **Status:** open.
+
+## MS-092 `return false` in a handler does not answer `false`
+
+- **Found:** 2027-01-01, Mava: a scrolling section on the canvas.
+- **Mava record:** L-102.
+
+`@wheel="return !studio.stageWheel(...)"` runs the call, and the page scrolls as well even when the expression is `false`. `Document::dispatch_key` wraps the body as `__rux_answer({ body })`, and a `return` in the body leaves the handler before `__rux_answer` is called. The bare expression takes the wheel as documented.
+
+- **Wanted:** `return false` answers `false`, or `rux check` rejects `return` in a handler whose answer is read.
+- **Status:** open.
+
+## MS-093 A class in an `r-for` row does not follow a prop changed from outside
+
+- **Found:** 2027-01-01, Mava: a segmented control whose value another control changed.
+- **Mava record:** L-103.
+
+A component with `prop current: string` draws rows with `r-for`, `r-key="it.label"` and `:class="{ active: it.value == current }"`. A tap on a row, which leads the parent to change `current`, moves the class. A change of `current` caused elsewhere leaves the old row with the class, and a later change back can leave two rows with it. The text the change came with did update on the canvas, so the view was published.
+
+- **Wanted:** the class follows `current` however it changed.
+- **Status:** open.
+
+## MS-094 Native code cannot measure text
+
+- **Found:** 2027-01-01, Mava: a paragraph given two lines of height for one line of text.
+- **Mava record:** L-104.
+
+An app that lays out its own page from Rust needs the size a text will be drawn at, with the font Rux will use. `rux_text` has `measure`, but `rux-native` offers no way to call it, so Mava estimates widths from the characters and keeps a margin, which leaves extra space where the estimate is long.
+
+- **Wanted:** a measure call for native code: text, style and width in, size out, matching what is drawn.
+- **Status:** open.
+
+## MS-095 Inputs under a CSS scale are hit at their unscaled places
+
+- **Found:** 2027-01-02, Mava: answer fields and a dropdown in a lesson page scaled to fit its window (`transform: scale(0.82)`, origin top left).
+- **Mava record:** L-105.
+
+A text `<input>` inside a scaled box is drawn scaled, but a click reaches it where it would be without the scale: of three fields stacked down the page, a click on the third focuses the second, and a click between two unscaled places focuses nothing. A `type="select"` does not open on a click; focused with Tab and opened with Enter, its list is placed and sized without the scale. `@tap` boxes in the same tree answer where they are drawn. The cause is not established; field and select regions appear to be recorded in layout coordinates.
+
+- **Reproduction:** three `<input type="text">` stacked inside `<view style="transform-origin: 0 0; transform: scale(0.8)">`, then click the third.
+- **Wanted:** clicks, carets and the list follow the drawn box.
+- **Status:** open.
+
+## MS-096 Drag ignores CSS transforms, and `:dragging` stays after a drop
+
+- **Found:** 2027-01-02, Mava: match, sort and order questions in a lesson page scaled to fit its window.
+- **Mava record:** L-106.
+
+Under `transform: scale(0.82)` a `@tap` answers where its box is drawn, but a drag picks its drop target from the unscaled layout: dropping on a drawn target places nothing or hits another one. At 100% all drags work. Separately, a source that stays where it is in its list after a drop keeps its `:dragging` style.
+
+- **Reproduction:** a `drag-data` row and a `drop-group` target inside a scaled box; drag one onto the other. Give the row `:dragging { opacity: 0.4 }` and have the drop leave the row in place.
+- **Wanted:** drag hit testing follows transforms as tap hit testing does, and `:dragging` clears when the drag ends.
+- **Status:** open.
+
+## MS-097 `:alt` on an image has no bound form
+
+- **Found:** 2027-01-02, Mava: a question picture chosen and described by a course author.
+- **Mava record:** L-107.
+
+`rux check` refuses `<image :src="url" :alt="text" />`: "`alt` has no bound form and is read once, as written". `:src` is bound, so the description of the same picture has to be given another way. Mava uses `:aria-label`.
+
+- **Reproduction:** the line above.
+- **Wanted:** `:alt` bound like `:src`, or the error naming `:aria-label` as the bound form.
+- **Status:** open.
+
+## MS-098 Sound does not play in a window the app opened
+
+- **Found:** 2027-01-02, Mava: an audio element in the course preview, which is a `window.open` window.
+- **Mava record:** L-108.
+
+An `<audio>` in a child window never loads: no metadata, and play does nothing, whether or not the main window has audio. `media::SOUNDS` in `rux-shell/src/media.rs` is one table for the process, and `sync`, called from each window's tick with that window's tree, removes entries whose element is not in it. Each window therefore drops the sounds of the others. A single window plays. Video goes through the same kind of table and was not tried.
+
+- **Reproduction:** a button that opens a second window holding `<audio :src="url" controls />`, then press play in that window.
+- **Wanted:** media kept per window, or `sync` removing only entries belonging to the window it is called for.
+- **Status:** fixed 2027-01-02. Each window lets go only its own sounds and videos, a closing window stops its own, and the media keys of a `window.open` document start with the window's number. Videos are drawn and taken to fullscreen by their own window.
+
+## MS-099 The built-in seek bar calls the retired `min` and `max`
+
+- **Found:** 2027-01-02, Mava: the seek bar of `<audio controls>`.
+- **Mava record:** L-109.
+
+The tap handler built for the seek bar in `rux-style/src/lib.rs` contains `max(0.0, min(1.0, event.x / event.width))`. A tap raises "`min` is retired: write `Math.min(a, b)`" and nothing seeks. The same line is in `build/v0.10` at `3f8ce79` and `6efe0f4`.
+
+- **Reproduction:** `<audio src="sound.wav" controls />`, then tap the bar.
+- **Wanted:** `Math.max` and `Math.min` in the generated handler, with a test that runs it.
+- **Status:** fixed 2027-01-02. The handler calls `Math.max` and `Math.min`, and a test taps the bar. Driving it showed that a tap on a scaled page landed short, because `event.x` ignored the transform the tap was hit-tested through: pointer events now undo it (drag and drop's own events do not yet, as in MS-096).
+
+## MS-100 Audio controls inside `r-for` are not redrawn
+
+- **Found:** 2027-01-02, Mava: the audio element, drawn as one row of the page's element list.
+- **Mava record:** L-110.
+
+With `<audio controls>` inside an `r-for`, the bar is not drawn again when the sound loads or starts on its own: the duration is missing, and with `autoplay` the sound is heard while the bar shows play and 0:00, until the first press. `@loadedmetadata` and `@play` on the element do fire. The same element outside `r-for` updates.
+
+- **Reproduction:** a list filled by a button, drawn as `<view r-for="it in items" r-key="it.id"><audio :src="it.src" controls :autoplay="it.autoplay" /></view>`.
+- **Wanted:** media state changes redraw the controls wherever the element is.
+- **Status:** fixed 2027-01-02. The cause was wider than `<audio>`: a row's record of what it read kept only the document's signals, so a read of a native property was dropped and the row was kept. A row or component that read one is no longer kept. With `r-key`, the debug self-check reproduces it.
+
+## MS-101 "cannot read image" prints the whole `data:` URL
+
+- **Found:** 2027-01-02, Mava: a sound given to `<image>` by mistake.
+- **Mava record:** L-111.
+
+The error includes the source in full. With a `data:` URL of some megabytes it was printed repeatedly and wrote hundreds of megabytes to stderr.
+
+- **Reproduction:** `<image :src="url" />` with a large `data:audio/wav;base64,...` URL.
+- **Wanted:** the source cut short in the message (scheme, media type and length), reported once.
+- **Status:** fixed 2027-01-02. The message names a `data:` URL by its type and length. It is still said at each build that fails.

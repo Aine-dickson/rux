@@ -2494,7 +2494,10 @@ Every handler above, and `@tap` too, has an `event` in scope:
 
 `event.x` and `event.y` are **relative to the element the handler is on**, in
 logical pixels, because that is the frame you are thinking in: half way across a
-card is `event.x > width / 2` wherever the card sits on screen.
+card is `event.x > width / 2` wherever the card sits on screen. Under a CSS
+`transform` they are still the element's own pixels, so on a box drawn at half
+size `event.x / event.width` is how far across the drawn box the pointer is.
+`@drag*` of drag and drop is not yet mapped so.
 
 `event.pageX` and `event.pageY` are the same point in the **window's** frame,
 for when the element cannot be the frame of reference: a drag whose element is
