@@ -73,3 +73,23 @@ fn an_images_size_is_kept_across_patches_and_read_again_on_load() {
     let doc = Document::load(dir.join("app.rux")).expect("loads");
     assert_eq!(image_size(&doc.root), Some((5.0, 4.0)));
 }
+
+/// A photo stored on its side (EXIF orientation 6) is laid out upright, as it
+/// is painted.
+#[test]
+fn a_photo_stored_on_its_side_is_measured_upright() {
+    let dir = std::env::temp_dir().join(format!("rux_image_turned_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(6, 4).write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+    let mut jpeg = out.into_inner();
+    // An APP1 segment after the start marker: a TIFF header and one entry.
+    let mut exif = b"\xff\xe1\x00\x22Exif\0\0II*\0\x08\0\0\0\x01\0".to_vec();
+    exif.extend([0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0]);
+    jpeg.splice(2..2, exif);
+    std::fs::write(dir.join("photo.jpg"), jpeg).unwrap();
+    std::fs::write(dir.join("app.rux"), "<template><screen><image src=\"photo.jpg\" /></screen></template>").unwrap();
+    let doc = Document::load(dir.join("app.rux")).expect("loads");
+    assert_eq!(image_size(&doc.root), Some((4.0, 6.0)));
+}

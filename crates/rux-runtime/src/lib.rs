@@ -2714,7 +2714,7 @@ pub fn image_state(src: &str, lazy: bool) -> ImageState {
     }
 }
 
-/// A picture's own size from its bytes: a bitmap's header, which is all that
+/// A picture's size as drawn, from its bytes: a bitmap's header, which is all that
 /// is read of it, or an SVG's `width` and `height` (or `viewBox`), which
 /// takes parsing the whole of it, as the painter will again.
 fn picture_size(bytes: &[u8]) -> Result<(f32, f32), String> {
@@ -2722,11 +2722,22 @@ fn picture_size(bytes: &[u8]) -> Result<(f32, f32), String> {
         let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).map_err(|e| e.to_string())?;
         return Ok((tree.size().width(), tree.size().height()));
     }
-    let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes))
+    use image::metadata::Orientation;
+    use image::ImageDecoder as _;
+
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())?
-        .into_dimensions()
+        .into_decoder()
         .map_err(|e| e.to_string())?;
+    let (w, h) = decoder.dimensions();
+    // The painter turns a photo by its EXIF orientation, so a quarter turn
+    // swaps the sides here too.
+    let on_its_side = matches!(
+        decoder.orientation(),
+        Ok(Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH)
+    );
+    let (w, h) = if on_its_side { (h, w) } else { (w, h) };
     Ok((w as f32, h as f32))
 }
 

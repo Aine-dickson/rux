@@ -311,7 +311,11 @@ fn decode_svg(bytes: &[u8]) -> Result<Picture, String> {
 /// The header is read on its own first because that is the only moment the
 /// size is known and nothing has been allocated for it. The decoder's own
 /// limits are set as well, for a format whose header and body disagree.
+///
+/// A photo is turned as its EXIF orientation says, as a browser does.
 fn decode_bounded(bytes: &[u8]) -> Result<image::DynamicImage, String> {
+    use image::ImageDecoder as _;
+
     let reader = || {
         image::ImageReader::new(std::io::Cursor::new(bytes))
             .with_guessed_format()
@@ -327,9 +331,16 @@ fn decode_bounded(bytes: &[u8]) -> Result<image::DynamicImage, String> {
     // The decoded pixels at the widest format a decoder produces here (16-bit
     // RGBA, 8 bytes a pixel), which the RGBA8 copy afterwards stays inside.
     limits.max_alloc = Some(rux_layout::MAX_IMAGE_PIXELS * 8);
-    let mut decoder = reader()?;
-    decoder.limits(limits);
-    decoder.decode().map_err(|e| e.to_string())
+    let mut bounded = reader()?;
+    bounded.limits(limits.clone());
+    let mut decoder = bounded.into_decoder().map_err(|e| e.to_string())?;
+    // What `ImageReader::decode` checks before it allocates the pixels.
+    limits.reserve(decoder.total_bytes()).map_err(|e| e.to_string())?;
+    // Metadata that cannot be read is no reason to refuse the picture.
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut picture = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    picture.apply_orientation(orientation);
+    Ok(picture)
 }
 
 fn to_color(c: Rgba) -> Color {
@@ -2318,6 +2329,31 @@ mod tests {
     fn an_image_over_the_side_limit_is_refused() {
         let why = decode_bounded(&png(20_000, 2)).expect_err("refused");
         assert!(why.contains("16384"), "{why}");
+    }
+
+    /// A `width` by `height` JPEG whose EXIF orientation is `orientation`.
+    fn jpeg_turned(width: u32, height: u32, orientation: u8) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(width, height).write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+        let mut jpeg = out.into_inner();
+        // An APP1 segment after the start marker: a TIFF header and one entry,
+        // tag 0x0112 (orientation), a short.
+        let mut exif = b"\xff\xe1\x00\x22Exif\0\0II*\0\x08\0\0\0\x01\0".to_vec();
+        exif.extend([0x12, 0x01, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0, 0, 0, 0, 0]);
+        jpeg.splice(2..2, exif);
+        jpeg
+    }
+
+    #[test]
+    fn a_photo_is_turned_as_its_orientation_says() {
+        let size = |o| {
+            let img = decode_bounded(&jpeg_turned(60, 40, o)).expect("decodes");
+            (img.width(), img.height())
+        };
+        assert_eq!(size(1), (60, 40));
+        assert_eq!(size(3), (60, 40));
+        assert_eq!(size(6), (40, 60));
+        assert_eq!(size(8), (40, 60));
     }
 
     #[test]

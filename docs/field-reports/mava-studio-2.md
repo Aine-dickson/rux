@@ -1119,4 +1119,4 @@ A JPEG with EXIF orientation 6 (stored on its side, to be turned a quarter clock
 
 - **Reproduction:** a 600x400 JPEG with orientation 6 in `<image>`: it shows 600 wide and on its side.
 - **Wanted:** decode and measure by the orientation tag, as browsers do. `image` 0.25 gives it through `ImageDecoder::orientation` and `DynamicImage::apply_orientation`.
-- **Status:** open.
+- **Status:** fixed 2027-01-02. The painter turns the picture by its tag and layout measures it the same way. Checked by tests in `rux-paint` and `rux-runtime` (`image_base`), and on the Mava canvas.
