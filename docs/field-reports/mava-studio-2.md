@@ -1086,3 +1086,26 @@ The error includes the source in full. With a `data:` URL of some megabytes it w
 - **Reproduction:** `<image :src="url" />` with a large `data:audio/wav;base64,...` URL.
 - **Wanted:** the source cut short in the message (scheme, media type and length), reported once.
 - **Status:** fixed 2027-01-02. The message names a `data:` URL by its type and length. It is still said at each build that fails.
+
+
+## MS-102 A fullscreen video fills a transformed ancestor, not the window
+
+- **Found:** 2027-01-02, Mava: the video element on a page drawn with `transform: scale(...)`.
+- **Mava record:** L-112.
+
+The fullscreen button put the window borderless over the monitor, and the video stayed inside the scaled page: a fullscreen `<video>` takes `position: fixed`, which a transformed, filtered or contained ancestor holds. A browser's fullscreen element is in the top layer and is held by none of them.
+
+- **Reproduction:** `<view style="transform: scale(0.8)"><video src="clip.mp4" controls /></view>`, then the fullscreen button.
+- **Wanted:** the video fills the window wherever it is written.
+- **Status:** fixed 2027-01-02. A fullscreen box is marked as in the top layer, and layout hands such a box to the root past every transform, filter and containment. A layout test covers a transformed ancestor. Driven on Windows in Mava's player and its Preview window. A modal `<dialog>` was not looked at.
+
+## MS-103 A scrolling box beside a `<video>` that grows is squeezed to nothing
+
+- **Found:** 2027-01-02, Mava: the transcript under the video element.
+- **Mava record:** L-113.
+
+A column holds a title, `<video style="flex: 1 1 0; min-height: 0; width: 100%">` with `controls`, and a box with `overflow-y: auto` and a `max-height` holding one line of text. With `flex-shrink: 1` on the last box it is drawn with no height. With `flex-shrink: 0` it shows. A browser shrinks nothing here, as the video's basis of 0 leaves room.
+
+- **Reproduction:** as above. Layout tests with plain boxes in place of the video and the text do not show it, so the cause is not known.
+- **Wanted:** the box keeps the height of its content.
+- **Status:** open.
