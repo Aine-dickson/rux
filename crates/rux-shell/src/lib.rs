@@ -806,6 +806,27 @@ const BAR_MIN_THUMB: f32 = 24.0;
 /// One line of scroll travel, the wheel's unit, and the arrow keys'.
 const LINE: f32 = 24.0;
 
+/// An element's top-left in logical px as it was laid out, and the transform
+/// it is drawn under.
+#[derive(Clone, Copy, Debug)]
+struct Corner {
+    x: f32,
+    y: f32,
+    under: Option<rux_layout::Transform>,
+}
+
+impl Corner {
+    fn of(region: &rux_layout::HitRegion) -> Corner {
+        Corner { x: region.frame.0, y: region.frame.1, under: region.transform }
+    }
+
+    /// `(x, y)` on the window, from this corner, in the element's own pixels.
+    fn to_local(self, x: f32, y: f32) -> (f32, f32) {
+        let (x, y) = rux_layout::untransformed(self.under, x, y);
+        (x - self.x, y - self.y)
+    }
+}
+
 /// Two fingers followed as one gesture on a box with `@gesturestart`,
 /// `@gesturechange` or `@gestureend`. See `two_finger`.
 struct Pinch {
@@ -813,7 +834,7 @@ struct Pinch {
     ids: (u64, u64),
     track: two_finger::TwoFinger,
     /// The box's place and size, as they were when the gesture began.
-    origin: (f32, f32),
+    origin: Corner,
     size: (f32, f32),
     handlers: Vec<(rux_layout::Gesture, rux_layout::Handler)>,
     instance: Option<String>,
@@ -824,7 +845,7 @@ struct Pinch {
 /// A trackpad's pinch (macOS reports it as its own event, with no touch
 /// contacts) over a box with `@gesture*` handlers: Mava's MS-037.
 struct PadPinch {
-    origin: (f32, f32),
+    origin: Corner,
     size: (f32, f32),
     handlers: Vec<(rux_layout::Gesture, rux_layout::Handler)>,
     instance: Option<String>,
@@ -836,7 +857,7 @@ struct PadPinch {
 #[derive(Clone, Debug)]
 struct SecondaryPress {
     button: u8,
-    origin: (f32, f32),
+    origin: Corner,
     size: (f32, f32),
     handlers: Vec<(rux_layout::Gesture, rux_layout::Handler)>,
     instance: Option<String>,
@@ -852,7 +873,7 @@ struct SecondaryPress {
 struct GesturePress {
     /// The element's top-left in logical px, so every coordinate handed to a
     /// handler is relative to the element it was written on.
-    origin: (f32, f32),
+    origin: Corner,
     /// The element's width and height, handed over beside the position so a
     /// handler can say how far across it the pointer is.
     size: (f32, f32),
@@ -2858,7 +2879,8 @@ impl App {
         // source says.)
         let loaded = match &self.window_props {
             // Under the terms it has: a sandboxed window stays sandboxed.
-            Some(props) => Document::load_window_from(&self.document, &self.path, props).map_err(|e| e.to_string()),
+            Some(props) => Document::load_window_keyed(Some(&self.document), &self.path, props, self.document.media_prefix())
+                .map_err(|e| e.to_string()),
             None => Document::load(&self.path),
         };
         match loaded {
@@ -4845,7 +4867,7 @@ impl App {
         // a tap on up the same way.
         let handler = rux_layout::tap_at(&self.hits, px as f32, py as f32)
             .map(|h| {
-                let rect = ((h.frame.0, h.frame.1), (h.frame.2, h.frame.3));
+                let rect = (Corner::of(h), (h.frame.2, h.frame.3));
                 (h.on_tap.clone().unwrap_or_else(|| "".into()), h.instance.clone(), rect)
             });
 
@@ -4887,7 +4909,7 @@ impl App {
         let source = self.dnd_press(fx, fy, from_touch);
         let found = rux_layout::gesture_at(&self.hits, fx, fy)
             .map(|h| {
-                let rect = ((h.frame.0, h.frame.1), (h.frame.2, h.frame.3));
+                let rect = (Corner::of(h), (h.frame.2, h.frame.3));
                 (h.gestures.clone(), h.instance.clone(), rect, h.touch_action)
             });
         // A finger resting on an element with `@contextmenu` opens it, even
@@ -4898,11 +4920,11 @@ impl App {
                 return None;
             }
             let h = rux_layout::context_at(&self.hits, fx, fy)?;
-            Some((Vec::new(), h.instance.clone(), ((h.frame.0, h.frame.1), (h.frame.2, h.frame.3)), h.touch_action))
+            Some((Vec::new(), h.instance.clone(), (Corner::of(h), (h.frame.2, h.frame.3)), h.touch_action))
         });
         let found = found.or_else(|| {
             let (r, _) = source?;
-            Some((Vec::new(), None, ((r.0, r.1), (r.2, r.3)), rux_layout::TouchAction::default()))
+            Some((Vec::new(), None, (Corner { x: r.0, y: r.1, under: None }, (r.2, r.3)), rux_layout::TouchAction::default()))
         });
         let Some((handlers, instance, (origin, size), touch_action)) = found else {
             self.gesture = None;
@@ -5218,7 +5240,7 @@ impl App {
         let Some((_, body)) = region.gestures.iter().find(|(g, _)| *g == kind).cloned() else {
             return false;
         };
-        let (origin, size, instance) = ((region.frame.0, region.frame.1), (region.frame.2, region.frame.3), region.instance.clone());
+        let (origin, size, instance) = (Corner::of(region), (region.frame.2, region.frame.3), region.instance.clone());
         let event = self.pointer_event(fx, fy, origin, size, button);
         if self.document.apply_handler_with_event(&body, instance.as_deref(), &event) {
             self.request_redraw();
@@ -5236,7 +5258,7 @@ impl App {
         let Some((_, body)) = region.gestures.iter().find(|(g, _)| *g == rux_layout::Gesture::PointerMove).cloned() else {
             return;
         };
-        let (origin, size, instance) = ((region.frame.0, region.frame.1), (region.frame.2, region.frame.3), region.instance.clone());
+        let (origin, size, instance) = (Corner::of(region), (region.frame.2, region.frame.3), region.instance.clone());
         let mut event = self.pointer_event(fx, fy, origin, size, 0);
         event.edit_map(|fields| {
             if let Some(b) = fields.iter_mut().find(|(k, _)| k == "button") {
@@ -5260,7 +5282,7 @@ impl App {
         let Some((_, body)) = region.gestures.iter().find(|(g, _)| *g == rux_layout::Gesture::Wheel).cloned() else {
             return false;
         };
-        let (origin, size, instance) = ((region.frame.0, region.frame.1), (region.frame.2, region.frame.3), region.instance.clone());
+        let (origin, size, instance) = (Corner::of(region), (region.frame.2, region.frame.3), region.instance.clone());
         let mut event = self.pointer_event(fx, fy, origin, size, 0);
         event.edit_map(|fields| {
             fields.push(("deltaX".to_string(), rux_reactive::Value::Number(dx as f64)));
@@ -5281,7 +5303,7 @@ impl App {
         self.keyboard_modality = false;
         self.secondary = rux_layout::gesture_at(&self.hits, fx, fy).map(|h| SecondaryPress {
             button,
-            origin: (h.frame.0, h.frame.1),
+            origin: Corner::of(h),
             size: (h.frame.2, h.frame.3),
             handlers: h.gestures.clone(),
             instance: h.instance.clone(),
@@ -5330,7 +5352,7 @@ impl App {
         else {
             return false;
         };
-        let (origin, size) = ((region.frame.0, region.frame.1), (region.frame.2, region.frame.3));
+        let (origin, size) = (Corner::of(region), (region.frame.2, region.frame.3));
         let (handlers, instance) = (region.gestures.clone(), region.instance.clone());
         let mut track = two_finger::TwoFinger::start(a, b);
         let first = track.update(a, b);
@@ -5385,7 +5407,7 @@ impl App {
                 let scale = self.scale();
                 let (fx, fy) = ((self.pointer.0 / scale) as f32, (self.pointer.1 / scale) as f32);
                 self.pad_pinch = rux_layout::pinch_at(&self.hits, fx, fy).map(|r| PadPinch {
-                    origin: (r.frame.0, r.frame.1),
+                    origin: Corner::of(r),
                     size: (r.frame.2, r.frame.3),
                     handlers: r.gestures.clone(),
                     instance: r.instance.clone(),
@@ -5481,7 +5503,7 @@ impl App {
         &self,
         fx: f32,
         fy: f32,
-        origin: (f32, f32),
+        origin: Corner,
         size: (f32, f32),
         button: u8,
     ) -> rux_reactive::Value {
@@ -5490,16 +5512,18 @@ impl App {
             .points
             .iter()
             .map(|(id, (x, y))| {
+                let (x, y) = origin.to_local(*x, *y);
                 Value::map(vec![
                     ("id".to_string(), Value::Number(*id as f64)),
-                    ("x".to_string(), Value::Number((x - origin.0) as f64)),
-                    ("y".to_string(), Value::Number((y - origin.1) as f64)),
+                    ("x".to_string(), Value::Number(x as f64)),
+                    ("y".to_string(), Value::Number(y as f64)),
                 ])
             })
             .collect();
+        let (x, y) = origin.to_local(fx, fy);
         Value::map(vec![
-            ("x".to_string(), Value::Number((fx - origin.0) as f64)),
-            ("y".to_string(), Value::Number((fy - origin.1) as f64)),
+            ("x".to_string(), Value::Number(x as f64)),
+            ("y".to_string(), Value::Number(y as f64)),
             // The same point in the window's own frame. Needed whenever the
             // element cannot be the frame of reference: a drag whose element is
             // moving under the finger, or anything comparing two elements.
@@ -6407,7 +6431,7 @@ impl App {
         }
         // A key reaching a control inside a `<video>` brings its controls up.
         if let Some(path) = self.focus_index.and_then(|i| self.focusables.get(i)).and_then(|f| f.path.as_deref()) {
-            media::stir_focused(path);
+            media::stir_focused(self.media_window(), path);
         }
         // The Menu key, and Shift+F10, open the context menu of what has focus,
         // at its centre. An element with none lets the key go on.
@@ -6843,7 +6867,7 @@ impl App {
                 // The handler is the one a tap runs, so it is handed what a
                 // tap hands it: a tap in the middle of the element, with the
                 // modifiers held (Mava's MS-077).
-                let (origin, size) = ((item.x, item.y), (item.width, item.height));
+                let (origin, size) = (Corner { x: item.x, y: item.y, under: None }, (item.width, item.height));
                 let (x, y) = (item.x + item.width / 2.0, item.y + item.height / 2.0);
                 let event = self.pointer_event(x, y, origin, size, 0);
                 self.document.apply_handler_with_event(&on_tap, instance.as_deref(), &event);
@@ -7115,9 +7139,16 @@ impl App {
     /// the `@play`, `@pause`, `@ended`, `@timeupdate` and `@error` their
     /// sounds gave since the last look. See [`media::sync`].
     fn sync_media(&mut self) {
-        self.field_events.extend(media::sync(&self.document.root));
+        let window = self.media_window();
+        self.field_events.extend(media::sync(window, &self.document.root));
         self.field_events.extend(image_events::sync(&self.document.root));
         self.follow_fullscreen();
+    }
+
+    /// Which window the sounds and videos of this one are kept as, nothing
+    /// before it has one.
+    fn media_window(&self) -> u64 {
+        self.state.as_ref().map_or(0, |s| u64::from(s.window.id()))
     }
 
     /// The window fills the screen while a `<video>` does, and goes back to
@@ -7134,7 +7165,7 @@ impl App {
             self.request_redraw();
             return;
         }
-        let want = media::fullscreen().is_some();
+        let want = media::fullscreen_in(self.media_window());
         if want == self.video_fullscreen {
             return;
         }
@@ -8968,9 +8999,9 @@ impl App {
         // Each `<video>`'s newest picture into its texture, before the scene
         // that draws it is built.
         #[cfg(not(target_arch = "wasm32"))]
-        let videos = media::videos();
+        let videos = media::videos(Some(u64::from(state.window.id())));
         #[cfg(target_arch = "wasm32")]
-        let videos = media::video_handles();
+        let videos = media::video_handles(Some(u64::from(state.window.id())));
         {
             let device_handle = &context.devices[state.surface.dev_id];
             #[cfg(not(target_arch = "wasm32"))]
@@ -9591,7 +9622,7 @@ impl ApplicationHandler<RuxEvent> for App {
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
         rux_audio::pause_all();
         // A video with no sound has no mixer to be paused by.
-        video::pause_all(&media::videos());
+        video::pause_all(&media::videos(None));
         android_audio_focus(0);
         rux_runtime::native::notify();
         if let Some(state) = self.state.take() {
@@ -10167,7 +10198,7 @@ impl ApplicationHandler<RuxEvent> for App {
                 // truly moved: a browser repeats the pointer's place over a
                 // canvas that redraws, which kept them up for good.
                 if moved {
-                    media::stir_at(&self.metrics, here.0, here.1);
+                    media::stir_at(self.media_window(), &self.metrics, here.0, here.1);
                 }
             }
             // The pointer left the window entirely, no CursorMoved follows, so
@@ -10195,7 +10226,7 @@ impl ApplicationHandler<RuxEvent> for App {
                 match touch.phase {
                     TouchPhase::Started => {
                         self.keyboard_modality = false;
-                        media::stir_at(&self.metrics, here.0, here.1);
+                        media::stir_at(self.media_window(), &self.metrics, here.0, here.1);
                         // There is no hover on a touchscreen, so the pointer only
                         // exists while a finger is down and has to be set here.
                         // Every helper below reads it.
@@ -10528,7 +10559,7 @@ impl ApplicationHandler<RuxEvent> for App {
                     return;
                 }
                 self.keyboard_modality = false;
-                media::stir_at(&self.metrics, here.0, here.1);
+                media::stir_at(self.media_window(), &self.metrics, here.0, here.1);
                 // A mouse is one finger with id 0 for as long as its button is
                 // held, so a handler written for a phone reads the same here.
                 self.points.clear();
@@ -11005,10 +11036,8 @@ impl Shell {
         // Loaded as no window's document: it has none yet. Under its opener's
         // terms, so a sandboxed document cannot open a window that is not.
         let opener_doc = opener.and_then(|id| self.windows.get(&id)).map(|app| &app.document);
-        let loaded = window_module::as_window(None, || match opener_doc {
-            Some(opener) => Document::load_window_from(opener, &path, &open.props),
-            None => Document::load_window(&path, &open.props),
-        });
+        let prefix = format!("window{}-", open.handle.id);
+        let loaded = window_module::as_window(None, || Document::load_window_keyed(opener_doc, &path, &open.props, &prefix));
         let document = match loaded {
             Ok(document) => document,
             Err(err) => {
@@ -11139,6 +11168,8 @@ impl Shell {
         let window = app.as_ref().and_then(|a| a.state.as_ref().map(|s| s.window.clone()));
         // Every `<canvas>` in it lets go of its place.
         canvas::window_gone(u64::from(id));
+        // Its sounds stop with it: no tick of its own is left to let them go.
+        media::forget_window(u64::from(id));
         // What holds the window besides its own state, or it would not close.
         window_module::detach(id);
         if let Some(window) = &window {
@@ -15133,7 +15164,7 @@ pub extern "system" fn Java_dev_ruxlang_shell_RuxActivity_nativeAudioFocusLost(
     _class: *mut std::ffi::c_void,
 ) {
     rux_audio::pause_all();
-    video::pause_all(&media::videos());
+    video::pause_all(&media::videos(None));
     rux_runtime::native::notify();
 }
 

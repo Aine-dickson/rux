@@ -2652,6 +2652,17 @@ thread_local! {
 /// A media file's bytes by the `src` a script gave (`loadSound`): a picked
 /// file's URL, a `file:` URL, or a path beside the document, read through
 /// the source, so a release build plays the sounds it embeds.
+/// `src` as a message names it: a `data:` URL is the file itself, and one of a
+/// few megabytes printed at every build filled a disk's worth of log (Mava's
+/// MS-101), so it is given by its type and length.
+fn named_source(src: &str) -> std::borrow::Cow<'_, str> {
+    if !src.starts_with("data:") || src.len() <= 100 {
+        return src.into();
+    }
+    let kind: String = src.chars().take_while(|c| !matches!(c, ';' | ',')).take(60).collect();
+    format!("{kind},... ({} characters)", src.len()).into()
+}
+
 pub fn read_media(src: &str) -> std::io::Result<Vec<u8>> {
     if is_url(src) {
         return image_bytes(src);
@@ -2831,7 +2842,7 @@ fn resolve_images(node: &mut LayoutNode, base: &Path) {
                 None if waiting => {}
                 // A failed fetch has said why where it failed.
                 None if remote::is_remote(&img.src) => {}
-                None => eprintln!("rux: cannot read image {}", img.src),
+                None => eprintln!("rux: cannot read image {}", named_source(&img.src)),
             }
         } else if !img.src.is_empty() && !is_url(&img.src) {
             let path = base.join(&img.src);
@@ -3069,6 +3080,31 @@ impl Document {
     ) -> Result<Self, LoadError> {
         enter_trust(opener.terms.clone().or_else(default_sandbox));
         Self::load_with(path.as_ref(), Some(props))
+    }
+
+    /// [`Document::load_window_from`], or [`Document::load_window`] with no
+    /// `opener`, with the keys of its `<audio>` and `<video>` starting with
+    /// `media_prefix`, so that two windows showing one file keep two sounds.
+    pub fn load_window_keyed(
+        opener: Option<&Document>,
+        path: impl AsRef<Path>,
+        props: &[(String, Value)],
+        media_prefix: &str,
+    ) -> Result<Self, LoadError> {
+        rux_style::set_media_prefix(media_prefix);
+        let loaded = match opener {
+            Some(opener) => Self::load_window_from(opener, path, props),
+            None => Self::load_window(path, props),
+        };
+        rux_style::set_media_prefix("");
+        let mut document = loaded?;
+        document.media_prefix = media_prefix.to_string();
+        Ok(document)
+    }
+
+    /// What the keys of this document's sounds and videos start with.
+    pub fn media_prefix(&self) -> &str {
+        &self.media_prefix
     }
 
     fn load_with(path: &Path, window_props: Option<&[(String, Value)]>) -> Result<Self, LoadError> {
@@ -14167,6 +14203,41 @@ fn wrong() { query(\"text\")[0].play(); }</script>",
         assert!(doc.take_media_requests().is_empty());
         let w: Vec<String> = take_warnings().iter().map(|w| w.message.clone()).collect();
         assert!(w.iter().any(|m| m.contains("not an `<audio>`")), "{w:?}");
+
+        // A tap halfway along the seek bar goes halfway into the sound. The
+        // handler is Rux's own, so nothing else would say it does not run.
+        let seek = find_node(&doc.root, &|n| n.on_tap.as_ref().is_some_and(|h| h.src().contains(".seek(")))
+            .expect("a seek bar")
+            .on_tap
+            .clone()
+            .unwrap();
+        let at = rux_reactive::Value::map(
+            [("x", 45.0), ("width", 60.0)].map(|(k, v)| (k.to_string(), rux_reactive::Value::Number(v))).into(),
+        );
+        doc.apply_handler_with_event(seek, None, &at);
+        assert!(take_warnings().is_empty());
+        assert_eq!(*TAPE.get().unwrap().time.lock().unwrap(), 45.0);
+
+        // A kept row of a list is drawn again when its sound moves. Here
+        // rather than in a test of its own: there is one tape, and two tests
+        // would move it under each other.
+        *TAPE.get().unwrap().time.lock().unwrap() = 5.0;
+        let mut list = Document::from_source(
+            "<template><screen><view r-for=\"it in items\" r-key=\"it\"><audio r-if=\"it != &quot;&quot;\" controls src=\"song.mp3\" /></view></screen></template>
+             <script>let items = signal([]);</script>",
+        )
+        .expect("load");
+        TAPE_READY.store(false, std::sync::atomic::Ordering::Release);
+        assert!(list.apply_handler("items = [\"a\", \"b\"]"));
+        assert_eq!(text_of(&list.root).join("|"), "0:00|0:00");
+        TAPE_READY.store(true, std::sync::atomic::Ordering::Release);
+        rux_native::notify();
+        assert!(list.refresh_native_signals(), "the sound arriving is a move");
+        assert_eq!(text_of(&list.root).join("|"), "0:05 / 1:00|0:05 / 1:00");
+        *TAPE.get().unwrap().time.lock().unwrap() = 7.0;
+        rux_native::notify();
+        assert!(list.refresh_native_signals());
+        assert_eq!(text_of(&list.root).join("|"), "0:07 / 1:00|0:07 / 1:00");
     }
 
     /// Without `controls` an `<audio>` is nothing on screen, as in a

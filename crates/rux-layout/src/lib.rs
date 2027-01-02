@@ -4233,6 +4233,17 @@ pub fn hit_at(hits: &[HitRegion], x: f32, y: f32) -> Option<&HitRegion> {
     hits.iter().rev().find(|h| h.contains(x, y))
 }
 
+/// The point `(x, y)` as a box drawn under `transform` has it, where the
+/// layout put the box: what a handler's `event.x` is measured in, so that
+/// `event.x / event.width` is how far across the drawn box the pointer is.
+/// As given when there is no transform, or one that flattens the box.
+pub fn untransformed(transform: Option<Transform>, x: f32, y: f32) -> (f32, f32) {
+    match transform.and_then(invert) {
+        Some(inverse) => apply(inverse, x, y),
+        None => (x, y),
+    }
+}
+
 /// The region whose `@tap` a tap at a point runs: the topmost box's own, or
 /// its nearest ancestor's, as a CSS click bubbles. `None` when nothing on the
 /// way up has one, which is a tap on a backdrop with no handler.
@@ -9987,5 +9998,21 @@ mod ms043_tests {
             seen_through(clips).is_none(),
             "no clips on the sibling means seen_through returns None — no cut"
         );
+    }
+}
+
+#[cfg(test)]
+mod untransformed_tests {
+    use super::*;
+
+    /// A seek bar on a page scaled to half about `(100, 0)`: a tap on the
+    /// middle of the drawn bar is the middle of the laid out one.
+    #[test]
+    fn a_point_on_a_scaled_box_is_in_its_own_pixels() {
+        let half = Some([0.5, 0.0, 0.0, 0.5, 50.0, 0.0]);
+        // Laid out from x 300 to 500, so drawn from 200 to 300.
+        assert_eq!(untransformed(half, 250.0, 10.0), (400.0, 20.0));
+        assert_eq!(untransformed(None, 250.0, 10.0), (250.0, 10.0));
+        assert_eq!(untransformed(Some([0.0; 6]), 250.0, 10.0), (250.0, 10.0));
     }
 }

@@ -71,6 +71,9 @@ struct Entry {
     seen: bool,
     /// Where the element is in the tree, for what the pointer is over.
     path: Vec<usize>,
+    /// The window whose tree it is in. Each window brings only its own in step,
+    /// or the next one to look would let the others' go (Mava's MS-098).
+    window: u64,
 }
 
 impl Entry {
@@ -90,6 +93,7 @@ impl Entry {
             failed_once: false,
             seen: true,
             path: Vec::new(),
+            window: 0,
         }
     }
 }
@@ -268,11 +272,16 @@ pub(crate) fn fullscreen() -> Option<String> {
     FULLSCREEN.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// Whether the `<video>` filling a window is `window`'s.
+pub(crate) fn fullscreen_in(window: u64) -> bool {
+    fullscreen().is_some_and(|k| sounds().as_ref().and_then(|m| m.get(&k)).is_some_and(|e| e.window == window))
+}
+
 /// Put the `<video>` keyed `key` in fullscreen, or none: the one there before
 /// leaves it. The shell follows with the window ([`fullscreen`]).
 pub(crate) fn set_fullscreen(key: Option<&str>) {
     let before = std::mem::replace(&mut *FULLSCREEN.lock().unwrap_or_else(|e| e.into_inner()), key.map(str::to_string));
-    for (k, h) in video_handles() {
+    for (k, h) in video_handles(None) {
         if Some(k.as_str()) == before.as_deref() || Some(k.as_str()) == key {
             act(&h, "fullscreen=", vec![Any::Bool(Some(k.as_str()) == key)]);
         }
@@ -293,8 +302,8 @@ pub(crate) fn leave_fullscreen() -> bool {
 /// The pointer is at `(x, y)`, moved or pressed there: each video under it
 /// is stirred, and its controls come up a while. `metrics` is where every
 /// node was laid out.
-pub(crate) fn stir_at(metrics: &[rux_layout::NodeMetrics], x: f32, y: f32) {
-    stir(|path| {
+pub(crate) fn stir_at(window: u64, metrics: &[rux_layout::NodeMetrics], x: f32, y: f32) {
+    stir(window, |path| {
         metrics
             .iter()
             .find(|m| *m.path == path[..])
@@ -303,18 +312,18 @@ pub(crate) fn stir_at(metrics: &[rux_layout::NodeMetrics], x: f32, y: f32) {
 }
 
 /// A key reached what is focused at `focus`: a video it is inside is stirred.
-pub(crate) fn stir_focused(focus: &[usize]) {
-    stir(|path| focus.starts_with(path));
+pub(crate) fn stir_focused(window: u64, focus: &[usize]) {
+    stir(window, |path| focus.starts_with(path));
 }
 
 /// Each loaded `<video>` whose tree path `hit` takes is stirred: its
 /// controls come up a while (`Video.stir`).
-fn stir(hit: impl Fn(&[usize]) -> bool) {
+fn stir(window: u64, hit: impl Fn(&[usize]) -> bool) {
     let handles: Vec<Handle> = {
         let guard = sounds();
         let Some(map) = guard.as_ref() else { return };
         map.values()
-            .filter(|e| e.video && hit(&e.path))
+            .filter(|e| e.window == window && e.video && hit(&e.path))
             .filter_map(|e| match &e.load {
                 Load::Ready(h) => Some(h.clone()),
                 _ => None,
@@ -330,7 +339,9 @@ fn stir(hit: impl Fn(&[usize]) -> bool) {
 /// new ones, let the gone ones go, apply `loop` and `muted`, decide
 /// `autoplay`, and say what each sound did since it was last looked at.
 /// Gives the handlers to run, with their instance and `event`.
-pub(crate) fn sync(root: &LayoutNode) -> Vec<(rux_layout::Handler, Option<String>, Value)> {
+///
+/// `root` is the tree of `window`, and only that window's sounds are let go.
+pub(crate) fn sync(window: u64, root: &LayoutNode) -> Vec<(rux_layout::Handler, Option<String>, Value)> {
     let mut found = Vec::new();
     walk(root, &mut Vec::new(), &mut found);
     let mut out = Vec::new();
@@ -341,16 +352,18 @@ pub(crate) fn sync(root: &LayoutNode) -> Vec<(rux_layout::Handler, Option<String
         if found.is_empty() && map.is_empty() {
             return out;
         }
-        for e in map.values_mut() {
+        for e in map.values_mut().filter(|e| e.window == window) {
             e.seen = false;
         }
         for (m, instance, path) in found {
             let e = map.entry(m.key.clone()).or_insert_with(|| Entry::new(&m.src, m.video));
             e.seen = true;
+            e.window = window;
             e.path = path;
             // A new `src` is a new sound, as a browser has it.
             if e.src != m.src || e.video != m.video {
                 gone.push(std::mem::replace(e, Entry::new(&m.src, m.video)));
+                e.window = window;
             }
             if matches!(e.load, Load::Idle) && !m.lazy && !e.src.is_empty() {
                 start_load(&m.key, e);
@@ -456,7 +469,8 @@ pub(crate) fn sync(root: &LayoutNode) -> Vec<(rux_layout::Handler, Option<String
                 }
             }
         }
-        let keys: Vec<String> = map.iter().filter(|(_, e)| !e.seen).map(|(k, _)| k.clone()).collect();
+        let keys: Vec<String> =
+            map.iter().filter(|(_, e)| e.window == window && !e.seen).map(|(k, _)| k.clone()).collect();
         for k in keys {
             gone.extend(map.remove(&k));
         }
@@ -472,13 +486,28 @@ pub(crate) fn sync(root: &LayoutNode) -> Vec<(rux_layout::Handler, Option<String
     out
 }
 
-/// Every `<video>` playing now, by key, for the frame's upload.
-/// Every loaded `<video>`'s `Video`, by key.
-pub(crate) fn video_handles() -> Vec<(String, Handle)> {
+/// Let go every sound of `window`, which is closing.
+pub(crate) fn forget_window(window: u64) {
+    let gone: Vec<Entry> = {
+        let mut guard = sounds();
+        let Some(map) = guard.as_mut() else { return };
+        let keys: Vec<String> = map.iter().filter(|(_, e)| e.window == window).map(|(k, _)| k.clone()).collect();
+        if fullscreen().is_some_and(|k| keys.contains(&k)) {
+            *FULLSCREEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        keys.iter().filter_map(|k| map.remove(k)).collect()
+    };
+    for e in gone {
+        forget(e);
+    }
+}
+
+/// Every loaded `<video>`'s `Video`, by key: `window`'s, or every window's.
+pub(crate) fn video_handles(window: Option<u64>) -> Vec<(String, Handle)> {
     let guard = sounds();
     let Some(map) = guard.as_ref() else { return Vec::new() };
     map.iter()
-        .filter(|(_, e)| e.video)
+        .filter(|(_, e)| e.video && window.is_none_or(|w| e.window == w))
         .filter_map(|(k, e)| match &e.load {
             Load::Ready(h) => Some((k.clone(), h.clone())),
             _ => None,
@@ -487,10 +516,11 @@ pub(crate) fn video_handles() -> Vec<(String, Handle)> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn videos() -> Vec<(String, std::sync::Arc<crate::video::Player>)> {
+pub(crate) fn videos(window: Option<u64>) -> Vec<(String, std::sync::Arc<crate::video::Player>)> {
     let guard = sounds();
     let Some(map) = guard.as_ref() else { return Vec::new() };
     map.iter()
+        .filter(|(_, e)| window.is_none_or(|w| e.window == w))
         .filter_map(|(k, e)| match &e.load {
             Load::Ready(h) => crate::video::player(h).map(|p| (k.clone(), p)),
             _ => None,
@@ -500,4 +530,34 @@ pub(crate) fn videos() -> Vec<(String, std::sync::Arc<crate::video::Player>)> {
 
 fn record(fields: &[(&str, Value)]) -> Value {
     Value::map(fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window that looks at its own tree leaves another window's sounds
+    /// alone: with one table for all, each tick let the others' go.
+    #[test]
+    fn a_window_lets_go_only_its_own_sounds() {
+        let dir = std::env::temp_dir().join(format!("rux-media-windows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let page = dir.join("page.rux");
+        std::fs::write(&page, "<template><screen><audio src=\"a.wav\" preload=\"none\" /></screen></template>").unwrap();
+        let tree = |prefix: &str| {
+            rux_runtime::Document::load_window_keyed(None, &page, &[], prefix).expect("load").root
+        };
+        let (one, two) = (tree("window1-"), tree("window2-"));
+        let held = |window: u64| sounds().as_ref().map_or(0, |m| m.values().filter(|e| e.window == window).count());
+
+        sync(1, &one);
+        sync(2, &two);
+        sync(1, &one);
+        assert_eq!((held(1), held(2)), (1, 1), "one file in two windows is two sounds");
+
+        forget_window(2);
+        assert_eq!((held(1), held(2)), (1, 0));
+        forget_window(1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

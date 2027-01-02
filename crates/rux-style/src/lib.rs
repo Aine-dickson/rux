@@ -2869,7 +2869,7 @@ fn build_media(
         let m = format!("let __m = {}(\"{key}\");", rux_script::MEDIA_FN);
         let seek = format!(
             "{m} if __m != none {{ let __d = __m.duration; if __d != none {{ \
-             __m.seek(max(0.0, min(1.0, event.x / event.width)) * __d) }} }}"
+             __m.seek(Math.max(0.0, Math.min(1.0, event.x / event.width)) * __d) }} }}"
         );
         let mut parts = vec![
             media_button(
@@ -11627,7 +11627,9 @@ fn expand_component(
     // that a replay cannot stand in for, no structural read and no canvas.
     // An instance inside it that can be is kept with its state, and touched
     // again by the replay.
-    let keep = WARN_CALLS.with(std::cell::Cell::get) == warned
+    // Nor one that read a native property, as a list's row is not.
+    let keep = !names.contains(rux_script::native::PROPERTIES_READ)
+        && WARN_CALLS.with(std::cell::Cell::get) == warned
         && UNREPLAYABLE.with(std::cell::Cell::get) == unreplayable
         && rux_script::effects() == effects
         && reg.structural.len() == marks.structural
@@ -15702,6 +15704,10 @@ fn build_row(
     };
     let names = rux_script::end_reads();
     let keep = !touched
+        // A native property has no value here to compare next time, so a row
+        // that read one is never known to be still: a `<audio>`'s controls
+        // stayed as the row was first drawn (Mava's MS-100).
+        && !names.contains(rux_script::native::PROPERTIES_READ)
         && WARN_CALLS.with(std::cell::Cell::get) == warned
         && UNREPLAYABLE.with(std::cell::Cell::get) == unreplayable
         // A binding that failed, printed or emitted would go quiet if reused.

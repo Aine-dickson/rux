@@ -315,7 +315,10 @@ impl App {
     /// Run one drag event's handler on `spot`, if it wrote one.
     fn fire_dnd(&mut self, spot: &Spot, rect: Rect, event: DragEvent, at: (f32, f32), f: Fields) {
         let Some(body) = spot.dnd.handler(event) else { return };
-        let mut ev = self.pointer_event(at.0, at.1, (rect.0, rect.1), (rect.2, rect.3), 0);
+        // A drag is not yet mapped through a transform, as it is not when it
+        // looks for its target (Mava's MS-096).
+        let corner = crate::Corner { x: rect.0, y: rect.1, under: None };
+        let mut ev = self.pointer_event(at.0, at.1, corner, (rect.2, rect.3), 0);
         let before = f
             .slot
             .and_then(|s| s.before.as_deref())
