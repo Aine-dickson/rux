@@ -3185,6 +3185,7 @@ fn video_picture(
     // whatever its own box was, as a browser's `:fullscreen` has it.
     if now.get(8).is_some_and(Value::is_truthy) {
         s.position = rux_layout::Position::Fixed;
+        s.rare.get_or_insert_with(Default::default).top_layer = true;
         s.inset = [Some(Len::Px(0.0)); 4];
         (s.width, s.height, s.aspect_ratio) = (None, None, None);
         (s.min_width, s.max_width, s.min_height, s.max_height) = (None, None, None, None);

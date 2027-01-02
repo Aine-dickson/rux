@@ -486,7 +486,8 @@ What it means for C, for the owner to decide:
   which keeps the one fullscreen key, tells that player, and puts the window
   borderless over the monitor; the element, reading `fullscreen`, takes
   `position: fixed` at inset 0 with the top `z-index` on black and drops its
-  own size, margins, border, radius and transform. Escape (before any
+  own size, margins, border, radius and transform. It is also in the
+  top layer, so no transform or filter above it holds it (Mava's MS-102). Escape (before any
   `@key`) and Back leave it, and so does the element leaving the page.
   Found while driving: **a screen grab cannot see a fullscreen window
   here.** Borderless across the monitor, the swapchain is flipped straight

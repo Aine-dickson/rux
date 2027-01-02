@@ -1312,6 +1312,10 @@ pub struct ScrollEvents {
 /// [`Style`] so each costs a box nothing until it is written (watchlist #41).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rare {
+    /// A browser's top layer, which a fullscreen box is in: a `fixed` box with
+    /// this goes to the window past every transform and filter above it, and
+    /// takes none of their opacity or clips with it. No property sets it.
+    pub top_layer: bool,
     /// `stroke-dasharray` and `stroke-dashoffset` of a `<path>` (Mava's MS-018).
     pub stroke_dash: StrokeDash,
     /// The vertical radius of each corner, when `border-radius` wrote one
@@ -5421,13 +5425,28 @@ fn stick(
 /// **static position**, which is defined as where it would have sat in its
 /// parent's flow, so its parent is exactly where it has to be laid out and
 /// moving it would lose the very thing it is asking for.
-fn hoists(style: &Style) -> Option<bool> {
+/// How far an out-of-flow box goes looking for its containing block.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lift {
+    /// `absolute`: to the nearest non-static or transformed box.
+    Absolute,
+    /// `fixed`: to the nearest transformed box, or the window.
+    Fixed,
+    /// `fixed` in the top layer: to the window.
+    Top,
+}
+
+fn hoists(style: &Style) -> Option<Lift> {
     if !style.position.is_out_of_flow() {
         return None;
     }
     let named = style.inset.iter().any(Option::is_some)
         || style.anchor.as_ref().is_some_and(|a| a.inset.iter().any(Option::is_some));
-    named.then_some(style.position == Position::Fixed)
+    named.then_some(match style.position {
+        Position::Fixed if style.rare.as_ref().is_some_and(|r| r.top_layer) => Lift::Top,
+        Position::Fixed => Lift::Fixed,
+        _ => Lift::Absolute,
+    })
 }
 
 /// The inverse of an affine, or `None` when it collapses (zero determinant).
@@ -6058,7 +6077,7 @@ fn build(
     // Doing it in the tree rather than by correcting coordinates afterwards is
     // what makes the *size* right too: `left: 0; right: 0` means "as wide as the
     // containing block", which is a question only the layout can answer.
-    hoisted: &mut Vec<(NodeId, bool)>,
+    hoisted: &mut Vec<(NodeId, Lift)>,
     // For each hoisted child still in `hoisted` after a node with an overflow
     // clip has been processed: the taffy id of that overflow node. These are
     // the clips the child passes through on the way to its containing block.
@@ -6275,7 +6294,7 @@ fn build(
             let (cid, kept) = build(tree, c, paint, handlers, models, focus_labels, hidden, opacities, scrolls, transforms, states, access, &cp, paths, vp, child_cap, caps, row, stickies, snaps, multicols, hoisted, hoisted_clips, stacks, anchoring, skipping, prev, None, owners, garbage, lists, touch.child(i), pa, now);
             kept_children.push(kept);
             match hoists(&c.style) {
-                Some(fixed) => hoisted.push((cid, fixed)),
+                Some(lift) => hoisted.push((cid, lift)),
                 None => child_ids.push(cid),
             }
             if Generated::of(c) == Some(Generated::Before) {
@@ -6315,7 +6334,7 @@ fn build(
         if transformed || node.style.position.is_containing_block() {
             let mut i = mark;
             while i < hoisted.len() {
-                let carries_on = hoisted[i].1 && !transformed;
+                let carries_on = hoisted[i].1 == Lift::Top || (hoisted[i].1 == Lift::Fixed && !transformed);
                 if carries_on {
                     i += 1;
                 } else {
@@ -9266,7 +9285,7 @@ impl LayoutState {
         let mut stickies: Vec<(NodeId, [Option<f32>; 4])> = Vec::new();
         let mut snaps: Vec<(NodeId, SnapArea)> = Vec::new();
         let mut multicols: Vec<(NodeId, Columns)> = Vec::new();
-        let mut hoisted: Vec<(NodeId, bool)> = Vec::new();
+        let mut hoisted: Vec<(NodeId, Lift)> = Vec::new();
         let mut hoisted_clips: IdMap<Vec<NodeId>> = IdMap::default();
         let mut stacks: Vec<(NodeId, Stack)> = Vec::new();
         let mut anchoring = Anchoring::default();

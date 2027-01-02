@@ -230,3 +230,43 @@ fn a_transform_is_a_containing_block_for_both() {
     assert_eq!(with_transform(Position::Absolute), (200.0, 100.0), "absolute is claimed");
     assert_eq!(with_transform(Position::Fixed), (200.0, 100.0), "and so is fixed");
 }
+
+/// A box in the top layer, as a fullscreen one is, is not held by a transformed
+/// ancestor: it fills the window, at the window's corner.
+#[test]
+fn the_top_layer_passes_a_transform() {
+    let mut screen = Node::new(Style {
+        display: Display::Flex,
+        axis: Axis::Column,
+        padding: Sides::uniform(10.0),
+        ..Default::default()
+    });
+    let mut scaled = Node::new(Style {
+        display: Display::Flex,
+        transform: Some([0.5, 0.0, 0.0, 0.5, 0.0, 0.0]),
+        width: Some(Len::Px(200.0)),
+        height: Some(Len::Px(100.0)),
+        ..Default::default()
+    });
+    let mut cover = covering(Position::Fixed);
+    cover.style.rare.get_or_insert_with(Default::default).top_layer = true;
+    scaled.children.push(cover);
+    screen.children.push(scaled);
+    let mut measure = |_: &TextContent, _: Option<f32>| (0.0, 0.0);
+    let laid = layout(&screen, 600.0, 400.0, &mut measure);
+    let r = laid
+        .paints
+        .iter()
+        .find_map(|p| match p {
+            Paint::Rect(r) if is_red(r) => Some(r),
+            _ => None,
+        })
+        .expect("painted");
+    assert_eq!((r.x, r.y, r.width, r.height), (0.0, 0.0, 600.0, 400.0));
+    let open = laid.paints.iter().take_while(|p| !matches!(p, Paint::Rect(r) if is_red(r))).fold(0, |n, p| match p {
+        Paint::PushTransform(..) => n + 1,
+        Paint::PopTransform => n - 1,
+        _ => n,
+    });
+    assert_eq!(open, 0, "nothing scales it");
+}
